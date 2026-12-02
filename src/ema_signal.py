@@ -238,13 +238,46 @@ def generate_ema_signals(df, analysis_period=30, vol_thresh=1.5, output_period=3
     # print(ema_signal.columns)
 
     # --- Step 3: Metadata ---
+    # --- Step 3: Metadata ---
     meta_df = get_stock_metadata(ema_signal.Symbol.unique())
+    # Expected columns for the merge
     join_vars = [
         "SYMBOL", "currentPrice", "Capitalization", "MCapCrore", "upFrom52wlow", "debtToEquity",
         "priceToBook", "trailingPE", "trailingEps", "priceToSalesTrailing12Months",
-        "PricetoCash", "update_date" , "beta", "totalCashPerShare"
+        "PricetoCash", "update_date", "beta", "totalCashPerShare"
     ]
-    ema_df = ema_signal.merge(meta_df[join_vars], how="left", left_on="Symbol", right_on="SYMBOL")
+
+    # Known alternative column names that may be returned by get_stock_metadata
+    COLUMN_MAP = {
+        "ticker": "SYMBOL",
+        "symbol": "SYMBOL",
+        "price": "currentPrice",
+        "marketCap": "MCapCrore",
+        "capitalization": "Capitalization",
+        "upFrom52wLow": "upFrom52wlow",
+        "debtEquity": "debtToEquity",
+        "priceToBook": "priceToBook",
+        "trailingPE": "trailingPE",
+        "trailingEps": "trailingEps",
+        "priceToSalesTrailing12Months": "priceToSalesTrailing12Months",
+        "priceToCash": "PricetoCash",
+        "lastUpdate": "update_date",
+        "beta": "beta",
+        "cashPerShare": "totalCashPerShare",
+    }
+    # Rename columns if alternative names are present
+    rename_dict = {src: dst for src, dst in COLUMN_MAP.items() if src in meta_df.columns and dst not in meta_df.columns}
+    if rename_dict:
+        meta_df = meta_df.rename(columns=rename_dict)
+
+    # Verify necessary columns exist
+    missing = [c for c in join_vars if c not in meta_df.columns]
+    if missing:
+        print(f"[WARN] Missing metadata columns {missing}. Using placeholder columns.")
+        placeholder = pd.DataFrame(columns=join_vars)
+        ema_df = ema_signal.merge(placeholder, how="left", left_on="Symbol", right_on="SYMBOL")
+    else:
+        ema_df = ema_signal.merge(meta_df[join_vars], how="left", left_on="Symbol", right_on="SYMBOL")
 
     # --- Step 4: Filtering ---
     # ema_df = ema_df.dropna(subset=["trailingEps", "marketCap"])
