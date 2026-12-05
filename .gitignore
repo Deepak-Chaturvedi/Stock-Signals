@@ -9,3 +9,4 @@ test/
 src/__pycache__/*
 src/modules/__pycache__/*
 data/securities/*
+tests/__pycache__/*
