@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.3] - 2026-12-05
+
+### Added
+- Add a statistical stock recommendation engine with BUY/HOLD/REDUCE/SELL classifications.
+- Upgrade accumulation signals using multi-horizon CMF and AD consistency.
+- Add a Recommendations page with a private, client-side Zerodha CSV portfolio interface.
+- Restore the daily notebook raw_data_needed lookback to 2.6 years.
+- Incorporate the stock recommendation engine and signal upgrade plan.
+
 ## [1.3.2] - 2026-12-05
 
 ### Added
