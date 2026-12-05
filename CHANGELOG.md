@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.2] - 2026-12-05
+
+### Added
+- Added US stocks support (`STOCK_DETAILS_US` table) and modular stock universe loaders (`src/modules/get_indian_stocks.py`, `src/modules/get_us_stocks.py`).
+- Updated `get_company_symbols()` in `src/get_stocks_data.py` with `india_only` flag to load Indian or combined India + US equities.
+- Added unit tests for accumulation signal handling in `tests/test_accumulation_signal.py`.
+
+### Changed
+- Updated Indian listed equities data in `data/stocks.db` and notebook execution in `notebooks/Stock_signals_execution_daily.ipynb` (`raw_data_needed` and India/US stock handling).
+- Pinned `yfinance == 1.3.0` in `requirements.txt`.
+- Updated `.gitignore` to ignore `data/transactions/`, `docs/data/`, `test/`, `data/securities/*`, and `__pycache__/*`.
+
+### Fixed
+- Added empty DataFrame and missing-column guards in `detect_gradual_accumulation()` and `filter_accumulation()` (`src/accumulation_signal.py`).
+- Added metadata column mapping (`COLUMN_MAP`) and missing-column placeholder fallback in `generate_ema_signals()` (`src/ema_signal.py`).
+- Increased file descriptor limit (`ulimit -n 4096`) in `.github/workflows/run_notebook.yml` to prevent `Too many open files` errors during CI runs.
+
 ## [1.3.1] - 2026-05-02
 
 ### Changed
