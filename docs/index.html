@@ -23,31 +23,66 @@
   <!-- 🔝 Compact Header -->
   <div class="top-bar">
     <h1>📈 Stock Signals</h1>
+    <div class="nav-tabs">
+      <button id="tabSignals" class="nav-tab active" onclick="switchView('signals')">All Signals</button>
+      <button id="tabRecs" class="nav-tab" onclick="switchView('recommendations')">Recommendations</button>
+    </div>
     <button id="downloadCSV" class="export-btn">Export CSV</button>
   </div>
 
   <!-- Last Updated -->
   <p id="lastUpdated" class="last-updated"></p>
 
-  <!-- Filters (Dynamic) -->
-  <div id="filters"></div>
+  <!-- View 1: All Signals (existing) -->
+  <div id="signalsView">
+    <!-- Filters (Dynamic) -->
+    <div id="filters"></div>
 
-  <!-- 🔥 Quick Filters -->
-  <div id="quickFilters" class="quick-filters">
-    <button data-filter="strong">Strong</button>
-    <button data-filter="momentum">Momentum</button>
-    <button data-filter="lowrisk">Low Risk</button>
-    <button data-filter="reset" class="active">Reset</button>
+    <!-- 🔥 Quick Filters -->
+    <div id="quickFilters" class="quick-filters">
+      <button data-filter="strong">Strong</button>
+      <button data-filter="momentum">Momentum</button>
+      <button data-filter="lowrisk">Low Risk</button>
+      <button data-filter="reset" class="active">Reset</button>
+    </div>
+
+    <!-- 📊 Table -->
+    <div id="tableContainer">
+      <div id="table"></div>
+    </div>
   </div>
 
-  <!-- 📊 Table -->
-  <div id="tableContainer">
-    <div id="table"></div>
+  <!-- View 2: Recommendations & Private Portfolio -->
+  <div id="recommendationsView" style="display:none;">
+    <div class="portfolio-bar">
+      <div class="portfolio-info">
+        <strong>🔒 Private Portfolio (Browser-Only):</strong>
+        <span id="portfolioStatus">No portfolio loaded — showing generic signal recommendations.</span>
+      </div>
+      <div class="portfolio-actions">
+        <label class="upload-btn">
+          Upload Zerodha / Tradebook CSV
+          <input type="file" id="portfolioFileInput" accept=".csv" multiple style="display:none;" />
+        </label>
+        <button id="clearPortfolioBtn" class="clear-btn" style="display:none;">Clear Local Portfolio</button>
+      </div>
+    </div>
+    <div id="recSummary" class="quick-filters">
+      <button data-action="ALL" class="active">All</button>
+      <button data-action="BUY">BUY</button>
+      <button data-action="HOLD">HOLD</button>
+      <button data-action="REDUCE">REDUCE</button>
+      <button data-action="SELL">SELL</button>
+    </div>
+    <div id="recTableContainer">
+      <div id="recTable"></div>
+    </div>
   </div>
 
   <!-- Scripts -->
-  <script src="queries.js?v=3"></script>
+  <script src="queries.js?v=4"></script>
   <script src="script.js"></script>
+  <script src="recommendations.js?v=1"></script>
 
 </body>
 </html>

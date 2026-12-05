@@ -50,6 +50,24 @@ window.QUERY_SIGNAL_ACCUMULATION = `
   ORDER BY DATE(A.Signal_date) DESC, A.Signal_Rank ASC
   ;
 `;
+
+window.QUERY_RECOMMENDATIONS = `
+  SELECT
+    Symbol,
+    Company_Name AS 'Company Name',
+    Action,
+    Confidence_Score AS 'Score',
+    Signal_Type AS 'Signal Type',
+    DATE(Signal_Date) AS 'Signal Date',
+    Signal_Price AS 'Signal Price',
+    Current_Price AS 'Current Price',
+    Return_Since_Signal_Pct AS 'Return %',
+    Hist_Win_Rate_1M_Pct AS 'Hist 1M Win %',
+    Rationale
+  FROM SIGNAL_RECOMMENDATIONS
+  ORDER BY Confidence_Score DESC, Signal_Date DESC
+  ;
+`;
 // script.js
 //ORDER BY  7 DESC,8 DESC,9 DESC,10 DESC,11 DESC,12 DESC,13 DESC
 // ROUND(A.ret_1m_pct_days_profit * 100,0) || '%' AS 'Days in Profit %'
