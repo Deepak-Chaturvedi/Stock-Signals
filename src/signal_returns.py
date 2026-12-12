@@ -20,10 +20,13 @@ HORIZONS = {
 
 def load_signals_from_db(conn):
     """Load accumulation and EMA signals from the SQLite database."""
-    signals_query = """
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(SIGNAL_ACCUMULATION_STEADY)").fetchall()]
+    acc_signal_type = "COALESCE(Signal_Stage, 'Accumulation')" if "Signal_Stage" in cols else "'Accumulation'"
+
+    signals_query = f"""
         WITH GET_SIGNALS AS (
             SELECT DISTINCT Symbol, DATE(Date) AS Signal_date, 
-            'Accumulation' AS Signal_Type, 
+            {acc_signal_type} AS Signal_Type, 
             Close AS Signal_Price ,
             row_number() OVER (PARTITION BY DATE(Date) ORDER BY Date,Avg_Volume_Spike DESC, 
             AD_Slope desc) as Signal_Rank
