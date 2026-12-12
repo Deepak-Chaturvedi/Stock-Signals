@@ -80,11 +80,12 @@ def generate_recommendations(db_path, lookback_days=45, table_name="SIGNAL_RECOM
         )
 
         # Recent Accumulation signals
+        has_stage = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "Signal_Stage")
         acc_df = pd.read_sql_query(
             f"""
             SELECT UPPER(Symbol) AS Symbol,
                    DATE(Date) AS Signal_Date,
-                   'Accumulation' AS Signal_Type,
+                   {"COALESCE(Signal_Stage, 'Accumulation')" if has_stage else "'Accumulation'"} AS Signal_Type,
                    Close AS Signal_Price,
                    RSI,
                    AD_Slope,
@@ -147,13 +148,14 @@ def generate_recommendations(db_path, lookback_days=45, table_name="SIGNAL_RECOM
 
         for _, r in all_sig.iterrows():
             st = str(r["Signal_Type"])
-            h = hist_stats.get(st, {"win_rate_1m": 50.0, "avg_ret_1m": 0.0, "avg_dd": -15.0, "total_signals": 0})
+            default_hist = {"win_rate_1m": 50.0, "avg_ret_1m": 0.0, "avg_dd": -15.0, "total_signals": 0}
+            h = hist_stats.get(st, hist_stats.get("Accumulation", default_hist) if "Accumulation" in st else default_hist)
 
             # 1. Historical edge (0-40 pts)
             hist_pts = np.clip((h["win_rate_1m"] - 30.0) / 40.0 * 40.0, 5.0, 40.0)
 
             # 2. Signal quality (0-40 pts)
-            if st == "Accumulation":
+            if "Accumulation" in st:
                 if "Accum_Score" in r and pd.notna(r["Accum_Score"]):
                     qual_pts = np.clip(float(r["Accum_Score"]) * 0.4, 0.0, 40.0)
                 else:
@@ -168,14 +170,28 @@ def generate_recommendations(db_path, lookback_days=45, table_name="SIGNAL_RECOM
             age_days = max(0, (max_dt - r["Signal_Date_dt"]).days)
             fresh_pts = np.clip((1.0 - age_days / max(lookback_days, 1)) * 20.0, 0.0, 20.0)
 
-            score = round(float(hist_pts + qual_pts + fresh_pts), 1)
-            action = _score_to_action(st, score)
-
             sig_p = pd.to_numeric(r.get("Signal_Price"), errors="coerce")
             cur_p = pd.to_numeric(r.get("Current_Price"), errors="coerce")
             ret_pct = round(((cur_p / sig_p) - 1.0) * 100.0, 2) if pd.notna(sig_p) and pd.notna(cur_p) and sig_p > 0 else np.nan
 
-            rationale = f"{st} ({h['win_rate_1m']}% hist 1M win rate, {age_days}d ago)"
+            # 4. Extension penalty: avoid recommending chasing stocks that already rallied hard
+            ext_penalty = 0.0
+            ext_note = ""
+            if pd.notna(ret_pct) and "death" not in st.lower() and "sell" not in st.lower():
+                if ret_pct > 50.0:
+                    ext_penalty = 40.0
+                    ext_note = f", +{ret_pct}% since signal (extended)"
+                elif ret_pct > 30.0:
+                    ext_penalty = 20.0 + (ret_pct - 30.0) / 20.0 * 15.0
+                    ext_note = f", +{ret_pct}% since signal (extended)"
+                elif ret_pct > 15.0:
+                    ext_penalty = (ret_pct - 15.0) / 15.0 * 15.0
+                    ext_note = f", +{ret_pct}% since signal"
+
+            score = round(float(np.clip(hist_pts + qual_pts + fresh_pts - ext_penalty, 0.0, 100.0)), 1)
+            action = _score_to_action(st, score)
+
+            rationale = f"{st} ({h['win_rate_1m']}% hist 1M win rate, {age_days}d ago{ext_note})"
             rows.append({
                 "Symbol": r["Symbol"],
                 "Company_Name": r.get("Company_Name") or r["Symbol"],

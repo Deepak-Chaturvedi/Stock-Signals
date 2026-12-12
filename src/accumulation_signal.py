@@ -76,9 +76,10 @@ def detect_gradual_accumulation(df_all,
         cmf_60 = (mf_vol.rolling(60, min_periods=30).sum() / df['Volume'].rolling(60, min_periods=30).sum().replace(0, np.nan)).fillna(0.0)
         cmf_90 = (mf_vol.rolling(90, min_periods=45).sum() / df['Volume'].rolling(90, min_periods=45).sum().replace(0, np.nan)).fillna(0.0)
 
-        # 3. A/D Consistency: % of 5-day rolling blocks in past 60d with positive net A/D
+        # 3. A/D Consistency: % of 5-day rolling blocks in past 60d (steady) and 25d (early) with positive net A/D
         ad_5d_chg = df['ad_line'].diff(5)
         ad_consistency = (ad_5d_chg > 0).astype(float).rolling(60, min_periods=20).mean().fillna(0.0)
+        ad_consistency_25 = (ad_5d_chg > 0).astype(float).rolling(25, min_periods=14).mean().fillna(0.0)
 
         # 4. Up/Down Volume Ratio (20-day)
         price_diff = df['Close'].diff()
@@ -89,6 +90,7 @@ def detect_gradual_accumulation(df_all,
         # 5. Trend & EMA adherence
         df['above_ema'] = df['Close'] > df['20ema']
         df['percent_above_ema'] = df['above_ema'].rolling(ad_window, min_periods=10).mean().fillna(0.0)
+        above_ema_14 = df['above_ema'].rolling(14, min_periods=10).mean().fillna(0.0)
 
         # 6. Volume Spike check (reject single-day blow-off spikes)
         df['avg_volume'] = df['Volume'].rolling(ad_window, min_periods=10).mean()
@@ -110,12 +112,18 @@ def detect_gradual_accumulation(df_all,
         # 8. RSI
         df['rsi'] = calculate_rsi(df['Close'])
 
-        # 9. Steady Accumulation Condition
+        # 9. Steady vs Early Accumulation Conditions
         steady_flow = (cmf_30 >= 0.04) & (cmf_60 >= 0.02) & (ad_consistency >= 0.55) & (ud_ratio >= 1.10)
         price_ok = (df['percent_above_ema'] >= price_ma_ratio) & (pct_from_20d_high <= 0.10)
         momentum_ok = (df['rsi'] >= rsi_threshold) & (df['rsi'] <= 75) & (df['avg_spike'] <= volume_spike_threshold)
 
-        df['accumulating'] = steady_flow & price_ok & momentum_ok
+        steady_accum = steady_flow & price_ok & momentum_ok
+
+        early_flow = (cmf_14 >= 0.05) & (cmf_30 >= 0.02) & (ad_consistency_25 >= 0.55) & (ud_ratio >= 1.10)
+        early_entry_ok = (above_ema_14 >= 0.65) & (pct_from_20d_high <= 0.10) & (df['Close'] <= df['50ema'] * 1.15)
+        early_accum = early_flow & early_entry_ok & momentum_ok
+
+        df['accumulating'] = steady_accum | early_accum
 
         # 10. Composite Accumulation Quality Score (0-100)
         cmf_pts = np.clip((cmf_30 - 0.04) / 0.20 * 30, 0, 30)
@@ -126,6 +134,10 @@ def detect_gradual_accumulation(df_all,
         accum_score = (cmf_pts + consistency_pts + ud_pts + trend_pts + rsi_pts).round(1)
 
         latest = df.iloc[-1]
+        is_steady = bool(steady_accum.iloc[-1])
+        is_early = bool(early_accum.iloc[-1])
+        signal_stage = 'Steady Accumulation' if is_steady else ('Early Accumulation' if is_early else None)
+
         results.append({
             'Symbol': symbol,
             'Date': latest['Date'],
@@ -134,6 +146,7 @@ def detect_gradual_accumulation(df_all,
             'Avg_Volume_Spike': round(float(latest['avg_spike']), 2),
             'RSI': round(float(latest['rsi']), 2),
             'Accumulating': bool(latest['accumulating']),
+            'Signal_Stage': signal_stage,
             '20ema': float(latest['20ema']),
             '50ema': float(latest['50ema']),
             '200ema': float(latest['200ema']),
