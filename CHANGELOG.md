@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.4] - 2026-12-12
+
+### Added
+- Wired `recommendation_engine.generate_recommendations(db_path)` into `notebooks/Stock_signals_execution_daily.ipynb` for daily automated updates.
+- Added `Early Accumulation` (14d/25d/30d windows with `Close <= 1.15 * 50ema` entry guard) alongside `Steady Accumulation` via `Signal_Stage` in `src/accumulation_signal.py`.
+
+### Changed
+- Added an extension penalty to `src/recommendation_engine.py` to downgrade signals that have already rallied >15%–50%+ since signal date.
+- Propagated `Signal_Stage` (`Early Accumulation` / `Steady Accumulation`) into `SIGNAL_RETURNS` (`src/signal_returns.py`) and `SIGNAL_RECOMMENDATIONS` (`src/recommendation_engine.py`).
+
 ## [1.3.3] - 2026-12-05
 
 ### Added
