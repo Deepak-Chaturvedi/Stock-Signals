@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.10] - 2026-12-13
+
+### Changed
+- Updated the **Zerodha** drawer button in `docs/recommendations.js` to launch the native Zerodha Kite Android app (`com.zerodha.kite3`) via `intent://` on Android mobile devices (with automatic fallback to the Kite Web chart and automatic clipboard copy of the symbol).
+
 ## [1.3.9] - 2026-12-13
 
 ### Added
