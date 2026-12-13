@@ -160,17 +160,17 @@ def test_live_status_and_action_transitions():
     st, act, _ = evaluate_live_status_and_action("Golden cross", 85.0, 3.0, 100.0, 106.0, 103.0, 120.0, 89.0, 10.0, 2.0, 5, 90)
     assert st == "EXTENDED — WAIT" and act == "HOLD"
 
-    # 3. Target 1 Hit -> BOOK PARTIAL
+    # 3. Target 1 Hit -> BOOK PROFIT
     st, act, _ = evaluate_live_status_and_action("Golden cross", 85.0, 3.0, 100.0, 122.0, 103.0, 120.0, 89.0, 10.0, 2.0, 20, 90)
-    assert st == "TARGET 1 HIT — TRAIL" and act == "BOOK PARTIAL"
+    assert st == "TARGET 1 HIT — TRAIL" and act == "BOOK PROFIT"
 
-    # 4. Stop Hit -> EXIT
+    # 4. Stop Hit -> SELL
     st, act, _ = evaluate_live_status_and_action("Golden cross", 85.0, 3.0, 100.0, 88.0, 103.0, 120.0, 89.0, 10.0, 2.0, 5, 90)
-    assert st == "STOP HIT" and act == "EXIT"
+    assert st == "STOP HIT" and act == "SELL"
 
-    # 5. Time Stop when flat -> EXIT
+    # 5. Time Stop when flat -> SELL
     st, act, _ = evaluate_live_status_and_action("Golden cross", 70.0, 1.0, 100.0, 100.5, 103.0, 120.0, 89.0, 10.0, 2.0, 95, 90)
-    assert st == "TIME STOP" and act == "EXIT"
+    assert st == "TIME STOP" and act == "SELL"
 
 
 def test_generate_recommendations_12m_and_fallback(tmp_path):
