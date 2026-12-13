@@ -1069,8 +1069,18 @@ function openStockDrawer(symbol) {
   }
 
   const kiteToken = cachedKiteMap[symbol];
-  const kiteLinkHtml = kiteToken
-    ? `<a href="https://kite.zerodha.com/chart/ext/tvc/NSE/${encodeURIComponent(symbol)}/${kiteToken}" target="_blank" rel="noopener"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=kite.zerodha.com&amp;sz=32" alt="" onerror="this.style.display='none'" />Zerodha</a>`
+  const isAndroid = /Android/i.test(navigator.userAgent);
+  const kiteWebUrl = kiteToken
+    ? `https://kite.zerodha.com/chart/ext/tvc/NSE/${encodeURIComponent(symbol)}/${kiteToken}`
+    : "https://kite.zerodha.com/";
+  const kiteHref = isAndroid
+    ? `intent://kite.zerodha.com/#Intent;scheme=https;package=com.zerodha.kite3;S.browser_fallback_url=${encodeURIComponent(kiteWebUrl)};end`
+    : kiteWebUrl;
+  const kiteAttrs = isAndroid
+    ? `onclick="navigator.clipboard && navigator.clipboard.writeText('${symbol}').catch(()=>{})"`
+    : `target="_blank" rel="noopener"`;
+  const kiteLinkHtml = (kiteToken || isAndroid)
+    ? `<a href="${kiteHref}" ${kiteAttrs}><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=kite.zerodha.com&amp;sz=32" alt="" onerror="this.style.display='none'" />Zerodha</a>`
     : "";
 
   html += `
