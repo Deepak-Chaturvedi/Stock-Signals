@@ -10,6 +10,7 @@ from src.recommendation_engine import (
     evaluate_live_status_and_action,
     generate_recommendations,
 )
+from src.signal_returns import simulate_daily_exits
 
 
 def _create_mock_db(tmp_path):
@@ -30,10 +31,11 @@ def _create_mock_db(tmp_path):
         {"SYMBOL": "CCC", "Close": 125.0, "Date": "2026-12-11"},
     ]).to_sql("STOCK_PRICES", conn, index=False)
 
-    # SIGNAL_ACCUMULATION_STEADY
+    # SIGNAL_ACCUMULATION_STEADY (includes PENNY < Rs.10 to test filter)
     pd.DataFrame([
         {"Symbol": "AAA", "Date": "2026-12-10", "Close": 100.0, "RSI": 60.0, "AD_Slope": 0.08, "Avg_Volume_Spike": 1.3, "Accum_Score": 82.0, "Signal_Stage": "Steady Accumulation"},
         {"Symbol": "BBB", "Date": "2026-12-09", "Close": 200.0, "RSI": 58.0, "AD_Slope": 0.06, "Avg_Volume_Spike": 1.2, "Accum_Score": 75.0, "Signal_Stage": "Early Accumulation"},
+        {"Symbol": "PENNY", "Date": "2026-12-10", "Close": 6.5, "RSI": 60.0, "AD_Slope": 0.08, "Avg_Volume_Spike": 1.3, "Accum_Score": 85.0, "Signal_Stage": "Steady Accumulation"},
         {"Symbol": "OLD", "Date": "2025-01-05", "Close": 50.0, "RSI": 55.0, "AD_Slope": 0.05, "Avg_Volume_Spike": 1.1, "Accum_Score": 60.0, "Signal_Stage": "Accumulation"},
     ]).to_sql("SIGNAL_ACCUMULATION_STEADY", conn, index=False)
 
@@ -177,9 +179,11 @@ def test_generate_recommendations_12m_and_fallback(tmp_path):
     db_path = _create_mock_db(tmp_path)
     rec_df = generate_recommendations(db_path, lookback_days=365)
 
-    # OLD (2025-01-05) is >365 days before 2026-12-10, so it must be excluded
+    # OLD (2025-01-05) is >365 days before 2026-12-10, PENNY (< Rs.10) must be excluded
     assert "OLD" not in set(rec_df["Symbol"])
+    assert "PENNY" not in set(rec_df["Symbol"])
     assert set(rec_df["Symbol"]) == {"AAA", "BBB", "CCC"}
+    assert rec_df["Confidence_Score"].max() <= 98.0
 
     # BBB had no STOCK_PRICES row -> should fall back to SIGNAL_RETURNS.current_price (203.0)
     bbb = rec_df[rec_df["Symbol"] == "BBB"].iloc[0]
@@ -189,3 +193,22 @@ def test_generate_recommendations_12m_and_fallback(tmp_path):
     ccc = rec_df[rec_df["Symbol"] == "CCC"].iloc[0]
     assert ccc["Target1_Price"] > ccc["Signal_Price"] > ccc["Stop_Loss_Price"]
     assert ccc["Best_Horizon"] in {"2W", "1M", "3M"}
+
+
+def test_simulate_daily_exits():
+    # Case 1: Immediate stop-out at -10% on Day 2, even though Day 10 rallies
+    res1 = simulate_daily_exits(np.array([95.0, 89.0, 110.0, 125.0]), 100.0, cost_pct=0.40)
+    assert res1["sim_trail10_ret"] == -10.40
+    assert res1["sim_trail10_days"] == 2
+    assert res1["sim_2stage_ret"] == -10.40
+
+    # Case 2: Rallies to 140 (+40%), then pulls back to 124 (<= 140 * 0.90 = 126) -> Trail-10 exits at +26% - 0.40% = +25.6%
+    res2 = simulate_daily_exits(
+        np.array([105.0, 120.0, 140.0, 124.0]),
+        100.0,
+        ema20_series=np.array([102.0, 110.0, 125.0, 126.0]),
+        cost_pct=0.40,
+    )
+    assert res2["sim_trail10_ret"] == 25.60
+    assert res2["sim_2stage_ret"] == 23.20  # 0.4*20 + 0.6*26 - 0.40 = 23.20
+    assert res2["sim_ema20_ret"] == 23.60   # Day 4 close 124 < ema 126 -> 24 - 0.40 = 23.60

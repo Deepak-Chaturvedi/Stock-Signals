@@ -21,7 +21,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=5" />
+  <link rel="stylesheet" href="style.css?v=6" />
 </head>
 
 <body>
@@ -30,7 +30,7 @@
   <header class="app-header">
     <div class="header-left">
       <div class="brand">
-        <span class="brand-icon">📈</span>
+        <img src="icon.svg" alt="StockSignals" class="brand-icon" width="24" height="24" />
         <span class="brand-name">StockSignals</span>
       </div>
       <span id="headerRegimePill" class="regime-pill regime-neutral">Loading…</span>
@@ -109,6 +109,7 @@
 
       <div id="recSummary" class="quick-filters">
         <button data-action="ALL" class="active">All</button>
+        <button data-action="TOP10">🔥 Top 10 Picks</button>
         <button data-action="STRONG BUY">STRONG BUY</button>
         <button data-action="BUY">BUY</button>
         <button data-action="BOOK PROFIT">BOOK PROFIT</button>
@@ -313,10 +314,10 @@
   </div>
 
   <!-- Scripts -->
-  <script src="queries.js?v=6"></script>
+  <script src="queries.js?v=7"></script>
   <script src="db.js?v=1"></script>
-  <script src="script.js?v=5"></script>
-  <script src="recommendations.js?v=7"></script>
+  <script src="script.js?v=6"></script>
+  <script src="recommendations.js?v=10"></script>
 
 </body>
 </html>

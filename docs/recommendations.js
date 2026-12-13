@@ -287,15 +287,16 @@ function normalizeAction(a) {
 }
 
 function projectRowForHorizon(r, horizon) {
-  const h = horizon === "BEST" ? (r.Best_Horizon || "3M") : horizon;
+  const isBest = horizon === "BEST";
+  const h = isBest ? (r.Best_Horizon || "3M") : horizon;
   const sigP = Number(r["Signal Price"] || 0);
-  const score = h === "2W" ? r.Score_2W : (h === "1M" ? r.Score_1M : (h === "3M" ? r.Score_3M : r.Score));
-  const rawAction = h === "2W" ? r.Action_2W : (h === "1M" ? r.Action_1M : (h === "3M" ? r.Action_3M : r.Action));
+  const score = isBest ? r.Score : (h === "2W" ? r.Score_2W : (h === "1M" ? r.Score_1M : r.Score_3M));
+  const rawAction = isBest ? r.Action : (h === "2W" ? r.Action_2W : (h === "1M" ? r.Action_1M : r.Action_3M));
   const action = normalizeAction(rawAction);
-  const status = h === "2W" ? r.Status_2W : (h === "1M" ? r.Status_1M : (h === "3M" ? r.Status_3M : r.Trade_Status));
-  const t1 = h === "2W" ? r.Target1_2W : (h === "1M" ? r.Target1_1M : (h === "3M" ? r.Target1_3M : r.Target1_Price));
-  const sl = h === "2W" ? r.SL_2W : (h === "1M" ? r.SL_1M : (h === "3M" ? r.SL_3M : r.Stop_Loss_Price));
-  const expNet = h === "2W" ? r.Exp_Net_2W : (h === "1M" ? r.Exp_Net_1M : (h === "3M" ? r.Exp_Net_3M : r.Expected_Net_Return_Pct));
+  const status = isBest ? r.Trade_Status : (h === "2W" ? r.Status_2W : (h === "1M" ? r.Status_1M : r.Status_3M));
+  const t1 = isBest ? r.Target1_Price : (h === "2W" ? r.Target1_2W : (h === "1M" ? r.Target1_1M : r.Target1_3M));
+  const sl = isBest ? r.Stop_Loss_Price : (h === "2W" ? r.SL_2W : (h === "1M" ? r.SL_1M : r.SL_3M));
+  const expNet = isBest ? r.Expected_Net_Return_Pct : (h === "2W" ? r.Exp_Net_2W : (h === "1M" ? r.Exp_Net_1M : r.Exp_Net_3M));
   const maxHold = h === "2W" ? 14 : (h === "1M" ? 30 : 90);
   const trailPct = h === "2W" ? 4.0 : (h === "1M" ? 6.0 : 10.0);
 
@@ -379,23 +380,26 @@ function renderRecKpis(rows) {
   const strongBuys = rows.filter(r => r._Action === "STRONG BUY").length;
   const buys = rows.filter(r => r._Action === "BUY").length;
   const bookProfits = rows.filter(r => r._Action === "BOOK PROFIT").length;
-  const inEntry = rows.filter(r => (r._Status || "").includes("ENTRY ZONE")).length;
+  const holds = rows.filter(r => r._Action === "HOLD").length;
+  const sells = rows.filter(r => r._Action === "SELL").length;
 
   const act = recState.action;
-  const eo = recState.entryOnly;
 
   el.innerHTML = `
-    <div class="kpi-card kpi-clickable ${!eo && act === "STRONG BUY" ? "active" : ""}" onclick="filterByKpi('STRONG BUY')" title="Click to filter Strong Buys">
-      <div class="kpi-label">Strong Buys</div><div class="kpi-val positive">${strongBuys}</div>
+    <div class="kpi-card kpi-clickable ${act === "STRONG BUY" ? "active" : ""}" onclick="filterByKpi('STRONG BUY')" title="Click to filter Strong Buys">
+      <div class="kpi-label">Strong Buy</div><div class="kpi-val positive">${strongBuys}</div>
     </div>
-    <div class="kpi-card kpi-clickable ${!eo && act === "BUY" ? "active" : ""}" onclick="filterByKpi('BUY')" title="Click to filter Buys">
-      <div class="kpi-label">Buys</div><div class="kpi-val positive">${buys}</div>
+    <div class="kpi-card kpi-clickable ${act === "BUY" ? "active" : ""}" onclick="filterByKpi('BUY')" title="Click to filter Buys">
+      <div class="kpi-label">Buy</div><div class="kpi-val positive">${buys}</div>
     </div>
-    <div class="kpi-card kpi-clickable ${eo ? "active" : ""}" onclick="filterByKpi('ENTRY_ZONE')" title="Click to filter stocks In Entry Zone">
-      <div class="kpi-label">In Entry Zone</div><div class="kpi-val">${inEntry}</div>
-    </div>
-    <div class="kpi-card kpi-clickable ${!eo && act === "BOOK PROFIT" ? "active" : ""}" onclick="filterByKpi('BOOK PROFIT')" title="Click to filter Book Profit / Trail">
+    <div class="kpi-card kpi-clickable ${act === "BOOK PROFIT" ? "active" : ""}" onclick="filterByKpi('BOOK PROFIT')" title="Click to filter Book Profit">
       <div class="kpi-label">Book Profit</div><div class="kpi-val" style="color:var(--amber)">${bookProfits}</div>
+    </div>
+    <div class="kpi-card kpi-clickable ${act === "HOLD" ? "active" : ""}" onclick="filterByKpi('HOLD')" title="Click to filter Hold">
+      <div class="kpi-label">Hold</div><div class="kpi-val" style="color:var(--accent)">${holds}</div>
+    </div>
+    <div class="kpi-card kpi-clickable ${act === "SELL" ? "active" : ""}" onclick="filterByKpi('SELL')" title="Click to filter Sell">
+      <div class="kpi-label">Sell</div><div class="kpi-val negative">${sells}</div>
     </div>
   `;
 }
@@ -415,6 +419,7 @@ function renderRecCards(rows, watchlist) {
     const star = isStarred ? "★" : "☆";
     const starCls = isStarred ? "starred" : "";
     const heldTag = r._IsHeld ? `<span class="held-tag">HELD</span>` : "";
+    const rankTag = r.Priority_Rank ? `<span class="card-score" style="color:var(--accent)">#${r.Priority_Rank}</span>` : "";
     const retCls = (r["Return %"] ?? 0) >= 0 ? "positive" : "negative";
     const expCls = (r._ExpNet ?? 0) >= 0 ? "positive" : "negative";
     return `
@@ -422,6 +427,7 @@ function renderRecCards(rows, watchlist) {
         <div class="card-top">
           <div class="card-sym">
             <button class="star-btn ${starCls}" data-sym="${r.Symbol}" onclick="toggleWatchlist('${r.Symbol}', event)">${star}</button>
+            ${rankTag}
             <span>${r.Symbol}</span>
             ${heldTag}
           </div>
@@ -482,11 +488,18 @@ function renderRecommendations() {
 
   if (recState.entryOnly) {
     rows = rows.filter(r => (r._Status || "").includes("ENTRY ZONE"));
+  } else if (recState.action === "TOP10") {
+    rows = rows.filter(r => r.Priority_Rank !== null && r.Priority_Rank !== undefined && Number(r.Priority_Rank) <= 10);
   } else if (recState.action !== "ALL") {
     rows = rows.filter(r => r._Action === recState.action);
   }
 
-  rows.sort((a, b) => (b._Score - a._Score) || (a.Days_Since_Signal - b.Days_Since_Signal));
+  rows.sort((a, b) => {
+    const ra = a.Priority_Rank != null ? Number(a.Priority_Rank) : 999999;
+    const rb = b.Priority_Rank != null ? Number(b.Priority_Rank) : 999999;
+    if (ra !== rb) return ra - rb;
+    return (b._Score - a._Score) || (a.Days_Since_Signal - b.Days_Since_Signal);
+  });
 
   const useCards = recState.viewMode === "CARDS" || (recState.viewMode === "AUTO" && window.innerWidth < 768);
   const tableWrap = document.getElementById("recTableContainer");
@@ -504,10 +517,21 @@ function renderRecommendations() {
 
   const columns = [
     {
+      title: "Rank",
+      field: "Priority_Rank",
+      frozen: true,
+      width: 65,
+      hozAlign: "center",
+      formatter: cell => {
+        const v = cell.getValue();
+        return v ? `<span style="color:var(--accent);font-weight:700">#${v}</span>` : "";
+      }
+    },
+    {
       title: "Symbol",
       field: "Symbol",
       frozen: true,
-      width: 145,
+      width: 140,
       formatter: cell => {
         const d = cell.getRow().getData();
         const isStarred = getWatchlist().has(d.Symbol);
@@ -585,12 +609,12 @@ function renderRecommendations() {
       height: "66vh",
       pagination: "local",
       paginationSize: 25,
-      movableColumns: true,
-      rowClick: (e, row) => {
-        if (e.target && e.target.classList.contains("star-btn")) return;
-        const sym = row.getData().Symbol;
-        if (sym) openStockDrawer(sym);
-      }
+      movableColumns: true
+    });
+    recTableInstance.on("rowClick", (e, row) => {
+      if (e.target && e.target.closest(".star-btn")) return;
+      const sym = row.getData().Symbol;
+      if (sym) openStockDrawer(sym);
     });
   }
 }
@@ -794,11 +818,11 @@ function renderPortfolioView() {
       layout: "fitData",
       height: "58vh",
       pagination: "local",
-      paginationSize: 25,
-      rowClick: (e, row) => {
-        if (e.target && e.target.tagName === "BUTTON") return;
-        openStockDrawer(row.getData().Symbol);
-      }
+      paginationSize: 25
+    });
+    portfolioTableInstance.on("rowClick", (e, row) => {
+      if (e.target && e.target.closest("button")) return;
+      openStockDrawer(row.getData().Symbol);
     });
   }
 }

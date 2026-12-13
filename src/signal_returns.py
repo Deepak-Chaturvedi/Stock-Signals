@@ -64,14 +64,20 @@ def merge_signals_with_prices(signals_df, stock_df):
         stock_df = stock_df.copy()
         stock_df.columns = [col[0] if col[1] == '' else col[0] for col in stock_df.columns]
     
-    format_stock_df = stock_df[["Symbol", "Date", "Close"]].copy()
+    keep_cols = ["Symbol", "Date", "Close"]
+    if "20ema" in stock_df.columns:
+        keep_cols.append("20ema")
+    format_stock_df = stock_df[keep_cols].copy()
     format_stock_df["Date"] = pd.to_datetime(format_stock_df["Date"])
 
     # ✅ FIX: Ensure Signal_Price is numeric before merge
     signals_df["Signal_Price"] = pd.to_numeric(signals_df["Signal_Price"], errors="coerce")
 
     merged = pd.merge(signals_df, format_stock_df, on="Symbol", how="inner")
-    merged = merged[["Symbol", "Signal_date", "Signal_Type", "Signal_Price", "Signal_Rank", "Date", "Close"]]
+    out_cols = ["Symbol", "Signal_date", "Signal_Type", "Signal_Price", "Signal_Rank", "Date", "Close"]
+    if "20ema" in merged.columns:
+        out_cols.append("20ema")
+    merged = merged[out_cols]
     
     # ✅ FIX: Drop rows where Signal_Price is NaN before any calculations
     merged = merged.dropna(subset=["Signal_Price"])
@@ -84,6 +90,92 @@ def merge_signals_with_prices(signals_df, stock_df):
 
     print(f"✅ Total rows after merging signals with future prices: {merged.shape[0]}")
     return merged
+
+
+def simulate_daily_exits(prices, entry_price, ema20_series=None, cost_pct=0.40):
+    """
+    Walk forward day-by-day on post-signal Close prices to simulate 3 real-world exit rules
+    (net of round-trip transaction costs):
+      1. Trail-10: -10% hard SL, ratchets up to peak * 0.90.
+      2. 2-Stage: -10% hard SL; at +20% book 40%, move SL on remaining 60% to max(entry, peak * 0.90).
+      3. EMA-20: -10% hard SL, exit first day Close < 20ema after day 3 (if 20ema provided).
+    """
+    res = {
+        "sim_trail10_ret": pd.NA,
+        "sim_trail10_days": pd.NA,
+        "sim_2stage_ret": pd.NA,
+        "sim_2stage_days": pd.NA,
+        "sim_ema20_ret": pd.NA,
+        "sim_ema20_days": pd.NA,
+    }
+    if prices is None or len(prices) == 0 or pd.isna(entry_price) or entry_price <= 0:
+        return res
+
+    # 1. Pure Trailing Stop (-10% SL, 10% trail)
+    peak = entry_price
+    stop = entry_price * 0.90
+    exit_ret = (prices[-1] / entry_price - 1.0) * 100.0
+    exit_days = len(prices)
+    for d, p in enumerate(prices, start=1):
+        if p <= stop:
+            exit_ret = (stop / entry_price - 1.0) * 100.0
+            exit_days = d
+            break
+        if p > peak:
+            peak = p
+            stop = max(stop, peak * 0.90)
+    res["sim_trail10_ret"] = round(float(exit_ret - cost_pct), 2)
+    res["sim_trail10_days"] = int(exit_days)
+
+    # 2. 2-Stage Profit Lock (-10% SL, book 40% at +20%, trail 60% at max(entry, peak * 0.90))
+    peak2 = entry_price
+    stop2 = entry_price * 0.90
+    booked_partial = False
+    exit_ret2 = (prices[-1] / entry_price - 1.0) * 100.0
+    exit_days2 = len(prices)
+    for d, p in enumerate(prices, start=1):
+        if p <= stop2:
+            rem_ret = (stop2 / entry_price - 1.0) * 100.0
+            exit_ret2 = (0.40 * 20.0 + 0.60 * rem_ret) if booked_partial else rem_ret
+            exit_days2 = d
+            break
+        if not booked_partial and p >= entry_price * 1.20:
+            booked_partial = True
+            peak2 = max(peak2, p)
+            stop2 = max(entry_price, peak2 * 0.90)
+        elif p > peak2:
+            peak2 = p
+            if booked_partial:
+                stop2 = max(entry_price, peak2 * 0.90)
+        if d >= 90 and not booked_partial and (p / entry_price - 1.0) * 100.0 <= 2.0:
+            exit_ret2 = (p / entry_price - 1.0) * 100.0
+            exit_days2 = d
+            break
+    else:
+        if booked_partial:
+            rem_ret = (prices[-1] / entry_price - 1.0) * 100.0
+            exit_ret2 = 0.40 * 20.0 + 0.60 * rem_ret
+    res["sim_2stage_ret"] = round(float(exit_ret2 - cost_pct), 2)
+    res["sim_2stage_days"] = int(exit_days2)
+
+    # 3. 20-EMA Trend Exit (-10% SL, exit on Close < 20ema after day 3)
+    if ema20_series is not None and len(ema20_series) == len(prices):
+        stop3 = entry_price * 0.90
+        exit_ret3 = (prices[-1] / entry_price - 1.0) * 100.0
+        exit_days3 = len(prices)
+        for d, (p, e20) in enumerate(zip(prices, ema20_series), start=1):
+            if p <= stop3:
+                exit_ret3 = (stop3 / entry_price - 1.0) * 100.0
+                exit_days3 = d
+                break
+            if d > 3 and pd.notna(e20) and p < e20:
+                exit_ret3 = (p / entry_price - 1.0) * 100.0
+                exit_days3 = d
+                break
+        res["sim_ema20_ret"] = round(float(exit_ret3 - cost_pct), 2)
+        res["sim_ema20_days"] = int(exit_days3)
+
+    return res
 
 
 def compute_returns(group):
@@ -251,6 +343,17 @@ def compute_returns(group):
     out["current_price"] = last_price
     out["current_date"] = last_row["Date"]
 
+    # =========================
+    # 5️⃣ DAILY TRAILING-STOP SIMULATOR
+    # =========================
+    if not full_window.empty and pd.notna(sig_price) and sig_price != 0:
+        sim_prices = full_window["Price"].values.astype(float)
+        sim_ema20 = pd.to_numeric(full_window["20ema"], errors="coerce").values if "20ema" in full_window.columns else None
+        sim_res = simulate_daily_exits(sim_prices, float(sig_price), sim_ema20)
+    else:
+        sim_res = simulate_daily_exits([], sig_price)
+    out.update(sim_res)
+
     return pd.Series(out)
 
 def calculate_returns(merged_df):
@@ -308,7 +411,7 @@ def calculate_returns(merged_df):
     # returns_df = returns_df[col_order]
 
     # Convert numeric columns to ensure no text values
-    ret_cols = [c for c in returns_df.columns if c.startswith("ret_") and not c.endswith("_price") and not c.endswith("_date")]
+    ret_cols = [c for c in returns_df.columns if (c.startswith("ret_") or c.startswith("sim_")) and not c.endswith("_price") and not c.endswith("_date")]
     for c in ret_cols:
         returns_df[c] = pd.to_numeric(returns_df[c], errors="coerce").round(2)
 
