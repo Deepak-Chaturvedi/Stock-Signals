@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.8] - 2026-12-13
+
+### Added
+- **Daily Trailing-Stop Exit Simulator (`src/signal_returns.py`):** Added `simulate_daily_exits()` to walk day-by-day on post-signal `Close` prices and compute `sim_trail10_ret`, `sim_2stage_ret`, and `sim_ema20_ret` (net of 0.40% transaction costs), enabling `recommendation_engine.py` to train directly on true simulated P&L.
+- **Adaptive Engine v4 Guards & Priority Ranking (`src/recommendation_engine.py`):**
+  - Penny-stock exclusion (`Signal_Price < ₹10` or `Current_Price < ₹10`) and `₹25 Lakh/day` liquidity floor.
+  - Negative 2-week money flow (`CMF_14 < 0`) penalty/disqualification from `STRONG BUY` and stronger `Accum_Score` + `AD_Consistency` weighting.
+  - Top 5% `STRONG BUY` cap across actionable (`IN ENTRY ZONE`) setups alongside walk-forward auto-calibrated thresholds and strict `Priority_Rank` (`#1, #2, #3…`).
+- **UI & Stock Detail Drawer Upgrades (`docs/`):**
+  - Added **`🔥 Top 10 Picks`** filter, dedicated **`Rank`** column, and all 5 clickable KPI cards (`Strong Buy`, `Buy`, `Book Profit`, `Hold`, `Sell`).
+  - Enhanced Stock Detail Drawer with compact `2W / 1M / 3M` comparison table, inline `Win Prob` and `Size Hint`, `₹1,000,000` default Position Size & Risk Calculator with **`+ Add to My Portfolio`**, and single-row **`📄 Report` | `📈 TradingView` | `📊 Screener`** footer (with 1-page printable PDF report).
+- Added unit tests for penny-stock exclusion and `simulate_daily_exits()` in `tests/test_recommendation_engine.py`.
+
+### Changed
+- Replaced linear score clipping with a smooth asymptotic S-curve (capped at `98.0`) to eliminate `100.0` score clumping.
+- Simplified `Position_Size_Hint` labels (`Full Size`, `Half Size`, `Wait Pullback`, `Book 40% + Trail`, `Trail Stop`, `Exit / Skip`).
+- Unified header brand icon to use `docs/icon.svg` matching the browser tab favicon.
+
+### Fixed
+- Fixed `Best Fit` KPI & table projection in `docs/recommendations.js` to read the capped `Action` / `Trade_Status` columns directly.
+- Switched all 3 Tabulator 5.5 tables (`#recTable`, `#table`, `#portfolioTable`) to `.on("rowClick", ...)` so clicking any row reliably opens the Stock Detail Drawer.
+
 ## [1.3.7] - 2026-12-13
 
 ### Changed
