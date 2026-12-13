@@ -2,8 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Stock Signals Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#111317" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>StockSignals — Multi-Horizon Picks &amp; Portfolio</title>
+
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
 
   <!-- Tabulator CSS -->
   <link href="https://unpkg.com/tabulator-tables@5.5.2/dist/css/tabulator.min.css" rel="stylesheet">
@@ -14,155 +20,295 @@
   <!-- Tabulator JS -->
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
-  <!-- Your CSS -->
-  <link rel="stylesheet" href="style.css" />
+  <!-- App CSS -->
+  <link rel="stylesheet" href="style.css?v=3" />
 </head>
 
 <body>
 
-  <!-- 🔝 Compact Header -->
-  <div class="top-bar">
-    <h1>📈 Stock Signals</h1>
-    <div class="nav-tabs">
-      <button id="tabSignals" class="nav-tab active" onclick="switchView('signals')">All Signals</button>
-      <button id="tabRecs" class="nav-tab" onclick="switchView('recommendations')">Recommendations</button>
+  <!-- Sticky Professional Header -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="brand">
+        <span class="brand-icon">📈</span>
+        <span class="brand-name">StockSignals</span>
+      </div>
+      <span id="headerRegimePill" class="regime-pill regime-neutral">Loading…</span>
+      <span id="lastUpdated" class="last-updated-pill">Syncing…</span>
+    </div>
+
+    <nav class="nav-tabs" aria-label="Primary Navigation">
+      <button id="tabRecs" class="nav-tab active" onclick="switchView('recommendations')">Recommendations</button>
+      <button id="tabSignals" class="nav-tab" onclick="switchView('signals')">All Signals</button>
       <button id="tabPortfolio" class="nav-tab" onclick="switchView('portfolio')">My Portfolio</button>
+    </nav>
+
+    <div class="header-right">
+      <div class="search-box">
+        <span class="search-icon">🔍</span>
+        <input id="globalSearchInput" type="search" placeholder="Search symbol…" autocomplete="off" />
+      </div>
+      <button id="themeToggleBtn" class="icon-btn" title="Toggle Light / Dark Theme" aria-label="Toggle Theme">☀️</button>
+      <button id="downloadCSV" class="export-btn" title="Export active table to CSV">⬇ CSV</button>
+      <button id="openDisclaimerBtn" class="icon-btn" title="SEBI Disclaimer &amp; Info" aria-label="Disclaimer">ℹ</button>
     </div>
-    <button id="downloadCSV" class="export-btn">Export CSV</button>
-  </div>
+  </header>
 
-  <!-- Last Updated -->
-  <p id="lastUpdated" class="last-updated"></p>
+  <main class="app-main">
 
-  <!-- View 1: All Signals (unchanged) -->
-  <div id="signalsView">
-    <!-- Filters (Dynamic) -->
-    <div id="filters"></div>
+    <!-- =====================================================
+         VIEW 1 (DEFAULT): RECOMMENDATIONS
+         ===================================================== -->
+    <section id="recommendationsView" class="view-section">
+      <div id="recKpiStrip" class="kpi-grid"></div>
 
-    <!-- 🔥 Quick Filters -->
-    <div id="quickFilters" class="quick-filters">
-      <button data-filter="strong">Strong</button>
-      <button data-filter="momentum">Momentum</button>
-      <button data-filter="lowrisk">Low Risk</button>
-      <button data-filter="reset" class="active">Reset</button>
-    </div>
-
-    <!-- 📊 Table -->
-    <div id="tableContainer">
-      <div id="table"></div>
-    </div>
-  </div>
-
-  <!-- View 2: Recommendations (Multi-Horizon, Entry/Exit/SL, 12M History) -->
-  <div id="recommendationsView" style="display:none;">
-    <div id="regimeBanner" class="regime-banner">
-      Loading market breadth regime...
-    </div>
-
-    <div class="rec-controls">
-      <div class="control-group">
-        <span class="control-label">Timeframe:</span>
-        <div id="horizonSelector" class="pill-group">
-          <button data-horizon="BEST" class="active">Best Fit</button>
-          <button data-horizon="2W">2 Weeks</button>
-          <button data-horizon="1M">1 Month</button>
-          <button data-horizon="3M">3 Months</button>
-        </div>
+      <div id="regimeBanner" class="regime-banner regime-neutral">
+        Loading market breadth regime…
       </div>
 
-      <div class="control-group">
-        <span class="control-label">History:</span>
-        <div id="historySelector" class="pill-group">
-          <button data-days="30" class="active">30D</button>
-          <button data-days="90">90D</button>
-          <button data-days="180">6M</button>
-          <button data-days="365">12M</button>
-        </div>
-      </div>
-
-      <div class="control-group">
-        <span class="control-label">Portfolio:</span>
-        <div id="portfolioFilterSelector" class="pill-group">
-          <button data-pfilter="ALL" class="active">All</button>
-          <button data-pfilter="HELD">In My Portfolio</button>
-          <button data-pfilter="NEW">New Ideas</button>
-        </div>
-      </div>
-    </div>
-
-    <div id="recSummary" class="quick-filters">
-      <button data-action="ALL" class="active">All</button>
-      <button data-action="STRONG BUY">STRONG BUY</button>
-      <button data-action="BUY">BUY</button>
-      <button data-action="BOOK PARTIAL">BOOK PARTIAL</button>
-      <button data-action="HOLD">HOLD</button>
-      <button data-action="EXIT">EXIT</button>
-      <button data-action="AVOID">AVOID</button>
-      <button data-action="SELL">SELL</button>
-    </div>
-
-    <details class="guide-panel">
-      <summary>📘 How Score, Entry/Exit Rules &amp; Self-Learning Walk-Forward Audit (2024+) Work</summary>
-      <div class="guide-body">
-        <div class="guide-grid">
-          <div>
-            <h4>Score &amp; Action Guide</h4>
-            <ul>
-              <li><strong>80–100 (STRONG BUY):</strong> Top-decile net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>1.0x Full Size</strong>.</li>
-              <li><strong>65–79 (BUY):</strong> Positive net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>0.5x–0.75x Size</strong>.</li>
-              <li><strong>45–64 (HOLD / WAIT):</strong> Either marginal edge or price extended above Entry Zone → wait for pullback or trail if held.</li>
-              <li><strong>&lt; 45 (AVOID):</strong> Weak or negative expected net return after 0.4% costs.</li>
-              <li><strong>2-Stage Exit:</strong> Hard Stop-Loss cuts losers fast. At <strong>Target 1 (T1)</strong>, book 40% (<code>BOOK PARTIAL</code>), move SL to entry, and trail the remaining 60% by Trail Stop % (no hard profit cap).</li>
-            </ul>
-          </div>
-          <div>
-            <h4>Walk-Forward Out-of-Sample Model Audit</h4>
-            <div id="modelAuditContainer" class="mini-table-wrap">Loading audit...</div>
+      <div class="toolbar-panel">
+        <div class="control-group">
+          <span class="control-label">Timeframe</span>
+          <div id="horizonSelector" class="pill-group">
+            <button data-horizon="BEST" class="active">Best Fit</button>
+            <button data-horizon="2W">2W</button>
+            <button data-horizon="1M">1M</button>
+            <button data-horizon="3M">3M</button>
           </div>
         </div>
-        <h4>2024+ Empirical Signal Performance (Excluding Immature Signals)</h4>
-        <div id="perfSummaryContainer" class="mini-table-wrap">Loading summary...</div>
+
+        <div class="control-group">
+          <span class="control-label">History</span>
+          <div id="historySelector" class="pill-group">
+            <button data-days="30" class="active">30D</button>
+            <button data-days="90">90D</button>
+            <button data-days="180">6M</button>
+            <button data-days="365">12M</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Scope</span>
+          <div id="portfolioFilterSelector" class="pill-group">
+            <button data-pfilter="ALL" class="active">All</button>
+            <button data-pfilter="WATCHLIST">★ Watchlist</button>
+            <button data-pfilter="HELD">In Portfolio</button>
+            <button data-pfilter="NEW">New Ideas</button>
+          </div>
+        </div>
+
+        <div class="control-group view-mode-group">
+          <span class="control-label">View</span>
+          <div id="recViewToggle" class="pill-group">
+            <button data-viewmode="AUTO" class="active">Auto</button>
+            <button data-viewmode="TABLE">Table</button>
+            <button data-viewmode="CARDS">Cards</button>
+          </div>
+        </div>
       </div>
-    </details>
 
-    <div id="recTableContainer">
-      <div id="recTable"></div>
-    </div>
-  </div>
-
-  <!-- View 3: My Portfolio (100% Browser-Only, Zero Preloaded Data) -->
-  <div id="portfolioView" style="display:none;">
-    <div class="portfolio-bar">
-      <div class="portfolio-info">
-        <strong>🔒 100% Private Portfolio (Browser-Only):</strong>
-        <span id="portfolioStatus">No CSV uploaded yet. Upload your Zerodha / Tradebook transactions CSV to track live P&amp;L and exit alerts locally.</span>
+      <div id="recSummary" class="quick-filters">
+        <button data-action="ALL" class="active">All</button>
+        <button data-action="STRONG BUY">STRONG BUY</button>
+        <button data-action="BUY">BUY</button>
+        <button data-action="BOOK PARTIAL">BOOK PARTIAL</button>
+        <button data-action="HOLD">HOLD</button>
+        <button data-action="EXIT">EXIT</button>
+        <button data-action="AVOID">AVOID</button>
+        <button data-action="SELL">SELL</button>
       </div>
-      <div class="portfolio-actions">
-        <label class="upload-btn">
-          Upload Transactions CSV
-          <input type="file" id="portfolioFileInput" accept=".csv" multiple style="display:none;" />
-        </label>
-        <button id="clearPortfolioBtn" class="clear-btn" style="display:none;">Clear Local Portfolio</button>
+
+      <details class="guide-panel">
+        <summary>📘 How Score, Entry/Exit Rules &amp; Self-Learning Walk-Forward Audit (2024+) Work</summary>
+        <div class="guide-body">
+          <div class="guide-grid">
+            <div>
+              <h4>Score &amp; Action Guide</h4>
+              <ul>
+                <li><strong>80–100 (STRONG BUY):</strong> Top-decile net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>1.0x Full Size</strong>.</li>
+                <li><strong>65–79 (BUY):</strong> Positive net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>0.5x–0.75x Size</strong>.</li>
+                <li><strong>45–64 (HOLD / WAIT):</strong> Marginal edge or extended above Entry Zone → wait for pullback or trail if held.</li>
+                <li><strong>&lt; 45 (AVOID):</strong> Weak or negative expected net return after 0.4% costs.</li>
+                <li><strong>2-Stage Exit:</strong> Hard Stop-Loss cuts losers fast. At <strong>Target 1 (T1)</strong>, book 40% (<code>BOOK PARTIAL</code>), move SL to entry, and trail the remaining 60% by Trail Stop %.</li>
+              </ul>
+            </div>
+            <div>
+              <h4>Walk-Forward Out-of-Sample Model Audit</h4>
+              <div id="modelAuditContainer" class="mini-table-wrap">Loading audit…</div>
+            </div>
+          </div>
+          <h4>2024+ Empirical Signal Performance (Excluding Immature Signals)</h4>
+          <div id="perfSummaryContainer" class="mini-table-wrap">Loading summary…</div>
+        </div>
+      </details>
+
+      <div id="recTableContainer" class="table-wrap">
+        <div id="recTable"></div>
       </div>
+      <div id="recCardsContainer" class="cards-grid" style="display:none;"></div>
+    </section>
+
+    <!-- =====================================================
+         VIEW 2: ALL SIGNALS
+         ===================================================== -->
+    <section id="signalsView" class="view-section" style="display:none;">
+      <div class="toolbar-panel">
+        <div class="control-group">
+          <div class="search-box search-box-inline">
+            <span class="search-icon">🔍</span>
+            <input id="sigSearchInput" type="search" placeholder="Filter symbol or company…" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Signal</span>
+          <div id="sigTypeSelector" class="pill-group">
+            <button data-sigtype="ALL" class="active">All</button>
+            <button data-sigtype="Golden cross">Golden Cross</button>
+            <button data-sigtype="Accumulation">Accumulation</button>
+            <button data-sigtype="Early/Steady">Early/Steady</button>
+            <button data-sigtype="Death cross">Death Cross</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Range</span>
+          <div id="sigRangeSelector" class="pill-group">
+            <button data-range="7">7D</button>
+            <button data-range="30">30D</button>
+            <button data-range="90" class="active">90D</button>
+            <button data-range="365">1Y</button>
+            <button data-range="ALL">All</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Columns</span>
+          <div id="sigColPreset" class="pill-group">
+            <button data-cols="OVERVIEW" class="active">Overview</button>
+            <button data-cols="FULL">Full 15-Col</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="quickFilters" class="quick-filters">
+        <button data-filter="strong">Strong</button>
+        <button data-filter="momentum">Momentum</button>
+        <button data-filter="lowrisk">Low Risk</button>
+        <button data-filter="reset" class="active">Reset</button>
+      </div>
+
+      <div id="tableContainer" class="table-wrap">
+        <div id="table"></div>
+      </div>
+      <div id="signalsCardsContainer" class="cards-grid" style="display:none;"></div>
+    </section>
+
+    <!-- =====================================================
+         VIEW 3: MY PORTFOLIO (100% BROWSER-LOCAL, ZERO PRELOAD)
+         ===================================================== -->
+    <section id="portfolioView" class="view-section" style="display:none;">
+      <div class="portfolio-bar">
+        <div class="portfolio-info">
+          <strong>🔒 100% Private Portfolio (On-Device Only):</strong>
+          <span id="portfolioStatus">No CSV uploaded yet. Upload transactions or add holdings manually below — nothing ever leaves your browser.</span>
+        </div>
+        <div class="portfolio-actions">
+          <label class="upload-btn">
+            Upload Transactions CSV
+            <input type="file" id="portfolioFileInput" accept=".csv" multiple style="display:none;" />
+          </label>
+          <button id="clearPortfolioBtn" class="clear-btn" style="display:none;">Clear Local Portfolio</button>
+        </div>
+      </div>
+
+      <form id="manualAddForm" class="manual-add-form">
+        <span class="control-label">+ Quick Add Holding:</span>
+        <input id="manualSym" type="text" placeholder="Symbol (e.g. RELIANCE)" required />
+        <input id="manualQty" type="number" step="any" min="0.01" placeholder="Qty" required />
+        <input id="manualPrice" type="number" step="any" min="0.01" placeholder="Avg Buy ₹" required />
+        <button type="submit" class="primary-btn">Add</button>
+      </form>
+
+      <div id="portfolioKpis" class="kpi-grid" style="display:none;"></div>
+
+      <div id="portfolioEmptyState" class="empty-portfolio-card">
+        <h3>Track Your Holdings Privately</h3>
+        <p>Zero personal data is preloaded or stored on any server. Your trades live exclusively in your browser's <code>localStorage</code>.</p>
+        <p>Upload a Zerodha Tradebook CSV (<code>symbol, trade_date, trade_type, quantity, price</code>) or use <strong>+ Quick Add Holding</strong> above.</p>
+      </div>
+
+      <div id="portfolioTableContainer" class="table-wrap" style="display:none;">
+        <div id="portfolioTable"></div>
+      </div>
+      <div id="portfolioCardsContainer" class="cards-grid" style="display:none;"></div>
+    </section>
+
+  </main>
+
+  <!-- Clean Footer -->
+  <footer class="app-footer">
+    <span>⚠️ <strong>Educational Use Only:</strong> Not SEBI-registered investment advice.</span>
+    <button class="link-btn" onclick="openDisclaimerModal()">Read Full Disclaimer</button>
+  </footer>
+
+  <!-- Mobile Bottom Navigation Bar -->
+  <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Mobile Navigation">
+    <button id="mTabRecs" class="mobile-nav-btn active" onclick="switchView('recommendations')">
+      <span class="m-icon">★</span>
+      <span class="m-label">Picks</span>
+    </button>
+    <button id="mTabSignals" class="mobile-nav-btn" onclick="switchView('signals')">
+      <span class="m-icon">📊</span>
+      <span class="m-label">Signals</span>
+    </button>
+    <button id="mTabPortfolio" class="mobile-nav-btn" onclick="switchView('portfolio')">
+      <span class="m-icon">💼</span>
+      <span class="m-label">Portfolio</span>
+    </button>
+    <button class="mobile-nav-btn" onclick="openDisclaimerModal()">
+      <span class="m-icon">ℹ</span>
+      <span class="m-label">Info</span>
+    </button>
+  </nav>
+
+  <!-- Stock Detail Drawer (Desktop Slide-Over / Mobile Bottom Sheet) -->
+  <div id="drawerBackdrop" class="drawer-backdrop" onclick="closeStockDrawer()"></div>
+  <aside id="stockDrawer" class="stock-drawer" aria-hidden="true">
+    <div class="drawer-header">
+      <div>
+        <div class="drawer-title-row">
+          <h2 id="drawerSymbol">—</h2>
+          <button id="drawerStarBtn" class="star-btn" title="Toggle Watchlist">☆</button>
+          <span id="drawerActionBadge"></span>
+        </div>
+        <div id="drawerCompany" class="drawer-subtitle">—</div>
+      </div>
+      <button class="icon-btn" onclick="closeStockDrawer()" aria-label="Close">✕</button>
     </div>
+    <div id="drawerBody" class="drawer-body"></div>
+  </aside>
 
-    <div id="portfolioKpis" class="kpi-grid" style="display:none;"></div>
-
-    <div id="portfolioEmptyState" class="empty-portfolio-card">
-      <h3>Upload Your Transactions CSV</h3>
-      <p>Nothing is preloaded, and your trades never leave your browser (stored only in your local <code>localStorage</code>).</p>
-      <p>Supported CSV formats: Zerodha Tradebook (<code>symbol, trade_date, trade_type, quantity, price</code>) or simple holdings (<code>symbol, quantity, avg_price</code>).</p>
-    </div>
-
-    <div id="portfolioTableContainer" style="display:none;">
-      <div id="portfolioTable"></div>
+  <!-- SEBI Disclaimer Modal -->
+  <div id="disclaimerModal" class="modal-backdrop" onclick="if(event.target===this) closeDisclaimerModal()">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>⚠️ Educational Disclaimer &amp; Privacy</h3>
+        <button class="icon-btn" onclick="closeDisclaimerModal()" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p><strong>Not Investment Advice:</strong> All signals, scores, entry zones, stop-losses, and target levels shown on StockSignals are generated statistically from historical NSE price/volume data for <strong>educational and research purposes only</strong>. We are not SEBI-registered investment advisers.</p>
+        <p><strong>Risk Warning:</strong> Equity markets carry market risk. Past signal performance (2024+) does not guarantee future returns. Always manage position sizing and consult a SEBI-registered financial adviser before investing.</p>
+        <p><strong>100% On-Device Privacy:</strong> Your Watchlist and Portfolio CSV/holdings are processed strictly inside your browser using <code>localStorage</code> and are never transmitted to any server.</p>
+      </div>
     </div>
   </div>
 
   <!-- Scripts -->
-  <script src="queries.js?v=5"></script>
-  <script src="script.js"></script>
-  <script src="recommendations.js?v=3"></script>
+  <script src="queries.js?v=6"></script>
+  <script src="db.js?v=1"></script>
+  <script src="script.js?v=2"></script>
+  <script src="recommendations.js?v=5"></script>
 
 </body>
 </html>

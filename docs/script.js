@@ -1,296 +1,264 @@
-// script.js
+// script.js — All Signals View (Shared StockDB, Instant Search, Stackable Filters, Mobile Cards)
 
-// ==========================================================
-// ⚠️ SEBI DISCLAIMER
-// ==========================================================
-document.addEventListener("DOMContentLoaded", () => {
-  const banner = document.createElement("div");
+let sigTable = null;
+let allSignalsRows = [];
+let sigMaxDate = null;
 
-  banner.innerHTML = `
-    <span style="flex: 1;">
-      ⚠️ <strong>Disclaimer:</strong> For educational use only. 
-      Consult a SEBI registered adviser before investing.
-    </span>
-    <button id="closeDisclaimer">✖</button>
-  `;
+const sigState = {
+  search: "",
+  sigType: "ALL",
+  rangeDays: "90",   // 7 | 30 | 90 | 365 | ALL
+  quick: "reset",    // reset | strong | momentum | lowrisk
+  colPreset: "OVERVIEW" // OVERVIEW | FULL
+};
 
-  Object.assign(banner.style, {
-    backgroundColor: "#f8d7da",
-    color: "#721c24",
-    padding: "10px",
-    fontSize: "13px",
-    position: "sticky",
-    top: "0",
-    zIndex: "9999",
-    display: "flex",
-    justifyContent: "center",
-    alignItems: "center"
-  });
+const OVERVIEW_FIELDS = new Set([
+  "Symbol",
+  "Company Name",
+  "Signal Type",
+  "Signal Date",
+  "Signal Price",
+  "Current Price",
+  "Current Return %",
+  "1M Best %",
+  "3M Best %",
+  "Max Drawdown %"
+]);
 
-  document.body.prepend(banner);
-
-  document.getElementById("closeDisclaimer").onclick = () => {
-    banner.style.display = "none";
-  };
-});
-
-// ==========================================================
-// 📅 Last Updated
-// ==========================================================
-function updateLastUpdatedFromDB(db, sourceLabel = "") {
-  try {
-    const result = db.exec(`SELECT MAX(current_date) FROM STOCK_PRICES;`);
-    const val = result?.[0]?.values?.[0]?.[0];
-    if (!val) return;
-
-    const formatted = new Date(val).toLocaleDateString("en-IN");
-    const suffix = sourceLabel ? ` (${sourceLabel})` : "";
-    document.getElementById("lastUpdated").textContent =
-      `Data updated: ${formatted}${suffix}`;
-  } catch (err) {
-    console.error(err);
-  }
-}
-
-// ==========================================================
-// 📥 Load DB
-// ==========================================================
-async function loadDatabase() {
-  const SQL = await initSqlJs({
-    locateFile: f => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/${f}`
-  });
-
-  const urlBranch = new URLSearchParams(window.location.search).get("branch");
-  const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
-
-  let buf = null;
-  let sourceLabel = "";
-
-  if (urlBranch) {
-    const url = `https://raw.githubusercontent.com/Deepak-Chaturvedi/Stock-Signals/${encodeURIComponent(urlBranch).replace(/%2F/g, "/")}/data/stocks.db`;
-    const res = await fetch(url);
-    buf = await res.arrayBuffer();
-    sourceLabel = `branch: ${urlBranch}`;
-  } else if (isLocal) {
-    try {
-      const res = await fetch("../data/stocks.db");
-      if (res.ok) {
-        buf = await res.arrayBuffer();
-        sourceLabel = "local DB";
-      }
-    } catch (e) {
-      console.warn("Local DB fetch failed, falling back to main:", e);
-    }
-  }
-
-  if (!buf) {
-    const url = "https://raw.githubusercontent.com/Deepak-Chaturvedi/Stock-Signals/main/data/stocks.db";
-    const res = await fetch(url);
-    buf = await res.arrayBuffer();
-  }
-
-  const db = new SQL.Database(new Uint8Array(buf));
-
-  updateLastUpdatedFromDB(db, sourceLabel);
-
-  const result = db.exec(window.QUERY_SIGNAL_ACCUMULATION);
-
-  if (!result.length || !result[0].values.length) {
-    console.error("No data returned from query");
-    return;
-  }
-
-  const cols = result[0].columns;
-
-  const rows = result[0].values.map(r => {
-    let obj = {};
-    cols.forEach((c, i) => obj[c] = r[i]);
-    return obj;
-  });
-
-  console.log("Columns:", cols);
-  console.log("Row count:", rows.length);
-
-  createFilters(rows);
-  renderTable(rows);
-}
-
-// ==========================================================
-// 🔍 Filters
-// ==========================================================
-function createFilters(data) {
-  const div = document.getElementById("filters");
-  div.innerHTML = "";
-
-  const symbols = [...new Set(data.map(d => d["Symbol"]))];
-
-  const select = document.createElement("select");
-  select.id = "symbolFilter";
-
-  select.innerHTML =
-    `<option value="">All Symbols</option>` +
-    symbols.map(s => `<option value="${s}">${s}</option>`).join("");
-
-  div.appendChild(select);
-
-  const date = document.createElement("input");
-  date.type = "date";
-  date.id = "dateFilter";
-  div.appendChild(date);
-
-  const btn = document.createElement("button");
-  btn.textContent = "Apply";
-  btn.onclick = applyFilters;
-  div.appendChild(btn);
-}
-
-let table;
-
-// ==========================================================
-// 📊 Table
-// ==========================================================
-function renderTable(data) {
-
-  if (!data.length) {
-    console.error("No data to render");
-    return;
-  }
-
-  table = new Tabulator("#table", {
-    data: data,
-    layout: "fitDataStretch",
-    height: "70vh",
-
-    pagination: "local",
-    paginationSize: 25,
-
-    columns: Object.keys(data[0]).map(c => {
-
-      let sorter = "string";
-
-      if (c.includes("%") || c.includes("Price")) {
-        sorter = (a, b) => {
-          const num = v => parseFloat((v || "0").toString().replace(/[^\d.-]/g, "")) || 0;
-          return num(a) - num(b);
-        };
-      }
-
-      if (c === "Signal Date") {
-        sorter = (a, b) => {
-          const parse = d => {
-            const [y, m, day] = d.split("-");
-            return new Date(y, m - 1, day);
-          };
-        return parse(a) - parse(b);
-      };
-      }
-
-
-      return {
-        title: c,
-        field: c,
-        headerFilter: "input",
-        sorter: sorter,
-
-        // Freeze only Symbol column
-        frozen: c === "Symbol",
-
-        formatter: cell => {
-          const val = cell.getValue();
-
-          if (typeof val === "string" && val.includes("%")) {
-            const num = parseFloat(val.replace(/[^\d.-]/g, ""));
-            if (num > 0) return `<span style="color:green;font-weight:600">${val}</span>`;
-            if (num < 0) return `<span style="color:red;font-weight:600">${val}</span>`;
-          }
-
-          return val;
-        }
-      };
-    }),
-
-    rowFormatter: row => {
-      const d = row.getData();
-
-      const best = parsePercent(d["1M Best %"]);
-      const dd = parsePercent(d["Max Drawdown %"]);
-
-      if (best > 10 && dd > -5) {
-        row.getElement().style.backgroundColor = "#e8f5e9";
-      }
-    }
-  });
-
-  table.setSort([{ column: "Signal Date", dir: "desc" }]);
-}
-
-// ==========================================================
-// 🎯 Filters
-// ==========================================================
-function applyFilters() {
-  const sym = document.getElementById("symbolFilter").value;
-  const date = document.getElementById("dateFilter").value;
-
-  table.clearFilter();
-
-  if (sym) table.addFilter("Symbol", "=", sym);
-  if (date) table.addFilter("Signal Date", "=", date);
-}
-
-// ==========================================================
-// 🔥 Quick Filters (FIXED)
-// ==========================================================
-function parsePercent(val) {
+function parseSigPercent(val) {
   return parseFloat((val || "0").toString().replace(/[^\d.-]/g, "")) || 0;
 }
 
-function applyQuickFilter(type) {
-  table.clearFilter();
+function updateHeaderLastUpdated(db) {
+  const val = window.StockDB.getLastUpdated(db);
+  const el = document.getElementById("lastUpdated");
+  if (!el) return;
+  if (!val) {
+    el.textContent = "Updated: N/A";
+    return;
+  }
+  const formatted = new Date(val).toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short"
+  });
+  const src = window.StockDB.getSourceLabel();
+  el.textContent = src ? `${formatted} (${src})` : `Updated: ${formatted}`;
+}
 
-  table.setFilter(data => {
-    const best1M = parsePercent(data["1M Best %"]);
-    const best3M = parsePercent(data["3M Best %"]);
-    const maxRet = parsePercent(data["Max Return %"]);
-    const dd = parsePercent(data["Max Drawdown %"]);
-    const current = parsePercent(data["Current Return %"]);
+async function initAllSignals() {
+  const db = await window.StockDB.load();
+  updateHeaderLastUpdated(db);
 
-    if (type === "strong") {
-      return (
-        (best1M > 10 || best3M > 15 || maxRet > 20) &&
-        dd > -5
-      );
+  allSignalsRows = window.StockDB.queryObjects(db, window.QUERY_SIGNAL_ACCUMULATION);
+  if (!allSignalsRows.length) {
+    console.warn("No rows returned from QUERY_SIGNAL_ACCUMULATION");
+    return;
+  }
+
+  const dates = allSignalsRows
+    .map(r => r["Signal Date"])
+    .filter(Boolean)
+    .sort();
+  sigMaxDate = dates.length ? new Date(dates[dates.length - 1]) : new Date();
+
+  renderSignalsView();
+}
+
+function getFilteredSignals() {
+  const q = (sigState.search || (document.getElementById("globalSearchInput")?.value || "")).trim().toLowerCase();
+
+  return allSignalsRows.filter(d => {
+    if (q) {
+      const sym = String(d["Symbol"] || "").toLowerCase();
+      const comp = String(d["Company Name"] || "").toLowerCase();
+      if (!sym.includes(q) && !comp.includes(q)) return false;
     }
 
-    if (type === "momentum") return current > 5;
-    if (type === "lowrisk") return dd > -5;
+    if (sigState.sigType !== "ALL") {
+      const st = String(d["Signal Type"] || "");
+      if (sigState.sigType === "Early/Steady") {
+        if (!st.includes("Early") && !st.includes("Steady")) return false;
+      } else if (st !== sigState.sigType) {
+        return false;
+      }
+    }
+
+    if (sigState.rangeDays !== "ALL" && sigMaxDate && d["Signal Date"]) {
+      const dt = new Date(d["Signal Date"]);
+      const diffDays = (sigMaxDate - dt) / (1000 * 60 * 60 * 24);
+      if (diffDays > Number(sigState.rangeDays)) return false;
+    }
+
+    if (sigState.quick !== "reset") {
+      const best1M = parseSigPercent(d["1M Best %"]);
+      const best3M = parseSigPercent(d["3M Best %"]);
+      const maxRet = parseSigPercent(d["Max Return %"]);
+      const dd = parseSigPercent(d["Max Drawdown %"]);
+      const current = parseSigPercent(d["Current Return %"]);
+
+      if (sigState.quick === "strong") {
+        if (!((best1M > 10 || best3M > 15 || maxRet > 20) && dd > -5)) return false;
+      } else if (sigState.quick === "momentum") {
+        if (!(current > 5)) return false;
+      } else if (sigState.quick === "lowrisk") {
+        if (!(dd > -5)) return false;
+      }
+    }
 
     return true;
   });
 }
 
-// button binding
-document.addEventListener("DOMContentLoaded", () => {
-  document.querySelectorAll("#quickFilters button").forEach(btn => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("#quickFilters button")
-        .forEach(b => b.classList.remove("active"));
+function buildSignalColumns(sampleRow) {
+  return Object.keys(sampleRow).map(c => {
+    let sorter = "string";
+    if (c.includes("%") || c.includes("Price") || c === "Days to Peak") {
+      sorter = (a, b) => {
+        const num = v => parseFloat((v || "0").toString().replace(/[^\d.-]/g, "")) || 0;
+        return num(a) - num(b);
+      };
+    } else if (c === "Signal Date") {
+      sorter = (a, b) => new Date(a) - new Date(b);
+    }
 
-      btn.classList.add("active");
+    const visible = sigState.colPreset === "FULL" || OVERVIEW_FIELDS.has(c);
 
-      applyQuickFilter(btn.dataset.filter);
+    return {
+      title: c,
+      field: c,
+      visible,
+      headerFilter: "input",
+      sorter,
+      frozen: c === "Symbol",
+      formatter: cell => {
+        const val = cell.getValue();
+        if (typeof val === "string" && val.includes("%")) {
+          const num = parseFloat(val.replace(/[^\d.-]/g, ""));
+          if (num > 0) return `<span class="positive">${val}</span>`;
+          if (num < 0) return `<span class="negative">${val}</span>`;
+        }
+        return val ?? "-";
+      }
+    };
+  });
+}
+
+function renderSignalsCards(rows) {
+  const wrap = document.getElementById("signalsCardsContainer");
+  if (!wrap) return;
+  const slice = rows.slice(0, 60);
+  if (!slice.length) {
+    wrap.innerHTML = `<div class="empty-portfolio-card">No signals match your current filters.</div>`;
+    return;
+  }
+
+  wrap.innerHTML = slice.map(d => {
+    const curRet = parseSigPercent(d["Current Return %"]);
+    const retCls = curRet >= 0 ? "positive" : "negative";
+    return `
+      <div class="stock-card" onclick="window.openStockDrawer && window.openStockDrawer('${d["Symbol"]}')">
+        <div class="card-top">
+          <div class="card-sym">${d["Symbol"]}</div>
+          <span class="status-pill status-neutral">${d["Signal Type"]}</span>
+        </div>
+        <div class="card-sub">${d["Company Name"] || d["Symbol"]} • ${d["Signal Date"]}</div>
+        <div class="card-metrics">
+          <div><div class="card-metric-label">Sig / Now ₹</div><strong>${d["Signal Price"] ?? "-"} → ${d["Current Price"] ?? "-"}</strong></div>
+          <div><div class="card-metric-label">Current</div><strong class="${retCls}">${d["Current Return %"] ?? "-"}</strong></div>
+          <div><div class="card-metric-label">1M / 3M Best</div><strong>${d["1M Best %"] ?? "-"} / ${d["3M Best %"] ?? "-"}</strong></div>
+        </div>
+        <div class="card-bottom">
+          <span>Max DD: <strong class="negative">${d["Max Drawdown %"] ?? "-"}</strong></span>
+          <span>Peak: <strong>${d["Days to Peak"] ?? "-"}d</strong></span>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderSignalsView() {
+  if (!allSignalsRows.length) return;
+  const filtered = getFilteredSignals();
+  const isMobile = window.innerWidth < 768;
+
+  const tableWrap = document.getElementById("tableContainer");
+  const cardsWrap = document.getElementById("signalsCardsContainer");
+
+  if (isMobile) {
+    if (tableWrap) tableWrap.style.display = "none";
+    if (cardsWrap) cardsWrap.style.display = "grid";
+    renderSignalsCards(filtered);
+    return;
+  }
+
+  if (tableWrap) tableWrap.style.display = "block";
+  if (cardsWrap) cardsWrap.style.display = "none";
+
+  const cols = buildSignalColumns(allSignalsRows[0]);
+  if (sigTable) {
+    sigTable.setColumns(cols);
+    sigTable.replaceData(filtered);
+  } else {
+    sigTable = new Tabulator("#table", {
+      data: filtered,
+      layout: "fitDataStretch",
+      height: "68vh",
+      pagination: "local",
+      paginationSize: 25,
+      columns: cols,
+      initialSort: [{ column: "Signal Date", dir: "desc" }],
+      rowClick: (e, row) => {
+        const sym = row.getData()["Symbol"];
+        if (sym && window.openStockDrawer) window.openStockDrawer(sym);
+      }
     });
+  }
+}
+
+window.getAllSignalsRows = () => allSignalsRows;
+window.getSignalsTabulator = () => sigTable;
+window.refreshAllSignalsView = renderSignalsView;
+
+document.addEventListener("DOMContentLoaded", () => {
+  initAllSignals().catch(err => console.error("All Signals init failed:", err));
+
+  const searchInput = document.getElementById("sigSearchInput");
+  if (searchInput) {
+    searchInput.addEventListener("input", e => {
+      sigState.search = e.target.value;
+      renderSignalsView();
+    });
+  }
+
+  const bindGroup = (id, attr, cb) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.querySelectorAll("button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        el.querySelectorAll("button").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        cb(btn.getAttribute(attr));
+      });
+    });
+  };
+
+  bindGroup("sigTypeSelector", "data-sigtype", v => {
+    sigState.sigType = v;
+    renderSignalsView();
+  });
+
+  bindGroup("sigRangeSelector", "data-range", v => {
+    sigState.rangeDays = v;
+    renderSignalsView();
+  });
+
+  bindGroup("sigColPreset", "data-cols", v => {
+    sigState.colPreset = v;
+    renderSignalsView();
+  });
+
+  bindGroup("quickFilters", "data-filter", v => {
+    sigState.quick = v;
+    renderSignalsView();
   });
 });
-
-// ==========================================================
-// 📥 Export CSV
-// ==========================================================
-document.getElementById("downloadCSV")?.addEventListener("click", () => {
-  if (!table) return;
-  table.download("csv", "stock_signals.csv");
-});
-
-// ==========================================================
-// 🚀 Init
-// ==========================================================
-window.addEventListener("DOMContentLoaded", loadDatabase);
