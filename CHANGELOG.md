@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.6] - 2026-12-13
+
+### Added
+- **Dark-Grey Fintech UI & Mobile/PWA Experience (`docs/`):**
+  - Default charcoal-grey dark theme (`#111317` / `#1A1D24`) with Light/Dark theme toggle (`localStorage` persisted), sticky header, global symbol search, context-aware CSV export, and clean footer + SEBI Disclaimer modal.
+  - Shared single SQLite DB loader (`docs/db.js`) with `IndexedDB` ETag caching, instant `localhost` loading, and dynamic `?branch=` selection.
+  - PWA packaging (`docs/manifest.json`, `docs/icon.svg`, `docs/sw.js`) and fixed mobile bottom navigation bar (`Picks` | `Signals` | `Portfolio` | `Info`).
+  - **Stock Detail Drawer (Desktop) / Bottom Sheet (Mobile):** Interactive Position Size & Risk Calculator, visual Stop-Loss to Target 1 price bar, 2024+ signal history, ★ Watchlist toggle, and TradingView / Screener.in links.
+  - **Watchlist (`★`)** with instant golden fill and `★ Watchlist` scope filter, **clickable KPI filter cards** (`Strong Buys`, `Buys`, `In Entry Zone`, `Book Partial / Trail`), and **Quick Add Holding** manual form in `My Portfolio`.
+
+### Changed
+- Set **Recommendations** as the default landing tab (`Recommendations` → `All Signals` → `My Portfolio`).
+- Simplified the Market Mood banner and header pill into plain-English labels (`Strong` / `Mixed` / `Weak` with % winners).
+- Upgraded **All Signals** with instant live search, Signal Type & Date Range pills (`7D` / `30D` / `90D` / `1Y` / `All`), stackable Quick Filters, `Overview` vs `Full 15-Col` column presets, and responsive mobile cards.
+
+### Fixed
+- Fixed `Last Updated` query in `docs/db.js` to use `MAX(DATE(Date))` from `STOCK_PRICES` instead of SQLite's `current_date` keyword.
+- Eliminated duplicate `stocks.db` downloads when switching between tabs.
+
 ## [1.3.5] - 2026-12-13
 
 ### Added
