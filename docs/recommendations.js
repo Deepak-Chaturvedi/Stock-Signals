@@ -13,6 +13,7 @@ let cachedRecommendations = [];
 let cachedPerfSummary = [];
 let cachedModelAudit = [];
 let cachedPriceMap = {};
+let cachedKiteMap = {};
 let drawerCurrentSymbol = null;
 
 const recState = {
@@ -197,6 +198,10 @@ async function loadRecommendationsFromDB() {
   cachedRecommendations = window.StockDB.queryObjects(db, window.QUERY_RECOMMENDATIONS);
   cachedPerfSummary = window.StockDB.queryObjects(db, window.QUERY_SIGNAL_PERFORMANCE_SUMMARY);
   cachedModelAudit = window.StockDB.queryObjects(db, window.QUERY_MODEL_PERFORMANCE_LOG);
+  cachedKiteMap = {};
+  window.StockDB.queryObjects(db, "SELECT UPPER(Symbol) AS Symbol, Instrument_Token FROM KITE_TOKENS;").forEach(r => {
+    if (r.Symbol && r.Instrument_Token) cachedKiteMap[r.Symbol] = r.Instrument_Token;
+  });
   dbLoaded = true;
 
   renderRegimeBanner();
@@ -1063,11 +1068,17 @@ function openStockDrawer(symbol) {
     html += `<div class="drawer-section"><h4>Recent Signal History (2024+)</h4>${items}</div>`;
   }
 
+  const kiteToken = cachedKiteMap[symbol];
+  const kiteLinkHtml = kiteToken
+    ? `<a href="https://kite.zerodha.com/chart/ext/tvc/NSE/${encodeURIComponent(symbol)}/${kiteToken}" target="_blank" rel="noopener"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=kite.zerodha.com&amp;sz=32" alt="" onerror="this.style.display='none'" />Zerodha</a>`
+    : "";
+
   html += `
     <div class="drawer-links">
       <button class="drawer-btn drawer-btn-primary" onclick="generateStockReport('${symbol}')">📄 Report</button>
-      <a href="https://www.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(symbol)}" target="_blank" rel="noopener">📈 TradingView</a>
-      <a href="https://www.screener.in/company/${encodeURIComponent(symbol)}/" target="_blank" rel="noopener">📊 Screener</a>
+      ${kiteLinkHtml}
+      <a href="https://www.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(symbol)}" target="_blank" rel="noopener"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=tradingview.com&amp;sz=32" alt="" onerror="this.style.display='none'" />TradingView</a>
+      <a href="https://www.screener.in/company/${encodeURIComponent(symbol)}/" target="_blank" rel="noopener"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=screener.in&amp;sz=32" alt="" onerror="this.style.display='none'" />Screener.in</a>
     </div>
   `;
 

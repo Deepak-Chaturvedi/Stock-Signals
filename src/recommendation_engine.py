@@ -15,7 +15,9 @@ Self-Learning Multi-Horizon Stock Recommendation Engine (v3)
 """
 
 import datetime
+import io
 import sqlite3
+import urllib.request
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
@@ -718,6 +720,38 @@ def evaluate_live_status_and_action(
     return "WEAK EDGE", "SELL", "Exit / Skip"
 
 
+def refresh_kite_tokens(conn, timeout=10):
+    """
+    Failsafe sync of Zerodha's public NSE instrument tokens into KITE_TOKENS.
+    Silently preserves any existing table if the network request fails.
+    """
+    url = "https://api.kite.trade/instruments/NSE"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            csv_text = resp.read().decode("utf-8", errors="replace")
+        df = pd.read_csv(io.StringIO(csv_text))
+        if df.empty or "tradingsymbol" not in df.columns or "instrument_token" not in df.columns:
+            return False
+        if "instrument_type" in df.columns:
+            eq = df[df["instrument_type"] == "EQ"]
+            if not eq.empty:
+                df = eq
+        elif "segment" in df.columns:
+            df = df[df["segment"] == "NSE"]
+        out = pd.DataFrame({
+            "Symbol": df["tradingsymbol"].astype(str).str.strip().str.upper(),
+            "Instrument_Token": pd.to_numeric(df["instrument_token"], errors="coerce"),
+        }).dropna(subset=["Symbol", "Instrument_Token"]).drop_duplicates(subset=["Symbol"])
+        out["Instrument_Token"] = out["Instrument_Token"].astype(int)
+        if not out.empty:
+            out.to_sql("KITE_TOKENS", conn, if_exists="replace", index=False)
+            return True
+    except Exception:
+        return False
+    return False
+
+
 def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECOMMENDATIONS", min_price=10.0):
     """
     Self-learning multi-horizon stock recommendation pipeline.
@@ -727,6 +761,7 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
     """
     conn = sqlite3.connect(db_path)
     try:
+        refresh_kite_tokens(conn)
         hist_stats = compute_historical_signal_stats(conn)
         perf_summary_df = build_performance_summary_df(hist_stats)
         if not perf_summary_df.empty:
