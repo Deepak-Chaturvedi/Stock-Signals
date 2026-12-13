@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.7] - 2026-12-13
+
+### Changed
+- Consolidated recommendation actions into 5 unified labels (`STRONG BUY`, `BUY`, `BOOK PROFIT`, `HOLD`, `SELL`) by merging `EXIT` and `AVOID` into `SELL` and renaming `BOOK PARTIAL` to `BOOK PROFIT` across `src/recommendation_engine.py`, `data/stocks.db`, `tests/test_recommendation_engine.py`, and `docs/`.
+- Enabled the `View: Auto | Table | Cards` toggle on mobile for both **Recommendations** and **All Signals**, and renamed `Full 15-Col` to **`All Columns`**.
+- Streamlined **All Signals** quick filters to **`All` | `Top Performers` | `In Profit (+5%+)` | `Low Drawdown (<5%)` | `Big Winners (+20%+)`** with hover tooltips.
+
+### Fixed
+- Delayed Tabulator initialization until `#signalsView` is visible and added `redraw(true)` on view/column switches (with automatic switch to `Table` when tapping `All Columns` on mobile).
+- Unregistered the Service Worker on `localhost` / `127.0.0.1` so local edits appear immediately on refresh.
+
 ## [1.3.6] - 2026-12-13
 
 ### Added
