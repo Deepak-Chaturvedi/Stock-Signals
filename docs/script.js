@@ -213,11 +213,11 @@ function renderSignalsView() {
       pagination: "local",
       paginationSize: 25,
       columns: cols,
-      initialSort: [{ column: "Signal Date", dir: "desc" }],
-      rowClick: (e, row) => {
-        const sym = row.getData()["Symbol"];
-        if (sym && window.openStockDrawer) window.openStockDrawer(sym);
-      }
+      initialSort: [{ column: "Signal Date", dir: "desc" }]
+    });
+    sigTable.on("rowClick", (e, row) => {
+      const sym = row.getData()["Symbol"];
+      if (sym && window.openStockDrawer) window.openStockDrawer(sym);
     });
   }
 }

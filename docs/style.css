@@ -87,10 +87,15 @@ body {
 .brand {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-weight: 700;
   font-size: 16px;
   letter-spacing: -0.01em;
+}
+
+.brand-icon {
+  display: block;
+  border-radius: 6px;
 }
 
 .regime-pill,
@@ -847,6 +852,43 @@ body {
   background: var(--bg-app);
   color: var(--text-primary);
   font-size: 12px;
+}
+
+.drawer-actions-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.drawer-btn {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.drawer-btn:hover {
+  border-color: var(--accent);
+}
+
+.drawer-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.drawer-btn-primary:hover {
+  background: var(--accent-hover);
+}
+
+.drawer-btn-full {
+  width: 100%;
+  margin-top: 8px;
 }
 
 .drawer-links {

@@ -53,6 +53,7 @@ window.QUERY_SIGNAL_ACCUMULATION = `
 
 window.QUERY_RECOMMENDATIONS = `
   SELECT
+    Priority_Rank,
     Symbol,
     Company_Name AS 'Company Name',
     Signal_Type AS 'Signal Type',

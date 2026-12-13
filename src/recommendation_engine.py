@@ -516,13 +516,15 @@ def _train_and_audit_horizons(sr_df, acc_f, ema_f, sym_lookup):
     """
     Train per-horizon self-learning models on matured 2024+ bullish signals
     and run out-of-sample walk-forward validation (60% train / 40% test).
+    Auto-calibrates the STRONG BUY threshold per horizon from OOS Profit Factor.
     """
     models = {}
     audit_rows = []
+    calibrated_thresholds = {k: 80.0 for k in HORIZON_CONFIG}
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     if sr_df.empty:
-        return models, pd.DataFrame()
+        return models, pd.DataFrame(), calibrated_thresholds
 
     bull = sr_df[sr_df["Signal_Type"].isin(BULLISH_TYPES)].copy()
     bull["Symbol"] = bull["Symbol"].astype(str).str.upper().str.strip()
@@ -544,7 +546,15 @@ def _train_and_audit_horizons(sr_df, acc_f, ema_f, sym_lookup):
             models[h_key] = None
             continue
 
-        pnls = _compute_sl_pnl(sub, h_col, sl_pct)
+        # Prefer true day-by-day simulated P&L when populated in SIGNAL_RETURNS
+        sim_col = "sim_2stage_ret" if h_key == "3M" else ("sim_trail10_ret" if h_key == "1M" else None)
+        if sim_col and sim_col in sub.columns and sub[sim_col].notna().sum() >= 40:
+            sim_vals = pd.to_numeric(sub[sim_col], errors="coerce")
+            fallback_vals = pd.Series(_compute_sl_pnl(sub, h_col, sl_pct), index=sub.index)
+            pnls = sim_vals.fillna(fallback_vals).values
+        else:
+            pnls = _compute_sl_pnl(sub, h_col, sl_pct)
+
         y = (pnls > 0).astype(float)
         avg_win = float(np.mean(pnls[pnls > 0])) if np.any(pnls > 0) else cfg["t1_pct"]
         avg_loss = float(abs(np.mean(pnls[pnls <= 0]))) if np.any(pnls <= 0) else sl_pct
@@ -560,12 +570,25 @@ def _train_and_audit_horizons(sr_df, acc_f, ema_f, sym_lookup):
             test_probs = predict_proba_model(wf_model, X_all.iloc[split_idx:])
             test_pnls = pnls[split_idx:]
             test_exp = test_probs * avg_win - (1.0 - test_probs) * avg_loss
-            # Map expected net return to score scale for bucketing
-            test_scores = np.clip(50.0 + test_exp * 10.0, 0.0, 100.0)
+            # Smooth asymptotic score mapping matching production
+            test_scores = np.clip(98.0 / (1.0 + np.exp(-(test_exp * 0.42))), 2.0, 98.0)
+
+            # Auto-calibrate STRONG BUY threshold (lowest cutoff >= 75 with n >= 10 and PF >= 2.0)
+            best_sb = 80.0
+            for cand in [75.0, 78.0, 80.0, 82.0, 85.0]:
+                cm = test_scores >= cand
+                if np.sum(cm) >= 10:
+                    cp = test_pnls[cm]
+                    cw, cl = cp[cp > 0], cp[cp <= 0]
+                    cpf = float(cw.sum() / abs(cl.sum())) if len(cl) > 0 and cl.sum() != 0 else 2.0
+                    if cpf >= 2.0 and np.mean(cp) > 0:
+                        best_sb = cand
+                        break
+            calibrated_thresholds[h_key] = best_sb
 
             for tier_label, lo_s, hi_s in [
-                ("STRONG BUY (>=80)", 80.0, 101.0),
-                ("BUY (65-79)", 65.0, 80.0),
+                (f"STRONG BUY (>={int(best_sb)})", best_sb, 101.0),
+                (f"BUY (65-{int(best_sb)-1})", 65.0, best_sb),
                 ("HOLD/WATCH (45-64)", 45.0, 65.0),
                 ("SELL / WEAK (<45)", 0.0, 45.0),
             ]:
@@ -594,7 +617,7 @@ def _train_and_audit_horizons(sr_df, acc_f, ema_f, sym_lookup):
         prod_model["avg_loss"] = avg_loss
         models[h_key] = prod_model
 
-    return models, pd.DataFrame(audit_rows)
+    return models, pd.DataFrame(audit_rows), calibrated_thresholds
 
 
 def _calibrate_stock_levels(signal_price, h_key, hist_stats_st, sym_hist):
@@ -654,6 +677,7 @@ def evaluate_live_status_and_action(
     days_since_signal,
     max_hold_days,
     post_max_price=None,
+    strong_buy_thresh=80.0,
 ):
     """
     Determine live Trade_Status and dynamic Action by tracking Signal_Price,
@@ -661,40 +685,40 @@ def evaluate_live_status_and_action(
     """
     st_lower = str(signal_type).lower()
     if "death" in st_lower or "sell" in st_lower:
-        return "BEARISH SIGNAL", "SELL", "Exit / Short"
+        return "BEARISH SIGNAL", "SELL", "Exit / Skip"
 
     ret_pct = ((current_price / signal_price) - 1.0) * 100.0 if signal_price > 0 else 0.0
     peak_p = max(float(current_price), float(post_max_price)) if pd.notna(post_max_price) else float(current_price)
 
     if current_price <= sl_price:
-        return "STOP HIT", "SELL", "Exit"
+        return "STOP HIT", "SELL", "Exit / Skip"
 
     if peak_p >= t1_price:
         if current_price <= peak_p * (1.0 - trail_pct / 100.0):
-            return "TRAIL STOP HIT", "SELL", "Exit"
+            return "TRAIL STOP HIT", "SELL", "Exit / Skip"
         if current_price >= t1_price:
             return "TARGET 1 HIT — TRAIL", "BOOK PROFIT", "Book 40% + Trail"
         return "BREAKEVEN TRAIL", "HOLD", "Trail Stop"
 
     if days_since_signal > max_hold_days:
         if ret_pct <= 2.0:
-            return "TIME STOP", "SELL", "Exit / Rotate"
+            return "TIME STOP", "SELL", "Exit / Skip"
         return "TRENDING — TRAIL", "HOLD", "Trail Stop"
 
     if current_price > entry_zone_high:
-        return "EXTENDED — WAIT", "HOLD", "0x Wait Pullback"
+        return "EXTENDED — WAIT", "HOLD", "Wait Pullback"
 
     # Inside Entry Zone
-    if score >= 80.0 and rr_ratio >= 1.5 and exp_net_ret >= 1.5:
-        return "IN ENTRY ZONE", "STRONG BUY", "1.0x Full"
+    if score >= strong_buy_thresh and rr_ratio >= 1.5 and exp_net_ret >= 1.5:
+        return "IN ENTRY ZONE", "STRONG BUY", "Full Size"
     if score >= 65.0 and rr_ratio >= 1.5 and exp_net_ret >= 0.5:
-        return "IN ENTRY ZONE", "BUY", "0.5x–0.75x"
+        return "IN ENTRY ZONE", "BUY", "Half Size"
     if score >= 45.0:
-        return "IN ENTRY ZONE", "HOLD", "Watch / Small"
-    return "WEAK EDGE", "SELL", "0x Skip"
+        return "IN ENTRY ZONE", "HOLD", "Wait / Small"
+    return "WEAK EDGE", "SELL", "Exit / Skip"
 
 
-def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECOMMENDATIONS"):
+def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECOMMENDATIONS", min_price=10.0):
     """
     Self-learning multi-horizon stock recommendation pipeline.
     - Trains on 2024+ matured SIGNAL_RETURNS (time-decayed, zero-leakage).
@@ -720,13 +744,14 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
         sym_lookup = _build_symbol_history_lookup(sr_df)
 
         # Train self-learning horizon models & run walk-forward audit
-        models, audit_df = _train_and_audit_horizons(sr_df, acc_f, ema_f, sym_lookup)
+        models, audit_df, calibrated_thresholds = _train_and_audit_horizons(sr_df, acc_f, ema_f, sym_lookup)
         if not audit_df.empty:
             audit_df.to_sql("MODEL_PERFORMANCE_LOG", conn, if_exists="replace", index=False)
 
-        # Price lookup with fallback chain: STOCK_PRICES -> SIGNAL_RETURNS.current_price -> Signal_Price
+        # Price & Volume lookup with fallback chain: STOCK_PRICES -> SIGNAL_RETURNS.current_price -> Signal_Price
+        has_vol_col = _has_column(conn, "STOCK_PRICES", "Volume")
         prices_df = pd.read_sql_query(
-            "SELECT UPPER(SYMBOL) AS Symbol, Close AS Current_Price, DATE(Date) AS Price_Date FROM STOCK_PRICES",
+            f"SELECT UPPER(SYMBOL) AS Symbol, Close AS Current_Price, {'Volume AS Current_Volume,' if has_vol_col else ''} DATE(Date) AS Price_Date FROM STOCK_PRICES",
             conn,
         ).drop_duplicates(subset=["Symbol"])
 
@@ -752,6 +777,12 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
         # Recent signals up to lookback_days (default 365 = 12 months)
         has_stage = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "Signal_Stage")
         has_accum_score = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "Accum_Score")
+        has_30dv = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "30dv")
+        has_cmf14 = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "CMF_14")
+        has_ad_cons = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "AD_Consistency")
+        dv_col_sql = ', "30dv" AS Avg_Daily_Vol' if has_30dv else ""
+        cmf14_sql = ", CMF_14" if has_cmf14 else ""
+        ad_cons_sql = ", AD_Consistency" if has_ad_cons else ""
         acc_df = pd.read_sql_query(
             f"""
             SELECT UPPER(Symbol) AS Symbol,
@@ -762,6 +793,9 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                    AD_Slope,
                    Avg_Volume_Spike
                    {", Accum_Score" if has_accum_score else ""}
+                   {dv_col_sql}
+                   {cmf14_sql}
+                   {ad_cons_sql}
             FROM SIGNAL_ACCUMULATION_STEADY
             WHERE DATE(Date) >= DATE('now', '-{int(lookback_days)} days')
                OR DATE(Date) >= (SELECT DATE(MAX(Date), '-{int(lookback_days)} days') FROM SIGNAL_ACCUMULATION_STEADY)
@@ -842,6 +876,24 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
 
             sig_p = float(sig_p)
             cur_p = float(cur_p)
+
+            # Penny-stock filter: exclude stocks below min_price (default ₹10)
+            if sig_p < min_price or cur_p < min_price:
+                continue
+
+            # Liquidity check: penalize illiquid stocks (< ₹25 Lakh daily traded value)
+            dv = pd.to_numeric(r.get("Avg_Daily_Vol"), errors="coerce")
+            if pd.isna(dv):
+                dv = pd.to_numeric(r.get("Current_Volume"), errors="coerce")
+            dv_value = float(dv) * cur_p if pd.notna(dv) and dv > 0 else np.nan
+            is_low_liq = bool(pd.notna(dv_value) and dv_value < 2.5e6)
+            liq_pen = 8.0 if is_low_liq else 0.0
+
+            # Recent 2W money flow guard: penalize Accumulation signals whose CMF_14 turned negative
+            cmf14_val = pd.to_numeric(r.get("CMF_14"), errors="coerce")
+            has_neg_flow = bool("Accumulation" in st and pd.notna(cmf14_val) and cmf14_val < 0.0)
+            flow_pen = 12.0 if has_neg_flow else 0.0
+
             ret_pct = round(((cur_p / sig_p) - 1.0) * 100.0, 2)
             entry_low = round(sig_p * 0.98, 2)
             entry_high = round(sig_p * 1.03, 2)
@@ -855,13 +907,13 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 prob_w = float(horizon_probs[h_key][pos])
                 exp_net = round(float(horizon_exp[h_key][pos]), 2)
 
-                # Base score from calibrated expected net return (-1.5% -> 35, 0% -> 50, +1.5% -> 68, +3% -> 84)
-                base_score = 50.0 + exp_net * 11.5
-
-                # Signal quality adjustment
+                # Signal quality adjustment (stronger weight for Accum_Score & AD_Consistency)
                 if "Accumulation" in st:
                     acc_s = pd.to_numeric(r.get("Accum_Score"), errors="coerce")
-                    qual_adj = (float(acc_s) - 50.0) * 0.20 if pd.notna(acc_s) else 0.0
+                    ad_c = pd.to_numeric(r.get("AD_Consistency"), errors="coerce")
+                    qual_adj = (float(acc_s) - 50.0) * 0.45 if pd.notna(acc_s) else 0.0
+                    if pd.notna(ad_c):
+                        qual_adj += float(np.clip((float(ad_c) - 0.65) * 20.0, -5.0, 8.0))
                 else:
                     vol2 = pd.to_numeric(r.get("Vol2"), errors="coerce")
                     qual_adj = float(np.clip((vol2 - 1.5) * 4.0, -4.0, 8.0)) if pd.notna(vol2) else 0.0
@@ -882,11 +934,22 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 if ret_pct > 15.0:
                     ext_pen = min(25.0, (ret_pct - 15.0) * 0.8)
 
-                score_h = round(float(np.clip(base_score + qual_adj + fresh_adj + regime_adj - ext_pen, 0.0, 100.0)), 1)
+                # Smooth asymptotic S-curve scoring (eliminates 100.0 clumping)
+                raw_z = (
+                    (exp_net * 0.42)
+                    + (qual_adj * 0.10)
+                    + (fresh_adj * 0.05)
+                    + (regime_adj * 0.08)
+                    - (ext_pen * 0.06)
+                    - (liq_pen * 0.06)
+                    - (flow_pen * 0.08)
+                )
+                score_h = round(float(np.clip(98.0 / (1.0 + np.exp(-raw_z)), 2.0, 98.0)), 1)
 
                 sym_hist_h = get_symbol_matured_history(sym_lookup, sym, sdt, st, cfg["days"])
                 levels = _calibrate_stock_levels(sig_p, h_key, h_stats_st, sym_hist_h)
 
+                sb_thresh = calibrated_thresholds.get(h_key, 80.0)
                 status_h, action_h, size_h = evaluate_live_status_and_action(
                     signal_type=st,
                     score=score_h,
@@ -901,7 +964,14 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                     days_since_signal=age_days,
                     max_hold_days=levels["max_hold_days"],
                     post_max_price=post_max_p,
+                    strong_buy_thresh=sb_thresh,
                 )
+                if is_low_liq and action_h == "STRONG BUY":
+                    action_h = "BUY"
+                    size_h = "Half (Low Liq)"
+                if has_neg_flow and action_h == "STRONG BUY":
+                    action_h = "BUY"
+                    size_h = "Half (Weak 2W Flow)"
 
                 per_h[h_key] = {
                     "score": score_h,
@@ -979,9 +1049,45 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 "Updated_At": now_str,
             })
 
-        rec_df = pd.DataFrame(rows).sort_values(
-            ["Confidence_Score", "Signal_Date"], ascending=[False, False]
-        ).reset_index(drop=True)
+        rec_df = pd.DataFrame(rows)
+        if not rec_df.empty:
+            # Top 5% cap of actionable (IN ENTRY ZONE) BUY/STRONG BUY setups (all qualification rules still apply)
+            actionable_count = int(
+                (rec_df["Action"].isin(["STRONG BUY", "BUY"]) & (rec_df["Trade_Status"] == "IN ENTRY ZONE")).sum()
+            )
+            sb_cap = max(1, int(np.ceil(0.05 * actionable_count)))
+            sb_idx = rec_df[rec_df["Action"] == "STRONG BUY"].sort_values(
+                ["Confidence_Score", "Expected_Net_Return_Pct", "Days_Since_Signal"],
+                ascending=[False, False, True],
+            ).index.tolist()
+            if len(sb_idx) > sb_cap:
+                excess_idx = sb_idx[sb_cap:]
+                rec_df.loc[excess_idx, "Action"] = "BUY"
+                rec_df.loc[excess_idx, "Position_Size_Hint"] = "Half Size"
+                for idx in excess_idx:
+                    bh = rec_df.at[idx, "Best_Horizon"]
+                    col_h = f"Action_{bh}"
+                    if col_h in rec_df.columns:
+                        rec_df.at[idx, col_h] = "BUY"
+
+            # Assign strict Priority_Rank (1, 2, 3...) to actionable BUY / STRONG BUY picks
+            rec_df["Priority_Rank"] = pd.NA
+            actionable_mask = rec_df["Action"].isin(["STRONG BUY", "BUY"]) & (rec_df["Trade_Status"] == "IN ENTRY ZONE")
+            if actionable_mask.any():
+                act_df = rec_df.loc[actionable_mask].copy()
+                act_df["_is_sb"] = (act_df["Action"] == "STRONG BUY").astype(int)
+                act_sorted_idx = act_df.sort_values(
+                    ["_is_sb", "Confidence_Score", "Expected_Net_Return_Pct", "Days_Since_Signal"],
+                    ascending=[False, False, False, True],
+                ).index
+                rec_df.loc[act_sorted_idx, "Priority_Rank"] = np.arange(1, len(act_sorted_idx) + 1)
+
+            rec_df["_rank_sort"] = pd.to_numeric(rec_df["Priority_Rank"], errors="coerce").fillna(999999)
+            rec_df = rec_df.sort_values(
+                ["_rank_sort", "Confidence_Score", "Signal_Date"],
+                ascending=[True, False, False],
+            ).drop(columns=["_rank_sort"]).reset_index(drop=True)
+
         rec_df.to_sql(table_name, conn, if_exists="replace", index=False)
         return rec_df
     finally:
