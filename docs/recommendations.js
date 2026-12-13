@@ -831,7 +831,7 @@ function renderPortfolioView() {
    Stock Detail Drawer + Position Size & Risk Calculator
    ========================================================== */
 function updatePositionCalculator(entry, sl, t1) {
-  const cap = parseFloat(document.getElementById("calcCapital")?.value || "100000");
+  const cap = parseFloat(document.getElementById("calcCapital")?.value || "1000000");
   const riskPct = parseFloat(document.getElementById("calcRiskPct")?.value || "1.5");
   const out = document.getElementById("calcOutput");
   if (!out) return;
@@ -848,6 +848,126 @@ function updatePositionCalculator(entry, sl, t1) {
     • Max Loss: <span class="negative">-₹${Math.round(maxLoss).toLocaleString("en-IN")}</span>
     • At T1: <span class="positive">+₹${Math.round(t1Profit).toLocaleString("en-IN")}</span>
   `;
+  out.dataset.qty = String(qty);
+  out.dataset.entry = String(entry);
+}
+
+function quickAddFromDrawer(symbol, btn) {
+  const out = document.getElementById("calcOutput");
+  const qty = parseFloat(out?.dataset?.qty || "1");
+  const price = parseFloat(out?.dataset?.entry || "0");
+  if (!symbol || isNaN(qty) || isNaN(price) || qty <= 0 || price <= 0) return;
+
+  const holdings = getLocalPortfolio();
+  const existing = holdings.find(h => h.symbol === symbol);
+  if (existing) {
+    const totalCost = existing.qty * existing.avgPrice + qty * price;
+    existing.qty += qty;
+    existing.avgPrice = totalCost / existing.qty;
+  } else {
+    holdings.push({
+      symbol,
+      qty,
+      totalCost: qty * price,
+      avgPrice: price,
+      lastDate: new Date().toISOString().slice(0, 10)
+    });
+  }
+  saveLocalPortfolio(holdings);
+  if (btn) {
+    btn.textContent = "✓ Added to Portfolio";
+    setTimeout(() => { btn.textContent = "+ Add to My Portfolio"; }, 1800);
+  }
+  if (dbLoaded && activeView === "recommendations") renderRecommendations();
+  if (activeView === "portfolio") renderPortfolioView();
+}
+
+function generateStockReport(symbol) {
+  const rec = cachedRecommendations.find(r => r.Symbol === symbol);
+  const allSigs = (window.getAllSignalsRows ? window.getAllSignalsRows() : []).filter(r => r.Symbol === symbol);
+  const curPrice = cachedPriceMap[symbol] || (rec ? Number(rec["Current Price"]) : null);
+  const company = (rec && rec["Company Name"]) || (allSigs[0] && allSigs[0]["Company Name"]) || symbol;
+  const todayStr = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+
+  let planHtml = "<p>No active recommendation in the last 12 months.</p>";
+  let horizonHtml = "";
+  let sizingHtml = "";
+
+  if (rec) {
+    const p = projectRowForHorizon(rec, recState.horizon === "BEST" ? "BEST" : recState.horizon);
+    const cap = parseFloat(document.getElementById("calcCapital")?.value || "1000000");
+    const riskPct = parseFloat(document.getElementById("calcRiskPct")?.value || "1.5");
+    const entryP = Number(curPrice || p["Signal Price"]);
+    const qty = Math.max(1, Math.floor(((cap * riskPct) / 100) / Math.max(1, entryP - Number(p._StopLoss))));
+
+    planHtml = `
+      <table>
+        <tr><th>Action</th><td><strong>${p._Action}</strong> (${p._Status})</td><th>Best Horizon</th><td>${p._ViewHorizon} (Max Hold ${p._MaxHold}d)</td></tr>
+        <tr><th>Score</th><td>${p._Score} / 100</td><th>Win Probability</th><td>${fmtPct(rec.Prob_Profit_Pct)}</td></tr>
+        <tr><th>Signal Date</th><td>${rec["Signal Date"]} (${rec["Signal Type"]})</td><th>Size Hint</th><td>${rec.Position_Size_Hint || "-"}</td></tr>
+        <tr><th>Entry Zone</th><td>₹${p._EntryZone}</td><th>Current Price</th><td>₹${fmtInt(curPrice)} (${fmtPct(rec["Return %"], true)})</td></tr>
+        <tr><th>Target 1 (GTT)</th><td>₹${fmtInt(p._Target1)} (${fmtPct(p._ExpProfitPct, true)})</td><th>Stop-Loss (GTT)</th><td>₹${fmtInt(p._StopLoss)} (${fmtPct(p._ExpLossPct)})</td></tr>
+        <tr><th>Trailing Stop</th><td>${fmtPct(p._TrailPct)}</td><th>Risk : Reward</th><td>${p._RR}</td></tr>
+        <tr><th>Exp Net Return</th><td>${fmtPct(p._ExpNet, true)}</td><th>Rationale</th><td>${rec.Rationale || "-"}</td></tr>
+      </table>
+    `;
+
+    horizonHtml = `
+      <h3>Multi-Horizon Comparison</h3>
+      <table>
+        <thead><tr><th>Horizon</th><th>Score</th><th>Action</th><th>Status</th><th>Target 1 ₹</th><th>Stop-Loss ₹</th><th>Exp Net %</th></tr></thead>
+        <tbody>
+          ${["2W", "1M", "3M"].map(hk => {
+            const ph = projectRowForHorizon(rec, hk);
+            return `<tr><td>${hk}</td><td>${ph._Score}</td><td>${ph._Action}</td><td>${ph._Status}</td><td>₹${fmtInt(ph._Target1)}</td><td>₹${fmtInt(ph._StopLoss)}</td><td>${fmtPct(ph._ExpNet, true)}</td></tr>`;
+          }).join("")}
+        </tbody>
+      </table>
+    `;
+
+    sizingHtml = `
+      <h3>Position Sizing (Capital ₹${Math.round(cap).toLocaleString("en-IN")} • Risk ${riskPct}%)</h3>
+      <p>Suggested Qty: <strong>${qty} shares</strong> • Investment: <strong>₹${Math.round(qty * entryP).toLocaleString("en-IN")}</strong> • Max Loss at SL: <strong>-₹${Math.round(qty * (entryP - Number(p._StopLoss))).toLocaleString("en-IN")}</strong> • Profit at T1: <strong>+₹${Math.round(qty * (Number(p._Target1) - entryP)).toLocaleString("en-IN")}</strong></p>
+    `;
+  }
+
+  const histHtml = allSigs.length ? `
+    <h3>Signal History (2024+)</h3>
+    <table>
+      <thead><tr><th>Date</th><th>Signal Type</th><th>Signal ₹</th><th>Current %</th><th>1M Best %</th><th>3M Best %</th><th>Max DD %</th></tr></thead>
+      <tbody>
+        ${allSigs.slice(0, 12).map(s => `<tr><td>${s["Signal Date"]}</td><td>${s["Signal Type"]}</td><td>₹${s["Signal Price"] ?? "-"}</td><td>${s["Current Return %"] ?? "-"}</td><td>${s["1M Best %"] ?? "-"}</td><td>${s["3M Best %"] ?? "-"}</td><td>${s["Max Drawdown %"] ?? "-"}</td></tr>`).join("")}
+      </tbody>
+    </table>
+  ` : "";
+
+  const win = window.open("", "_blank");
+  if (!win) return;
+  win.document.write(`<!DOCTYPE html><html><head><title>${symbol} — StockSignals Report</title>
+    <style>
+      body { font-family: system-ui, -apple-system, sans-serif; color: #111; max-width: 820px; margin: 24px auto; padding: 0 16px; font-size: 13px; }
+      .top { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 16px; }
+      h1 { margin: 0; font-size: 22px; }
+      h3 { margin: 18px 0 8px; font-size: 14px; text-transform: uppercase; color: #334155; }
+      table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+      th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+      th { background: #f1f5f9; font-size: 12px; }
+      .print-btn { padding: 8px 14px; background: #2563eb; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; }
+      .disc { margin-top: 24px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 11px; color: #64748b; }
+      @media print { .print-btn { display: none; } }
+    </style></head><body>
+    <div class="top">
+      <div><h1>${symbol} — ${company}</h1><div>Generated: ${todayStr}</div></div>
+      <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
+    </div>
+    <h3>Active Trade Plan</h3>
+    ${planHtml}
+    ${horizonHtml}
+    ${sizingHtml}
+    ${histHtml}
+    <div class="disc">Educational &amp; research use only. Not SEBI-registered investment advice. Verify prices and liquidity before placing orders.</div>
+  </body></html>`);
+  win.document.close();
 }
 
 function openStockDrawer(symbol) {
@@ -897,15 +1017,32 @@ function openStockDrawer(symbol) {
         <div style="margin-top:8px;font-size:12px;color:var(--text-secondary)">
           ${statusPillFormatter(p._Status)} • Trail <strong>${fmtPct(p._TrailPct)}</strong> • R:R <strong>${p._RR}</strong> • Max Hold <strong>${p._MaxHold}d</strong>
         </div>
+        <div style="margin-top:4px;font-size:11.5px;color:var(--text-secondary)">
+          Win Prob: <strong>${fmtPct(rec.Prob_Profit_Pct)}</strong> • Size: <strong>${rec.Position_Size_Hint || "-"}</strong>
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <h4>Timeframe Comparison</h4>
+        <table class="mini-table">
+          <thead><tr><th>Horizon</th><th>Score</th><th>Action</th><th>T1 ₹</th><th>SL ₹</th></tr></thead>
+          <tbody>
+            ${["2W", "1M", "3M"].map(hk => {
+              const ph = projectRowForHorizon(rec, hk);
+              return `<tr><td><strong>${hk}</strong></td><td>${ph._Score}</td><td>${ph._Action}</td><td>₹${fmtInt(ph._Target1)}</td><td>₹${fmtInt(ph._StopLoss)}</td></tr>`;
+            }).join("")}
+          </tbody>
+        </table>
       </div>
 
       <div class="drawer-section">
         <h4>Position Size &amp; Risk Calculator</h4>
         <div class="calc-grid">
-          <label>Capital (₹)<input id="calcCapital" type="number" value="100000" min="1000" step="5000" /></label>
+          <label>Capital (₹)<input id="calcCapital" type="number" value="1000000" min="1000" step="10000" /></label>
           <label>Max Risk %<input id="calcRiskPct" type="number" value="1.5" min="0.25" max="5" step="0.25" /></label>
         </div>
         <div id="calcOutput" style="font-size:12px;"></div>
+        <button class="drawer-btn drawer-btn-full" onclick="quickAddFromDrawer('${symbol}', this)">+ Add to My Portfolio</button>
       </div>
     `;
 
@@ -928,8 +1065,9 @@ function openStockDrawer(symbol) {
 
   html += `
     <div class="drawer-links">
+      <button class="drawer-btn drawer-btn-primary" onclick="generateStockReport('${symbol}')">📄 Report</button>
       <a href="https://www.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(symbol)}" target="_blank" rel="noopener">📈 TradingView</a>
-      <a href="https://www.screener.in/company/${encodeURIComponent(symbol)}/" target="_blank" rel="noopener">📊 Screener.in</a>
+      <a href="https://www.screener.in/company/${encodeURIComponent(symbol)}/" target="_blank" rel="noopener">📊 Screener</a>
     </div>
   `;
 
@@ -945,6 +1083,8 @@ function closeStockDrawer() {
 
 window.openStockDrawer = openStockDrawer;
 window.closeStockDrawer = closeStockDrawer;
+window.quickAddFromDrawer = quickAddFromDrawer;
+window.generateStockReport = generateStockReport;
 window.toggleWatchlist = toggleWatchlist;
 window.removeHolding = removeHolding;
 window.switchView = switchView;
