@@ -1051,8 +1051,11 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
 
         rec_df = pd.DataFrame(rows)
         if not rec_df.empty:
-            # Market-Mood adaptive STRONG BUY cap (prevents 90+ overwhelming picks)
-            sb_cap = 15 if regime == "HOT" else (8 if regime == "NEUTRAL" else 5)
+            # Top 5% cap of actionable (IN ENTRY ZONE) BUY/STRONG BUY setups (all qualification rules still apply)
+            actionable_count = int(
+                (rec_df["Action"].isin(["STRONG BUY", "BUY"]) & (rec_df["Trade_Status"] == "IN ENTRY ZONE")).sum()
+            )
+            sb_cap = max(1, int(np.ceil(0.05 * actionable_count)))
             sb_idx = rec_df[rec_df["Action"] == "STRONG BUY"].sort_values(
                 ["Confidence_Score", "Expected_Net_Return_Pct", "Days_Since_Signal"],
                 ascending=[False, False, True],
