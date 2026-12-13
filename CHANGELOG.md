@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.11] - 2026-12-14
+
+### Changed
+- **Mobile Layout Density (`docs/style.css`):** Fitted all 5 KPI cards into a single compact horizontal row (`repeat(5, 1fr)`), made the action filter bar (`All`, `🔥 Top 10`, `Strong Buy`, `Buy`, `Book Profit`, `Hold`, `Sell`) scroll cleanly in a single row on mobile, and hid the duplicate Market Mood banner on mobile (already shown in the header pill).
+- **Consistent Title Case & Icons (`docs/index.html`, `docs/recommendations.js`, `docs/style.css`):** Standardized KPI labels, toolbar labels, card metrics, drawer headings, and action badges to clean Title Case, and replaced mobile bottom navigation emojis with 4 matching 20×20 inline SVG line icons.
+- Set default **Max Risk %** in the Position Size & Risk Calculator to **`0.5%`**.
+
 ## [1.3.10] - 2026-12-13
 
 ### Changed
