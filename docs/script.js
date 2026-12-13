@@ -37,15 +37,16 @@ document.addEventListener("DOMContentLoaded", () => {
 // ==========================================================
 // 📅 Last Updated
 // ==========================================================
-function updateLastUpdatedFromDB(db) {
+function updateLastUpdatedFromDB(db, sourceLabel = "") {
   try {
     const result = db.exec(`SELECT MAX(current_date) FROM STOCK_PRICES;`);
     const val = result?.[0]?.values?.[0]?.[0];
     if (!val) return;
 
     const formatted = new Date(val).toLocaleDateString("en-IN");
+    const suffix = sourceLabel ? ` (${sourceLabel})` : "";
     document.getElementById("lastUpdated").textContent =
-      `Data updated: ${formatted}`;
+      `Data updated: ${formatted}${suffix}`;
   } catch (err) {
     console.error(err);
   }
@@ -59,20 +60,38 @@ async function loadDatabase() {
     locateFile: f => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/${f}`
   });
 
-  const branch = window.location.hostname === "localhost"
-     ? "development"
-     : "main";
-  //const branch = "hotfix-max-returns-by-period"  // for testing  
+  const urlBranch = new URLSearchParams(window.location.search).get("branch");
+  const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
 
+  let buf = null;
+  let sourceLabel = "";
 
-  const url = `https://raw.githubusercontent.com/Deepak-Chaturvedi/Stock-Signals/${branch}/data/stocks.db`;
+  if (urlBranch) {
+    const url = `https://raw.githubusercontent.com/Deepak-Chaturvedi/Stock-Signals/${encodeURIComponent(urlBranch).replace(/%2F/g, "/")}/data/stocks.db`;
+    const res = await fetch(url);
+    buf = await res.arrayBuffer();
+    sourceLabel = `branch: ${urlBranch}`;
+  } else if (isLocal) {
+    try {
+      const res = await fetch("../data/stocks.db");
+      if (res.ok) {
+        buf = await res.arrayBuffer();
+        sourceLabel = "local DB";
+      }
+    } catch (e) {
+      console.warn("Local DB fetch failed, falling back to main:", e);
+    }
+  }
 
-  const res = await fetch(url);
-  const buf = await res.arrayBuffer();
+  if (!buf) {
+    const url = "https://raw.githubusercontent.com/Deepak-Chaturvedi/Stock-Signals/main/data/stocks.db";
+    const res = await fetch(url);
+    buf = await res.arrayBuffer();
+  }
 
   const db = new SQL.Database(new Uint8Array(buf));
 
-  updateLastUpdatedFromDB(db);
+  updateLastUpdatedFromDB(db, sourceLabel);
 
   const result = db.exec(window.QUERY_SIGNAL_ACCUMULATION);
 

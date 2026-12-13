@@ -55,17 +55,86 @@ window.QUERY_RECOMMENDATIONS = `
   SELECT
     Symbol,
     Company_Name AS 'Company Name',
-    Action,
-    Confidence_Score AS 'Score',
     Signal_Type AS 'Signal Type',
     DATE(Signal_Date) AS 'Signal Date',
+    Days_Since_Signal,
     Signal_Price AS 'Signal Price',
+    Entry_Zone_Low,
+    Entry_Zone_High,
     Current_Price AS 'Current Price',
     Return_Since_Signal_Pct AS 'Return %',
+    Best_Horizon,
+    Confidence_Score AS 'Score',
+    Action,
+    Trade_Status,
+    Target1_Price,
+    Expected_Profit_Pct,
+    Stop_Loss_Price,
+    Expected_Loss_Pct,
+    Trail_Stop_Pct,
+    RR_Ratio,
+    Max_Hold_Days,
+    Expected_Net_Return_Pct,
+    Prob_Profit_Pct,
+    Position_Size_Hint,
+    Score_2W,
+    Score_1M,
+    Score_3M,
+    Action_2W,
+    Action_1M,
+    Action_3M,
+    Status_2W,
+    Status_1M,
+    Status_3M,
+    Target1_2W,
+    Target1_1M,
+    Target1_3M,
+    SL_2W,
+    SL_1M,
+    SL_3M,
+    Exp_Net_2W,
+    Exp_Net_1M,
+    Exp_Net_3M,
+    Prior_Signals_Count,
+    Market_Breadth_Regime,
+    Breadth_WR_1M_Pct,
     Hist_Win_Rate_1M_Pct AS 'Hist 1M Win %',
     Rationale
   FROM SIGNAL_RECOMMENDATIONS
   ORDER BY Confidence_Score DESC, Signal_Date DESC
+  ;
+`;
+
+window.QUERY_SIGNAL_PERFORMANCE_SUMMARY = `
+  SELECT
+    Signal_Type,
+    Horizon,
+    Matured_Signals,
+    Win_Rate_Pct,
+    Avg_Return_Pct,
+    Median_Return_Pct,
+    Med_Max_Gain_Pct,
+    Win_P25_DD_Pct,
+    Med_Days_To_Peak,
+    Net_Expectancy_Pct,
+    Profit_Factor
+  FROM SIGNAL_PERFORMANCE_SUMMARY
+  ORDER BY Signal_Type, Horizon
+  ;
+`;
+
+window.QUERY_MODEL_PERFORMANCE_LOG = `
+  SELECT
+    Horizon,
+    Tier,
+    OOS_Signals,
+    Win_Rate_Pct,
+    Net_Expectancy_Pct,
+    Profit_Factor,
+    Avg_Win_Pct,
+    Avg_Loss_Pct
+  FROM MODEL_PERFORMANCE_LOG
+  ORDER BY Horizon, Tier
   ;
 `;
 // script.js

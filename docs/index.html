@@ -26,6 +26,7 @@
     <div class="nav-tabs">
       <button id="tabSignals" class="nav-tab active" onclick="switchView('signals')">All Signals</button>
       <button id="tabRecs" class="nav-tab" onclick="switchView('recommendations')">Recommendations</button>
+      <button id="tabPortfolio" class="nav-tab" onclick="switchView('portfolio')">My Portfolio</button>
     </div>
     <button id="downloadCSV" class="export-btn">Export CSV</button>
   </div>
@@ -33,7 +34,7 @@
   <!-- Last Updated -->
   <p id="lastUpdated" class="last-updated"></p>
 
-  <!-- View 1: All Signals (existing) -->
+  <!-- View 1: All Signals (unchanged) -->
   <div id="signalsView">
     <!-- Filters (Dynamic) -->
     <div id="filters"></div>
@@ -52,37 +53,116 @@
     </div>
   </div>
 
-  <!-- View 2: Recommendations & Private Portfolio -->
+  <!-- View 2: Recommendations (Multi-Horizon, Entry/Exit/SL, 12M History) -->
   <div id="recommendationsView" style="display:none;">
-    <div class="portfolio-bar">
-      <div class="portfolio-info">
-        <strong>🔒 Private Portfolio (Browser-Only):</strong>
-        <span id="portfolioStatus">No portfolio loaded — showing generic signal recommendations.</span>
+    <div id="regimeBanner" class="regime-banner">
+      Loading market breadth regime...
+    </div>
+
+    <div class="rec-controls">
+      <div class="control-group">
+        <span class="control-label">Timeframe:</span>
+        <div id="horizonSelector" class="pill-group">
+          <button data-horizon="BEST" class="active">Best Fit</button>
+          <button data-horizon="2W">2 Weeks</button>
+          <button data-horizon="1M">1 Month</button>
+          <button data-horizon="3M">3 Months</button>
+        </div>
       </div>
-      <div class="portfolio-actions">
-        <label class="upload-btn">
-          Upload Zerodha / Tradebook CSV
-          <input type="file" id="portfolioFileInput" accept=".csv" multiple style="display:none;" />
-        </label>
-        <button id="clearPortfolioBtn" class="clear-btn" style="display:none;">Clear Local Portfolio</button>
+
+      <div class="control-group">
+        <span class="control-label">History:</span>
+        <div id="historySelector" class="pill-group">
+          <button data-days="30" class="active">30D</button>
+          <button data-days="90">90D</button>
+          <button data-days="180">6M</button>
+          <button data-days="365">12M</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <span class="control-label">Portfolio:</span>
+        <div id="portfolioFilterSelector" class="pill-group">
+          <button data-pfilter="ALL" class="active">All</button>
+          <button data-pfilter="HELD">In My Portfolio</button>
+          <button data-pfilter="NEW">New Ideas</button>
+        </div>
       </div>
     </div>
+
     <div id="recSummary" class="quick-filters">
       <button data-action="ALL" class="active">All</button>
+      <button data-action="STRONG BUY">STRONG BUY</button>
       <button data-action="BUY">BUY</button>
+      <button data-action="BOOK PARTIAL">BOOK PARTIAL</button>
       <button data-action="HOLD">HOLD</button>
-      <button data-action="REDUCE">REDUCE</button>
+      <button data-action="EXIT">EXIT</button>
+      <button data-action="AVOID">AVOID</button>
       <button data-action="SELL">SELL</button>
     </div>
+
+    <details class="guide-panel">
+      <summary>📘 How Score, Entry/Exit Rules &amp; Self-Learning Walk-Forward Audit (2024+) Work</summary>
+      <div class="guide-body">
+        <div class="guide-grid">
+          <div>
+            <h4>Score &amp; Action Guide</h4>
+            <ul>
+              <li><strong>80–100 (STRONG BUY):</strong> Top-decile net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>1.0x Full Size</strong>.</li>
+              <li><strong>65–79 (BUY):</strong> Positive net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>0.5x–0.75x Size</strong>.</li>
+              <li><strong>45–64 (HOLD / WAIT):</strong> Either marginal edge or price extended above Entry Zone → wait for pullback or trail if held.</li>
+              <li><strong>&lt; 45 (AVOID):</strong> Weak or negative expected net return after 0.4% costs.</li>
+              <li><strong>2-Stage Exit:</strong> Hard Stop-Loss cuts losers fast. At <strong>Target 1 (T1)</strong>, book 40% (<code>BOOK PARTIAL</code>), move SL to entry, and trail the remaining 60% by Trail Stop % (no hard profit cap).</li>
+            </ul>
+          </div>
+          <div>
+            <h4>Walk-Forward Out-of-Sample Model Audit</h4>
+            <div id="modelAuditContainer" class="mini-table-wrap">Loading audit...</div>
+          </div>
+        </div>
+        <h4>2024+ Empirical Signal Performance (Excluding Immature Signals)</h4>
+        <div id="perfSummaryContainer" class="mini-table-wrap">Loading summary...</div>
+      </div>
+    </details>
+
     <div id="recTableContainer">
       <div id="recTable"></div>
     </div>
   </div>
 
+  <!-- View 3: My Portfolio (100% Browser-Only, Zero Preloaded Data) -->
+  <div id="portfolioView" style="display:none;">
+    <div class="portfolio-bar">
+      <div class="portfolio-info">
+        <strong>🔒 100% Private Portfolio (Browser-Only):</strong>
+        <span id="portfolioStatus">No CSV uploaded yet. Upload your Zerodha / Tradebook transactions CSV to track live P&amp;L and exit alerts locally.</span>
+      </div>
+      <div class="portfolio-actions">
+        <label class="upload-btn">
+          Upload Transactions CSV
+          <input type="file" id="portfolioFileInput" accept=".csv" multiple style="display:none;" />
+        </label>
+        <button id="clearPortfolioBtn" class="clear-btn" style="display:none;">Clear Local Portfolio</button>
+      </div>
+    </div>
+
+    <div id="portfolioKpis" class="kpi-grid" style="display:none;"></div>
+
+    <div id="portfolioEmptyState" class="empty-portfolio-card">
+      <h3>Upload Your Transactions CSV</h3>
+      <p>Nothing is preloaded, and your trades never leave your browser (stored only in your local <code>localStorage</code>).</p>
+      <p>Supported CSV formats: Zerodha Tradebook (<code>symbol, trade_date, trade_type, quantity, price</code>) or simple holdings (<code>symbol, quantity, avg_price</code>).</p>
+    </div>
+
+    <div id="portfolioTableContainer" style="display:none;">
+      <div id="portfolioTable"></div>
+    </div>
+  </div>
+
   <!-- Scripts -->
-  <script src="queries.js?v=4"></script>
+  <script src="queries.js?v=5"></script>
   <script src="script.js"></script>
-  <script src="recommendations.js?v=1"></script>
+  <script src="recommendations.js?v=3"></script>
 
 </body>
 </html>

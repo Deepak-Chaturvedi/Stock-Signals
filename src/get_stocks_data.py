@@ -127,25 +127,41 @@ def fetch_stock_data(tickers, raw_data_needed=365, interval="1d"):
 # Function to update STOCK_PRICES table in the database with latest stock prices for all stocks in STOCK_DETAILS table-
 def update_current_stock_prices(db_path, stock_df_latest):
     """
-    Update the STOCK_PRICES table in the database with the latest stock prices.
+    Update the STOCK_PRICES table in the database with the latest available
+    non-null stock prices per symbol.
 
     Args:
         db_path (str): Path to the SQLite database.
-        stock_df_latest (pd.DataFrame): DataFrame containing latest stock price data to be updated.
+        stock_df_latest (pd.DataFrame): DataFrame containing stock price data to be updated.
     """
     logger.info("🔄 Updating STOCK_PRICES table with latest stock prices...")
 
     try:
         conn = sqlite3.connect(db_path)
-        #Read the STOCK_DETAILS table from the database
-        stock_details = pd.read_sql("SELECT * FROM STOCK_DETAILS WHERE UPDATE_DATE = (SELECT MAX(UPDATE_DATE) FROM STOCK_DETAILS);", conn)
-        
-        #join the the latest stock prices. 
-        joined_df = pd.merge(stock_details, stock_df_latest, left_on='SYMBOL', right_on='Symbol', how='inner')
-        joined_df = joined_df[['ISIN_NUMBER', 'SYMBOL', 'EXCHANGE',  'Date', 'Open', 'High', 'Low', 'Close', 'Volume']]
+        # Read the STOCK_DETAILS table from the database
+        stock_details = pd.read_sql(
+            "SELECT * FROM STOCK_DETAILS WHERE EXCHANGE != 'BSE' AND UPDATE_DATE = (SELECT MAX(UPDATE_DATE) FROM STOCK_DETAILS);",
+            conn,
+        )
+
+        # Take the latest available non-null Close row per Symbol
+        df_latest = stock_df_latest.dropna(subset=["Close"]).copy()
+        df_latest["Date"] = pd.to_datetime(df_latest["Date"], errors="coerce")
+        df_latest["_sym_upper"] = df_latest["Symbol"].astype(str).str.strip().str.upper()
+        df_latest = (
+            df_latest.sort_values("Date")
+            .groupby("_sym_upper", as_index=False)
+            .last()
+        )
+
+        stock_details["_sym_upper"] = stock_details["SYMBOL"].astype(str).str.strip().str.upper()
+        stock_details = stock_details.drop_duplicates(subset=["_sym_upper"])
+
+        # Join the latest stock prices
+        joined_df = pd.merge(stock_details, df_latest, on="_sym_upper", how="inner")
+        joined_df = joined_df[['ISIN_NUMBER', 'SYMBOL', 'EXCHANGE', 'Date', 'Open', 'High', 'Low', 'Close', 'Volume']]
         joined_df['UPDATE_DATE'] = datetime.datetime.now().strftime('%Y-%m-%d')
-        #REMOVE ROWS WHERE CLOSE IS NULL
-        joined_df = joined_df[joined_df['Close'].notna()]
+        joined_df = joined_df[joined_df['Close'].notna()].drop_duplicates(subset=['SYMBOL'])
         joined_df.to_sql("STOCK_PRICES", conn, if_exists="replace", index=False)
         logger.info("✅ STOCK_PRICES table updated successfully.")
     except Exception as e:
@@ -154,4 +170,4 @@ def update_current_stock_prices(db_path, stock_df_latest):
     finally:
         conn.close()
 
-    logger.info(f"📊 STOCK_PRICES table updated for : {stock_df_latest['Date'].max().date()}")
+    logger.info(f"📊 STOCK_PRICES table updated for : {df_latest['Date'].max().date() if not df_latest.empty else 'N/A'}")

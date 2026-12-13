@@ -1,86 +1,757 @@
 # src/recommendation_engine.py
+"""
+Self-Learning Multi-Horizon Stock Recommendation Engine (v3)
+============================================================
+- Trains per-horizon (2W / 1M / 3M) L2-regularized logistic regression models
+  with exponential time-decay weighting (half-life = 180 days) on 2024+
+  matured SIGNAL_RETURNS outcomes.
+- Strictly leak-free: blacklists post-signal overwritten columns (upFrom52wlow,
+  currentPrice) and computes symbol track records only from strictly matured
+  prior signals (prev_date + horizon_days <= current_date).
+- Uses 2-Stage Profit-Lock + Trailing Stop exit rules (cut losers, let winners run)
+  net of 0.40% NSE delivery transaction costs.
+- Covers up to the past 12 months (lookback_days=365) with live price-tracked
+  Trade_Status and dynamic Action updates.
+"""
 
-import sqlite3
 import datetime
+import sqlite3
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize
+
+COST_PCT = 0.40
+HALF_LIFE_DAYS = 180.0
+BULLISH_TYPES = {"Golden cross", "Accumulation", "Early Accumulation", "Steady Accumulation"}
+
+HORIZON_CONFIG = {
+    "2W": {
+        "col": "ret_2w",
+        "days": 14,
+        "fresh_window": 10,
+        "sl_pct": 5.0,
+        "sl_min": 4.0,
+        "sl_max": 6.0,
+        "t1_pct": 8.0,
+        "t1_min": 7.0,
+        "t1_max": 10.0,
+        "trail_pct": 4.0,
+        "use_sym_hist": False,  # Backtest: 2W prior signal corr = -0.051 (noise)
+    },
+    "1M": {
+        "col": "ret_1m",
+        "days": 30,
+        "fresh_window": 25,
+        "sl_pct": 7.0,
+        "sl_min": 6.0,
+        "sl_max": 8.5,
+        "t1_pct": 12.0,
+        "t1_min": 10.0,
+        "t1_max": 15.0,
+        "trail_pct": 6.0,
+        "use_sym_hist": True,
+    },
+    "3M": {
+        "col": "ret_3m",
+        "days": 90,
+        "fresh_window": 45,
+        "sl_pct": 11.0,
+        "sl_min": 9.0,
+        "sl_max": 12.0,
+        "t1_pct": 20.0,
+        "t1_min": 18.0,
+        "t1_max": 25.0,
+        "trail_pct": 10.0,
+        "use_sym_hist": True,
+    },
+}
+
+ALL_SUMMARY_HORIZONS = [
+    ("2W", "ret_2w", 5.0),
+    ("1M", "ret_1m", 7.0),
+    ("3M", "ret_3m", 11.0),
+    ("6M", "ret_6m", 15.0),
+    ("1Y", "ret_1y", 20.0),
+]
+
+FEATURE_COLS = [
+    "is_golden_cross",
+    "is_accumulation",
+    "signal_rank_inv",
+    "breadth_wr_1m",
+    "is_cluster_30d",
+    "has_confluence_14d",
+    "prior_sym_edge",
+    "vol2_z",
+    "mom2_z",
+    "rsi_opt",
+    "ad_slope_z",
+    "avg_vol_spike_z",
+]
+
+
+def _has_column(conn, table_name, col_name):
+    cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()]
+    return col_name in cols
+
+
+def _compute_sl_pnl(df, h_col, sl_pct):
+    """Simulate SL-only trailing strategy (cut losers at -sl_pct, let winners run), net of COST_PCT."""
+    ret = pd.to_numeric(df[h_col], errors="coerce")
+    dd_col = f"{h_col}_dd"
+    if dd_col in df.columns:
+        dd = pd.to_numeric(df[dd_col], errors="coerce")
+        raw_pnl = np.where(dd.notna() & (dd <= -sl_pct), -sl_pct, ret)
+    else:
+        raw_pnl = ret
+    return raw_pnl - COST_PCT
 
 
 def compute_historical_signal_stats(conn):
     """
-    Compute empirical performance statistics from SIGNAL_RETURNS
-    grouped by Signal_Type.
-    """
-    query = """
-        SELECT
-            Signal_Type,
-            COUNT(*) AS total_signals,
-            AVG(CASE WHEN ret_1m > 0 THEN 1.0 ELSE 0.0 END) * 100.0 AS win_rate_1m,
-            AVG(CASE WHEN ret_3m > 0 THEN 1.0 ELSE 0.0 END) * 100.0 AS win_rate_3m,
-            AVG(ret_1m) AS avg_ret_1m,
-            AVG(ret_3m) AS avg_ret_3m,
-            AVG(ret_sinceSignal_dd) AS avg_dd
-        FROM SIGNAL_RETURNS
-        WHERE Signal_Type IS NOT NULL
-        GROUP BY Signal_Type
+    Compute empirical 2024+ performance statistics from SIGNAL_RETURNS
+    grouped by Signal_Type across all horizons, strictly excluding NULLs.
+    Applies Empirical Bayes shrinkage (k=20) for Early/Steady Accumulation
+    toward parent Accumulation when matured sample size n < 20.
     """
     try:
-        df = pd.read_sql_query(query, conn)
+        sr = pd.read_sql_query(
+            "SELECT * FROM SIGNAL_RETURNS WHERE Signal_date >= '2024-01-01' AND Signal_Type IS NOT NULL",
+            conn,
+        )
     except Exception:
         return {}
 
-    stats = {}
-    for _, row in df.iterrows():
-        st = str(row["Signal_Type"]).strip()
-        stats[st] = {
-            "total_signals": int(row["total_signals"] or 0),
-            "win_rate_1m": round(float(row["win_rate_1m"] or 50.0), 1),
-            "win_rate_3m": round(float(row["win_rate_3m"] or 50.0), 1),
-            "avg_ret_1m": round(float(row["avg_ret_1m"] or 0.0), 2),
-            "avg_ret_3m": round(float(row["avg_ret_3m"] or 0.0), 2),
-            "avg_dd": round(float(row["avg_dd"] or -15.0), 2),
+    if sr.empty:
+        return {}
+
+    raw_stats = {}
+    for st, g in sr.groupby("Signal_Type"):
+        st = str(st).strip()
+        h_stats = {}
+        for h_name, h_col, default_sl in ALL_SUMMARY_HORIZONS:
+            if h_col not in g.columns:
+                continue
+            sub = g.dropna(subset=[h_col]).copy()
+            n = len(sub)
+            if n == 0:
+                h_stats[h_name] = {"n": 0}
+                continue
+
+            rets = pd.to_numeric(sub[h_col], errors="coerce").dropna()
+            pnls = pd.Series(_compute_sl_pnl(sub, h_col, default_sl)).dropna()
+            wins = pnls[pnls > 0]
+            losses = pnls[pnls <= 0]
+            pf = float(wins.sum() / abs(losses.sum())) if len(losses) > 0 and losses.sum() != 0 else (2.0 if len(wins) > 0 else 0.0)
+
+            max_col = f"{h_col}_max"
+            dd_col = f"{h_col}_dd"
+            ttp_col = f"{h_col}_time_to_peak"
+
+            med_max = float(pd.to_numeric(sub[max_col], errors="coerce").median()) if max_col in sub.columns else 0.0
+            winners = sub[pd.to_numeric(sub[h_col], errors="coerce") > 0]
+            win_med_max = float(pd.to_numeric(winners[max_col], errors="coerce").median()) if (len(winners) and max_col in sub.columns) else med_max
+            win_p25_dd = float(pd.to_numeric(winners[dd_col], errors="coerce").quantile(0.25)) if (len(winners) and dd_col in sub.columns) else -default_sl
+            med_ttp = float(pd.to_numeric(winners[ttp_col], errors="coerce").median()) if (len(winners) and ttp_col in sub.columns) else 0.0
+
+            h_stats[h_name] = {
+                "n": int(n),
+                "win_rate": round(float((rets > 0).mean() * 100.0), 1),
+                "avg_ret": round(float(rets.mean()), 2),
+                "median_ret": round(float(rets.median()), 2),
+                "med_max_gain": round(0.0 if np.isnan(med_max) else med_max, 2),
+                "win_med_max_gain": round(0.0 if np.isnan(win_med_max) else win_med_max, 2),
+                "win_p25_dd": round(-default_sl if np.isnan(win_p25_dd) else win_p25_dd, 2),
+                "med_ttp": round(0.0 if np.isnan(med_ttp) else med_ttp, 1),
+                "net_exp": round(float(pnls.mean()), 2) if len(pnls) else 0.0,
+                "profit_factor": round(min(pf, 9.99), 2),
+            }
+
+        dd_full = pd.to_numeric(g["ret_sinceSignal_dd"], errors="coerce").dropna() if "ret_sinceSignal_dd" in g.columns else pd.Series(dtype=float)
+        h1m = h_stats.get("1M", {})
+        h3m = h_stats.get("3M", {})
+        raw_stats[st] = {
+            "total_signals": int(len(g)),
+            "win_rate_1m": h1m.get("win_rate", 40.0) if h1m.get("n", 0) > 0 else 40.0,
+            "win_rate_3m": h3m.get("win_rate", 43.0) if h3m.get("n", 0) > 0 else 43.0,
+            "avg_ret_1m": h1m.get("avg_ret", 0.0) if h1m.get("n", 0) > 0 else 0.0,
+            "avg_ret_3m": h3m.get("avg_ret", 0.0) if h3m.get("n", 0) > 0 else 0.0,
+            "avg_dd": round(float(dd_full.mean()), 2) if len(dd_full) else -15.0,
+            "horizons": h_stats,
         }
-    return stats
+
+    # Empirical Bayes shrinkage (k=20) for Early/Steady Accumulation toward parent Accumulation
+    parent_acc = raw_stats.get("Accumulation")
+    if parent_acc:
+        k = 20.0
+        for child in ["Early Accumulation", "Steady Accumulation"]:
+            if child not in raw_stats:
+                raw_stats[child] = {
+                    "total_signals": 0,
+                    "win_rate_1m": parent_acc["win_rate_1m"],
+                    "win_rate_3m": parent_acc["win_rate_3m"],
+                    "avg_ret_1m": parent_acc["avg_ret_1m"],
+                    "avg_ret_3m": parent_acc["avg_ret_3m"],
+                    "avg_dd": parent_acc["avg_dd"],
+                    "horizons": {h: dict(v) for h, v in parent_acc["horizons"].items()},
+                }
+            else:
+                cs = raw_stats[child]
+                for h_name in [h[0] for h in ALL_SUMMARY_HORIZONS]:
+                    ch = cs["horizons"].get(h_name, {"n": 0})
+                    ph = parent_acc["horizons"].get(h_name, {"n": 0})
+                    n_c = ch.get("n", 0)
+                    if n_c < k and ph.get("n", 0) > 0:
+                        if n_c == 0:
+                            cs["horizons"][h_name] = dict(ph, n=0)
+                        else:
+                            w = n_c / (n_c + k)
+                            blended = {"n": n_c}
+                            for key in ["win_rate", "avg_ret", "median_ret", "med_max_gain", "win_med_max_gain", "win_p25_dd", "med_ttp", "net_exp", "profit_factor"]:
+                                blended[key] = round(w * ch.get(key, 0.0) + (1.0 - w) * ph.get(key, 0.0), 2)
+                            cs["horizons"][h_name] = blended
+                cs["win_rate_1m"] = cs["horizons"].get("1M", {}).get("win_rate", parent_acc["win_rate_1m"])
+                cs["win_rate_3m"] = cs["horizons"].get("3M", {}).get("win_rate", parent_acc["win_rate_3m"])
+                cs["avg_ret_1m"] = cs["horizons"].get("1M", {}).get("avg_ret", parent_acc["avg_ret_1m"])
+                cs["avg_ret_3m"] = cs["horizons"].get("3M", {}).get("avg_ret", parent_acc["avg_ret_3m"])
+
+    return raw_stats
 
 
-def _score_to_action(signal_type, score):
-    """Map signal type and confidence score (0-100) to BUY / HOLD / REDUCE / SELL."""
+def build_performance_summary_df(hist_stats):
+    """Build SIGNAL_PERFORMANCE_SUMMARY DataFrame from computed historical stats."""
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rows = []
+    for st, st_data in sorted(hist_stats.items()):
+        horizons = st_data.get("horizons", {})
+        for h_name, _, _ in ALL_SUMMARY_HORIZONS:
+            h = horizons.get(h_name, {})
+            if h.get("n", 0) == 0:
+                continue
+            rows.append({
+                "Signal_Type": st,
+                "Horizon": h_name,
+                "Matured_Signals": h["n"],
+                "Win_Rate_Pct": h["win_rate"],
+                "Avg_Return_Pct": h["avg_ret"],
+                "Median_Return_Pct": h["median_ret"],
+                "Med_Max_Gain_Pct": h["med_max_gain"],
+                "Win_P25_DD_Pct": h["win_p25_dd"],
+                "Med_Days_To_Peak": h["med_ttp"],
+                "Net_Expectancy_Pct": h["net_exp"],
+                "Profit_Factor": h["profit_factor"],
+                "Updated_At": now_str,
+            })
+    return pd.DataFrame(rows)
+
+
+def compute_signal_breadth_regime(sr_df, as_of_date):
+    """
+    Zero-lookahead signal breadth regime from matured bullish signals whose
+    Signal_date is in [as_of_date - 75d, as_of_date - 31d].
+    """
+    if sr_df is None or sr_df.empty:
+        return "NEUTRAL", 40.0
+
+    as_of = pd.to_datetime(as_of_date)
+    lo = as_of - pd.Timedelta(days=75)
+    hi = as_of - pd.Timedelta(days=31)
+
+    sig_dt = pd.to_datetime(sr_df["Signal_date"], errors="coerce")
+    mask = (
+        sr_df["Signal_Type"].isin(BULLISH_TYPES)
+        & (sig_dt >= lo)
+        & (sig_dt <= hi)
+        & sr_df["ret_1m"].notna()
+    )
+    sub = sr_df.loc[mask, "ret_1m"]
+    if len(sub) < 15:
+        return "NEUTRAL", 40.0
+
+    wr = round(float((pd.to_numeric(sub, errors="coerce") > 0).mean() * 100.0), 1)
+    if wr >= 45.0:
+        return "HOT", wr
+    if wr >= 35.0:
+        return "NEUTRAL", wr
+    return "COLD", wr
+
+
+def _build_symbol_history_lookup(sr_df):
+    """
+    Pre-index bullish signals per symbol sorted by Signal_date for fast
+    zero-leakage matured prior history lookups.
+    """
+    if sr_df is None or sr_df.empty:
+        return {}
+
+    bull = sr_df[sr_df["Signal_Type"].isin(BULLISH_TYPES)].copy()
+    bull["Symbol"] = bull["Symbol"].astype(str).str.upper().str.strip()
+    bull["Signal_date_dt"] = pd.to_datetime(bull["Signal_date"], errors="coerce")
+    bull = bull.dropna(subset=["Symbol", "Signal_date_dt"]).sort_values("Signal_date_dt")
+
+    lookup = {}
+    for sym, g in bull.groupby("Symbol"):
+        lookup[sym] = {
+            "dates": g["Signal_date_dt"].values,
+            "types": g["Signal_Type"].values,
+            "ret_1m": pd.to_numeric(g["ret_1m"], errors="coerce").values,
+            "ret_3m": pd.to_numeric(g["ret_3m"], errors="coerce").values,
+            "ret_1m_max": pd.to_numeric(g.get("ret_1m_max", np.nan), errors="coerce").values,
+            "ret_3m_max": pd.to_numeric(g.get("ret_3m_max", np.nan), errors="coerce").values,
+            "ret_1m_dd": pd.to_numeric(g.get("ret_1m_dd", np.nan), errors="coerce").values,
+            "ret_3m_dd": pd.to_numeric(g.get("ret_3m_dd", np.nan), errors="coerce").values,
+        }
+    return lookup
+
+
+def get_symbol_matured_history(lookup, symbol, signal_date, signal_type, horizon_days):
+    """
+    Return strictly matured prior signal stats for (symbol, signal_date).
+    Only includes prior signals where prev_date + horizon_days <= signal_date.
+    """
+    entry = lookup.get(str(symbol).upper().strip())
+    if not entry:
+        return {"prior_n": 0, "prior_avg_ret": 0.0, "prior_wr": np.nan, "prior_med_dd": np.nan, "prior_med_max": np.nan, "is_cluster_30d": 0, "has_confluence_14d": 0}
+
+    cur_dt = np.datetime64(pd.to_datetime(signal_date))
+    dates = entry["dates"]
+    types = entry["types"]
+
+    # Prior signals strictly before cur_dt
+    prior_mask = dates < cur_dt
+    is_cluster_30d = int(np.any(prior_mask & (dates >= cur_dt - np.timedelta64(30, "D"))))
+
+    # Confluence: both Golden cross and Accumulation within +/-14d (not in future beyond cur_dt)
+    win14_mask = (dates >= cur_dt - np.timedelta64(14, "D")) & (dates <= cur_dt)
+    recent_types = set(types[win14_mask])
+    is_cur_ema = "Golden cross" in str(signal_type)
+    has_other = any("Accumulation" in t for t in recent_types) if is_cur_ema else ("Golden cross" in recent_types)
+    has_confluence_14d = int(has_other)
+
+    col_key = "ret_3m" if horizon_days >= 60 else "ret_1m"
+    rets = entry[col_key]
+    cutoff = cur_dt - np.timedelta64(horizon_days, "D")
+    matured_mask = (dates <= cutoff) & (~np.isnan(rets))
+
+    if not np.any(matured_mask):
+        return {
+            "prior_n": 0,
+            "prior_avg_ret": 0.0,
+            "prior_wr": np.nan,
+            "prior_med_dd": np.nan,
+            "prior_med_max": np.nan,
+            "is_cluster_30d": is_cluster_30d,
+            "has_confluence_14d": has_confluence_14d,
+        }
+
+    m_rets = rets[matured_mask]
+    m_dds = entry[f"{col_key}_dd"][matured_mask]
+    m_maxs = entry[f"{col_key}_max"][matured_mask]
+    m_dds = m_dds[~np.isnan(m_dds)]
+    m_maxs = m_maxs[~np.isnan(m_maxs)]
+
+    return {
+        "prior_n": int(len(m_rets)),
+        "prior_avg_ret": float(np.mean(m_rets)),
+        "prior_wr": float(np.mean(m_rets > 0) * 100.0),
+        "prior_med_dd": float(np.median(m_dds)) if len(m_dds) else np.nan,
+        "prior_med_max": float(np.median(m_maxs)) if len(m_maxs) else np.nan,
+        "is_cluster_30d": is_cluster_30d,
+        "has_confluence_14d": has_confluence_14d,
+    }
+
+
+def _load_leak_free_signal_features(conn):
+    """
+    Load strictly signal-time technical features joined on (Symbol, Signal_date).
+    Explicitly EXCLUDES upFrom52wlow and currentPrice (overwritten post-signal).
+    """
+    acc_has_score = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "Accum_Score")
+    acc_q = f"""
+        SELECT UPPER(Symbol) AS Symbol,
+               DATE(Date) AS Signal_date,
+               RSI,
+               AD_Slope,
+               Avg_Volume_Spike
+               {", Accum_Score" if acc_has_score else ""}
+        FROM SIGNAL_ACCUMULATION_STEADY
+        WHERE DATE(Date) >= '2024-01-01'
+    """
+    ema_q = """
+        SELECT UPPER(Symbol) AS Symbol,
+               DATE(Date_2) AS Signal_date,
+               Vol2,
+               Mom2
+        FROM SIGNAL_EMA_CROSS
+        WHERE Date_2 IS NOT NULL AND DATE(Date_2) >= '2024-01-01'
+    """
+    try:
+        acc_f = pd.read_sql_query(acc_q, conn).drop_duplicates(subset=["Symbol", "Signal_date"])
+    except Exception:
+        acc_f = pd.DataFrame(columns=["Symbol", "Signal_date"])
+    try:
+        ema_f = pd.read_sql_query(ema_q, conn).drop_duplicates(subset=["Symbol", "Signal_date"])
+    except Exception:
+        ema_f = pd.DataFrame(columns=["Symbol", "Signal_date"])
+
+    return acc_f, ema_f
+
+
+def _extract_feature_matrix(df, sym_lookup, breadth_series, horizon_key):
+    """Build strictly leak-free standardized feature matrix for a horizon."""
+    cfg = HORIZON_CONFIG[horizon_key]
+    h_days = cfg["days"]
+    use_sym_hist = cfg["use_sym_hist"]
+
+    rows = []
+    for idx, r in df.iterrows():
+        st = str(r.get("Signal_Type", ""))
+        sym = str(r.get("Symbol", "")).upper().strip()
+        sdt = r.get("Signal_date_dt")
+
+        hist = get_symbol_matured_history(sym_lookup, sym, sdt, st, h_days)
+        prior_edge = 0.0
+        if use_sym_hist and hist["prior_n"] > 0:
+            # Bayesian shrinkage k=3 toward 0
+            prior_edge = np.clip((hist["prior_n"] / (hist["prior_n"] + 3.0)) * hist["prior_avg_ret"], -15.0, 25.0)
+
+        rank = pd.to_numeric(r.get("Signal_Rank"), errors="coerce")
+        rank_inv = 1.0 / (1.0 + max(1.0, float(rank))) if pd.notna(rank) else 0.1
+
+        vol2 = pd.to_numeric(r.get("Vol2"), errors="coerce")
+        mom2 = pd.to_numeric(r.get("Mom2"), errors="coerce")
+        rsi = pd.to_numeric(r.get("RSI"), errors="coerce")
+        ad_slope = pd.to_numeric(r.get("AD_Slope"), errors="coerce")
+        avg_spike = pd.to_numeric(r.get("Avg_Volume_Spike"), errors="coerce")
+
+        rows.append({
+            "is_golden_cross": 1.0 if "Golden cross" in st else 0.0,
+            "is_accumulation": 1.0 if "Accumulation" in st else 0.0,
+            "signal_rank_inv": rank_inv,
+            "breadth_wr_1m": float(breadth_series.loc[idx]) if idx in breadth_series.index else 40.0,
+            "is_cluster_30d": float(hist["is_cluster_30d"]),
+            "has_confluence_14d": float(hist["has_confluence_14d"]),
+            "prior_sym_edge": float(prior_edge),
+            "vol2_z": float(np.clip((vol2 - 1.8) / 1.5, -2.0, 3.0)) if pd.notna(vol2) else 0.0,
+            "mom2_z": float(np.clip(mom2 / 25.0, -2.0, 3.0)) if pd.notna(mom2) else 0.0,
+            "rsi_opt": float(np.clip(1.0 - abs(rsi - 60.0) / 20.0, 0.0, 1.0)) if pd.notna(rsi) else 0.5,
+            "ad_slope_z": float(np.clip(ad_slope / 0.15, -2.0, 3.0)) if pd.notna(ad_slope) else 0.0,
+            "avg_vol_spike_z": float(np.clip((avg_spike - 1.2) / 1.0, -2.0, 2.0)) if pd.notna(avg_spike) else 0.0,
+        })
+
+    return pd.DataFrame(rows, index=df.index)[FEATURE_COLS]
+
+
+def _sigmoid(z):
+    z = np.clip(z, -20.0, 20.0)
+    return 1.0 / (1.0 + np.exp(-z))
+
+
+def fit_logistic_model(X_df, y, sample_weights, l2_reg=2.0):
+    """Fit L2-regularized logistic regression via scipy.optimize.minimize."""
+    X = X_df.values.astype(float)
+    means = X.mean(axis=0)
+    stds = X.std(axis=0)
+    stds[stds < 1e-6] = 1.0
+    Xn = np.clip((X - means) / stds, -3.5, 3.5)
+
+    n_samples, n_feat = Xn.shape
+    w0 = np.zeros(n_feat + 1, dtype=float)
+    sw = sample_weights / (sample_weights.mean() + 1e-9)
+
+    def loss_and_grad(params):
+        w = params[:-1]
+        b = params[-1]
+        logits = Xn @ w + b
+        p = _sigmoid(logits)
+        eps = 1e-9
+        bce = -np.mean(sw * (y * np.log(p + eps) + (1.0 - y) * np.log(1.0 - p + eps)))
+        reg = 0.5 * (l2_reg / max(n_samples, 1)) * np.sum(w ** 2)
+        diff = sw * (p - y) / n_samples
+        grad_w = Xn.T @ diff + (l2_reg / max(n_samples, 1)) * w
+        grad_b = np.sum(diff)
+        return bce + reg, np.append(grad_w, grad_b)
+
+    res = minimize(loss_and_grad, w0, jac=True, method="L-BFGS-B", options={"maxiter": 300})
+    return {
+        "weights": res.x[:-1],
+        "bias": float(res.x[-1]),
+        "means": means,
+        "stds": stds,
+        "converged": bool(res.success),
+    }
+
+
+def predict_proba_model(model, X_df):
+    """Predict win probabilities using fitted logistic model."""
+    if model is None:
+        return np.full(len(X_df), 0.38)
+    X = X_df.values.astype(float)
+    Xn = np.clip((X - model["means"]) / model["stds"], -3.5, 3.5)
+    return _sigmoid(Xn @ model["weights"] + model["bias"])
+
+
+def _compute_breadth_series_for_df(sr_df):
+    """Compute zero-lookahead rolling 1M breadth win rate for every date in sr_df."""
+    bull = sr_df[sr_df["Signal_Type"].isin(BULLISH_TYPES) & sr_df["ret_1m"].notna()].copy()
+    if bull.empty:
+        return pd.Series(40.0, index=sr_df.index)
+
+    b_dates = bull["Signal_date_dt"].values
+    b_win = (pd.to_numeric(bull["ret_1m"], errors="coerce") > 0).values
+
+    unique_dates = sr_df["Signal_date_dt"].dropna().unique()
+    date_map = {}
+    for d in unique_dates:
+        d64 = np.datetime64(d)
+        lo = d64 - np.timedelta64(75, "D")
+        hi = d64 - np.timedelta64(31, "D")
+        m = (b_dates >= lo) & (b_dates <= hi)
+        date_map[d] = float(np.mean(b_win[m]) * 100.0) if np.sum(m) >= 15 else 40.0
+
+    return sr_df["Signal_date_dt"].map(date_map).fillna(40.0)
+
+
+def _train_and_audit_horizons(sr_df, acc_f, ema_f, sym_lookup):
+    """
+    Train per-horizon self-learning models on matured 2024+ bullish signals
+    and run out-of-sample walk-forward validation (60% train / 40% test).
+    """
+    models = {}
+    audit_rows = []
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    if sr_df.empty:
+        return models, pd.DataFrame()
+
+    bull = sr_df[sr_df["Signal_Type"].isin(BULLISH_TYPES)].copy()
+    bull["Symbol"] = bull["Symbol"].astype(str).str.upper().str.strip()
+    bull["Signal_date_str"] = bull["Signal_date_dt"].dt.strftime("%Y-%m-%d")
+
+    if not acc_f.empty:
+        bull = bull.merge(acc_f, left_on=["Symbol", "Signal_date_str"], right_on=["Symbol", "Signal_date"], how="left", suffixes=("", "_acc"))
+    if not ema_f.empty:
+        bull = bull.merge(ema_f, left_on=["Symbol", "Signal_date_str"], right_on=["Symbol", "Signal_date"], how="left", suffixes=("", "_ema"))
+
+    breadth_s = _compute_breadth_series_for_df(bull)
+    max_dt = bull["Signal_date_dt"].max()
+
+    for h_key, cfg in HORIZON_CONFIG.items():
+        h_col = cfg["col"]
+        sl_pct = cfg["sl_pct"]
+        sub = bull.dropna(subset=[h_col]).sort_values("Signal_date_dt").copy()
+        if len(sub) < 40:
+            models[h_key] = None
+            continue
+
+        pnls = _compute_sl_pnl(sub, h_col, sl_pct)
+        y = (pnls > 0).astype(float)
+        avg_win = float(np.mean(pnls[pnls > 0])) if np.any(pnls > 0) else cfg["t1_pct"]
+        avg_loss = float(abs(np.mean(pnls[pnls <= 0]))) if np.any(pnls <= 0) else sl_pct
+
+        X_all = _extract_feature_matrix(sub, sym_lookup, breadth_s.loc[sub.index], h_key)
+        age_days = np.maximum(0.0, (max_dt - sub["Signal_date_dt"]).dt.days.values.astype(float))
+        weights = np.power(0.5, age_days / HALF_LIFE_DAYS)
+
+        # 1. Walk-forward out-of-sample audit (chronological 60% train / 40% test)
+        split_idx = int(len(sub) * 0.60)
+        if split_idx >= 30 and (len(sub) - split_idx) >= 20:
+            wf_model = fit_logistic_model(X_all.iloc[:split_idx], y[:split_idx], weights[:split_idx], l2_reg=3.0)
+            test_probs = predict_proba_model(wf_model, X_all.iloc[split_idx:])
+            test_pnls = pnls[split_idx:]
+            test_exp = test_probs * avg_win - (1.0 - test_probs) * avg_loss
+            # Map expected net return to score scale for bucketing
+            test_scores = np.clip(50.0 + test_exp * 10.0, 0.0, 100.0)
+
+            for tier_label, lo_s, hi_s in [
+                ("STRONG BUY (>=80)", 80.0, 101.0),
+                ("BUY (65-79)", 65.0, 80.0),
+                ("HOLD/WATCH (45-64)", 45.0, 65.0),
+                ("AVOID (<45)", 0.0, 45.0),
+            ]:
+                m = (test_scores >= lo_s) & (test_scores < hi_s)
+                if np.sum(m) == 0:
+                    continue
+                t_p = test_pnls[m]
+                w_p = t_p[t_p > 0]
+                l_p = t_p[t_p <= 0]
+                pf = float(w_p.sum() / abs(l_p.sum())) if len(l_p) > 0 and l_p.sum() != 0 else (2.0 if len(w_p) > 0 else 0.0)
+                audit_rows.append({
+                    "Horizon": h_key,
+                    "Tier": tier_label,
+                    "OOS_Signals": int(np.sum(m)),
+                    "Win_Rate_Pct": round(float(np.mean(t_p > 0) * 100.0), 1),
+                    "Net_Expectancy_Pct": round(float(np.mean(t_p)), 2),
+                    "Profit_Factor": round(min(pf, 9.99), 2),
+                    "Avg_Win_Pct": round(float(np.mean(w_p)), 2) if len(w_p) else 0.0,
+                    "Avg_Loss_Pct": round(float(np.mean(l_p)), 2) if len(l_p) else 0.0,
+                    "Updated_At": now_str,
+                })
+
+        # 2. Fit full production model on all matured signals
+        prod_model = fit_logistic_model(X_all, y, weights, l2_reg=3.0)
+        prod_model["avg_win"] = avg_win
+        prod_model["avg_loss"] = avg_loss
+        models[h_key] = prod_model
+
+    return models, pd.DataFrame(audit_rows)
+
+
+def _calibrate_stock_levels(signal_price, h_key, hist_stats_st, sym_hist):
+    """
+    Compute stock-adjusted Stop-Loss %, Target 1 %, Trail Stop %, and price levels.
+    Never uses a hard profit cap; Target 1 is the partial profit-book & breakeven trigger.
+    """
+    cfg = HORIZON_CONFIG[h_key]
+    sl_pct = cfg["sl_pct"]
+    t1_pct = cfg["t1_pct"]
+
+    # Blend with signal-type empirical winner P25 drawdown & median max gain
+    st_h = hist_stats_st.get("horizons", {}).get(h_key, {})
+    if st_h.get("n", 0) >= 20:
+        emp_sl = abs(float(st_h.get("win_p25_dd", -sl_pct)))
+        sl_pct = 0.6 * sl_pct + 0.4 * emp_sl
+        emp_t1 = float(st_h.get("win_med_max_gain", t1_pct))
+        t1_pct = 0.6 * t1_pct + 0.4 * emp_t1
+
+    # Adjust slightly with stock's own matured history if available
+    if sym_hist["prior_n"] >= 2:
+        if pd.notna(sym_hist["prior_med_dd"]):
+            sl_pct = 0.75 * sl_pct + 0.25 * abs(float(sym_hist["prior_med_dd"]))
+        if pd.notna(sym_hist["prior_med_max"]):
+            t1_pct = 0.75 * t1_pct + 0.25 * float(sym_hist["prior_med_max"])
+
+    sl_pct = round(float(np.clip(sl_pct, cfg["sl_min"], cfg["sl_max"])), 1)
+    t1_pct = round(float(np.clip(t1_pct, cfg["t1_min"], cfg["t1_max"])), 1)
+    trail_pct = cfg["trail_pct"]
+
+    sl_price = round(signal_price * (1.0 - sl_pct / 100.0), 2)
+    t1_price = round(signal_price * (1.0 + t1_pct / 100.0), 2)
+    rr_ratio = round(t1_pct / sl_pct, 2) if sl_pct > 0 else 1.5
+
+    return {
+        "sl_pct": sl_pct,
+        "t1_pct": t1_pct,
+        "trail_pct": trail_pct,
+        "sl_price": sl_price,
+        "t1_price": t1_price,
+        "rr_ratio": rr_ratio,
+        "max_hold_days": cfg["days"],
+    }
+
+
+def evaluate_live_status_and_action(
+    signal_type,
+    score,
+    exp_net_ret,
+    signal_price,
+    current_price,
+    entry_zone_high,
+    t1_price,
+    sl_price,
+    trail_pct,
+    rr_ratio,
+    days_since_signal,
+    max_hold_days,
+    post_max_price=None,
+):
+    """
+    Determine live Trade_Status and dynamic Action by tracking Signal_Price,
+    Current_Price, Target 1, Stop-Loss, Trailing Stop, and Max Hold Days.
+    """
     st_lower = str(signal_type).lower()
     if "death" in st_lower or "sell" in st_lower:
-        return "SELL"
-    if score >= 65:
-        return "BUY"
-    if score >= 45:
-        return "HOLD"
-    return "REDUCE"
+        return "BEARISH SIGNAL", "SELL", "Exit / Short"
+
+    ret_pct = ((current_price / signal_price) - 1.0) * 100.0 if signal_price > 0 else 0.0
+    peak_p = max(float(current_price), float(post_max_price)) if pd.notna(post_max_price) else float(current_price)
+
+    if current_price <= sl_price:
+        return "STOP HIT", "EXIT", "Exit"
+
+    if peak_p >= t1_price:
+        if current_price <= peak_p * (1.0 - trail_pct / 100.0):
+            return "TRAIL STOP HIT", "EXIT", "Exit"
+        if current_price >= t1_price:
+            return "TARGET 1 HIT — TRAIL", "BOOK PARTIAL", "Book 40% + Trail"
+        return "BREAKEVEN TRAIL", "HOLD", "Trail Stop"
+
+    if days_since_signal > max_hold_days:
+        if ret_pct <= 2.0:
+            return "TIME STOP", "EXIT", "Exit / Rotate"
+        return "TRENDING — TRAIL", "HOLD", "Trail Stop"
+
+    if current_price > entry_zone_high:
+        return "EXTENDED — WAIT", "HOLD", "0x Wait Pullback"
+
+    # Inside Entry Zone
+    if score >= 80.0 and rr_ratio >= 1.5 and exp_net_ret >= 1.5:
+        return "IN ENTRY ZONE", "STRONG BUY", "1.0x Full"
+    if score >= 65.0 and rr_ratio >= 1.5 and exp_net_ret >= 0.5:
+        return "IN ENTRY ZONE", "BUY", "0.5x–0.75x"
+    if score >= 45.0:
+        return "IN ENTRY ZONE", "HOLD", "Watch / Small"
+    return "WEAK EDGE", "AVOID", "0x Skip"
 
 
-def generate_recommendations(db_path, lookback_days=45, table_name="SIGNAL_RECOMMENDATIONS"):
+def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECOMMENDATIONS"):
     """
-    Build statistical stock recommendations from recent signals + historical SIGNAL_RETURNS.
-    Saves results to SQLite table SIGNAL_RECOMMENDATIONS.
+    Self-learning multi-horizon stock recommendation pipeline.
+    - Trains on 2024+ matured SIGNAL_RETURNS (time-decayed, zero-leakage).
+    - Outputs recent signals up to `lookback_days` (default 365 = 12 months).
+    - Saves SIGNAL_RECOMMENDATIONS, SIGNAL_PERFORMANCE_SUMMARY, and MODEL_PERFORMANCE_LOG.
     """
     conn = sqlite3.connect(db_path)
     try:
         hist_stats = compute_historical_signal_stats(conn)
+        perf_summary_df = build_performance_summary_df(hist_stats)
+        if not perf_summary_df.empty:
+            perf_summary_df.to_sql("SIGNAL_PERFORMANCE_SUMMARY", conn, if_exists="replace", index=False)
 
-        # Latest stock prices & company names
+        # Load full 2024+ SIGNAL_RETURNS for self-learning, regime, and post-signal peaks
+        try:
+            sr_df = pd.read_sql_query("SELECT * FROM SIGNAL_RETURNS WHERE Signal_date >= '2024-01-01'", conn)
+            sr_df["Signal_date_dt"] = pd.to_datetime(sr_df["Signal_date"], errors="coerce")
+            sr_df["Symbol"] = sr_df["Symbol"].astype(str).str.upper().str.strip()
+        except Exception:
+            sr_df = pd.DataFrame()
+
+        acc_f, ema_f = _load_leak_free_signal_features(conn)
+        sym_lookup = _build_symbol_history_lookup(sr_df)
+
+        # Train self-learning horizon models & run walk-forward audit
+        models, audit_df = _train_and_audit_horizons(sr_df, acc_f, ema_f, sym_lookup)
+        if not audit_df.empty:
+            audit_df.to_sql("MODEL_PERFORMANCE_LOG", conn, if_exists="replace", index=False)
+
+        # Price lookup with fallback chain: STOCK_PRICES -> SIGNAL_RETURNS.current_price -> Signal_Price
         prices_df = pd.read_sql_query(
             "SELECT UPPER(SYMBOL) AS Symbol, Close AS Current_Price, DATE(Date) AS Price_Date FROM STOCK_PRICES",
             conn,
-        )
+        ).drop_duplicates(subset=["Symbol"])
+
+        sr_price_map = {}
+        sr_peak_map = {}
+        if not sr_df.empty:
+            sr_latest = sr_df.dropna(subset=["current_price"]).sort_values("Signal_date_dt").drop_duplicates(subset=["Symbol"], keep="last")
+            sr_price_map = dict(zip(sr_latest["Symbol"], pd.to_numeric(sr_latest["current_price"], errors="coerce")))
+            for _, r_sr in sr_df.iterrows():
+                key = (r_sr["Symbol"], str(r_sr["Signal_date"])[:10], str(r_sr["Signal_Type"]))
+                sr_peak_map[key] = pd.to_numeric(r_sr.get("ret_sinceSignal_max_price"), errors="coerce")
+
         details_df = pd.read_sql_query(
             """
-            SELECT UPPER(SYMBOL) AS Symbol, COMPANY_NAME AS Company_Name, EXCHANGE AS Exchange
+            SELECT UPPER(SYMBOL) AS Symbol, COMPANY_NAME AS Company_Name
             FROM STOCK_DETAILS
             WHERE EXCHANGE != 'BSE'
               AND UPDATE_DATE = (SELECT MAX(UPDATE_DATE) FROM STOCK_DETAILS)
             """,
             conn,
-        )
+        ).drop_duplicates(subset=["Symbol"])
 
-        # Recent Accumulation signals
+        # Recent signals up to lookback_days (default 365 = 12 months)
         has_stage = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "Signal_Stage")
+        has_accum_score = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "Accum_Score")
         acc_df = pd.read_sql_query(
             f"""
             SELECT UPPER(Symbol) AS Symbol,
@@ -90,7 +761,7 @@ def generate_recommendations(db_path, lookback_days=45, table_name="SIGNAL_RECOM
                    RSI,
                    AD_Slope,
                    Avg_Volume_Spike
-                   {", Accum_Score" if _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "Accum_Score") else ""}
+                   {", Accum_Score" if has_accum_score else ""}
             FROM SIGNAL_ACCUMULATION_STEADY
             WHERE DATE(Date) >= DATE('now', '-{int(lookback_days)} days')
                OR DATE(Date) >= (SELECT DATE(MAX(Date), '-{int(lookback_days)} days') FROM SIGNAL_ACCUMULATION_STEADY)
@@ -98,7 +769,6 @@ def generate_recommendations(db_path, lookback_days=45, table_name="SIGNAL_RECOM
             conn,
         )
 
-        # Recent EMA Cross signals
         ema_df = pd.read_sql_query(
             f"""
             SELECT UPPER(Symbol) AS Symbol,
@@ -106,8 +776,7 @@ def generate_recommendations(db_path, lookback_days=45, table_name="SIGNAL_RECOM
                    signal_2 AS Signal_Type,
                    Price_2 AS Signal_Price,
                    Vol2,
-                   Mom2,
-                   upFrom52wlow
+                   Mom2
             FROM SIGNAL_EMA_CROSS
             WHERE Date_2 IS NOT NULL
               AND (DATE(Date_2) >= DATE('now', '-{int(lookback_days)} days')
@@ -116,106 +785,204 @@ def generate_recommendations(db_path, lookback_days=45, table_name="SIGNAL_RECOM
             conn,
         )
 
-        frames = []
-        if not acc_df.empty:
-            frames.append(acc_df)
-        if not ema_df.empty:
-            frames.append(ema_df)
-
+        frames = [f for f in [acc_df, ema_df] if not f.empty]
         if not frames:
-            rec_df = pd.DataFrame(columns=[
-                "Symbol", "Company_Name", "Signal_Type", "Signal_Date", "Signal_Price",
-                "Current_Price", "Return_Since_Signal_Pct", "Confidence_Score", "Action",
-                "Hist_Win_Rate_1M_Pct", "Hist_Avg_1M_Pct", "Hist_Avg_DD_Pct", "Rationale", "Updated_At"
-            ])
-            rec_df.to_sql(table_name, conn, if_exists="replace", index=False)
-            return rec_df
+            empty_df = pd.DataFrame(columns=["Symbol", "Company_Name", "Signal_Type", "Signal_Date", "Confidence_Score", "Action"])
+            empty_df.to_sql(table_name, conn, if_exists="replace", index=False)
+            return empty_df
 
         all_sig = pd.concat(frames, ignore_index=True)
-        all_sig["Signal_Date_dt"] = pd.to_datetime(all_sig["Signal_Date"], errors="coerce")
-        all_sig = all_sig.dropna(subset=["Symbol", "Signal_Date_dt"]).sort_values("Signal_Date_dt", ascending=False)
-
-        # Keep latest signal per (Symbol, Signal_Type)
+        all_sig["Signal_date_dt"] = pd.to_datetime(all_sig["Signal_Date"], errors="coerce")
+        all_sig = all_sig.dropna(subset=["Symbol", "Signal_date_dt"]).sort_values("Signal_date_dt", ascending=False)
         all_sig = all_sig.drop_duplicates(subset=["Symbol", "Signal_Type"], keep="first")
 
-        # Merge prices & company names
+        # Strict cutoff relative to max signal date in DB
+        max_dt = all_sig["Signal_date_dt"].max()
+        cutoff_dt = max_dt - pd.Timedelta(days=int(lookback_days))
+        all_sig = all_sig[all_sig["Signal_date_dt"] >= cutoff_dt].reset_index(drop=True)
+
         all_sig = all_sig.merge(prices_df, on="Symbol", how="left")
-        all_sig = all_sig.merge(details_df.drop_duplicates(subset=["Symbol"]), on="Symbol", how="left")
+        all_sig = all_sig.merge(details_df, on="Symbol", how="left")
 
-        max_dt = all_sig["Signal_Date_dt"].max()
-        rows = []
+        # Current signal-breadth regime
+        regime, breadth_wr = compute_signal_breadth_regime(sr_df, max_dt)
+        breadth_series = pd.Series(breadth_wr, index=all_sig.index)
+
+        # Pre-compute model predictions per horizon
+        horizon_probs = {}
+        horizon_exp = {}
+        for h_key, cfg in HORIZON_CONFIG.items():
+            X_cur = _extract_feature_matrix(all_sig, sym_lookup, breadth_series, h_key)
+            mdl = models.get(h_key)
+            probs = predict_proba_model(mdl, X_cur)
+            avg_w = mdl["avg_win"] if mdl else cfg["t1_pct"]
+            avg_l = mdl["avg_loss"] if mdl else cfg["sl_pct"]
+            horizon_probs[h_key] = probs
+            horizon_exp[h_key] = probs * avg_w - (1.0 - probs) * avg_l
+
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        default_hist = {"win_rate_1m": 40.0, "avg_ret_1m": 0.0, "avg_dd": -15.0, "total_signals": 0, "horizons": {}}
+        rows = []
 
-        for _, r in all_sig.iterrows():
+        for pos, (_, r) in enumerate(all_sig.iterrows()):
+            sym = str(r["Symbol"])
             st = str(r["Signal_Type"])
-            default_hist = {"win_rate_1m": 50.0, "avg_ret_1m": 0.0, "avg_dd": -15.0, "total_signals": 0}
-            h = hist_stats.get(st, hist_stats.get("Accumulation", default_hist) if "Accumulation" in st else default_hist)
-
-            # 1. Historical edge (0-40 pts)
-            hist_pts = np.clip((h["win_rate_1m"] - 30.0) / 40.0 * 40.0, 5.0, 40.0)
-
-            # 2. Signal quality (0-40 pts)
-            if "Accumulation" in st:
-                if "Accum_Score" in r and pd.notna(r["Accum_Score"]):
-                    qual_pts = np.clip(float(r["Accum_Score"]) * 0.4, 0.0, 40.0)
-                else:
-                    rsi = float(r["RSI"]) if pd.notna(r.get("RSI")) else 60.0
-                    rsi_pts = np.clip((1.0 - abs(rsi - 60.0) / 20.0) * 20.0, 0.0, 20.0)
-                    qual_pts = 15.0 + rsi_pts
-            else:
-                vol2 = float(r["Vol2"]) if pd.notna(r.get("Vol2")) else 1.5
-                qual_pts = np.clip((vol2 - 1.0) / 2.5 * 40.0, 10.0, 40.0)
-
-            # 3. Freshness (0-20 pts)
-            age_days = max(0, (max_dt - r["Signal_Date_dt"]).days)
-            fresh_pts = np.clip((1.0 - age_days / max(lookback_days, 1)) * 20.0, 0.0, 20.0)
+            sdt = r["Signal_date_dt"]
+            age_days = max(0, int((max_dt - sdt).days))
 
             sig_p = pd.to_numeric(r.get("Signal_Price"), errors="coerce")
+            if pd.isna(sig_p) or sig_p <= 0:
+                continue
+
             cur_p = pd.to_numeric(r.get("Current_Price"), errors="coerce")
-            ret_pct = round(((cur_p / sig_p) - 1.0) * 100.0, 2) if pd.notna(sig_p) and pd.notna(cur_p) and sig_p > 0 else np.nan
+            if pd.isna(cur_p) or cur_p <= 0:
+                cur_p = sr_price_map.get(sym, np.nan)
+            if pd.isna(cur_p) or cur_p <= 0:
+                cur_p = sig_p
 
-            # 4. Extension penalty: avoid recommending chasing stocks that already rallied hard
-            ext_penalty = 0.0
-            ext_note = ""
-            if pd.notna(ret_pct) and "death" not in st.lower() and "sell" not in st.lower():
-                if ret_pct > 50.0:
-                    ext_penalty = 40.0
-                    ext_note = f", +{ret_pct}% since signal (extended)"
-                elif ret_pct > 30.0:
-                    ext_penalty = 20.0 + (ret_pct - 30.0) / 20.0 * 15.0
-                    ext_note = f", +{ret_pct}% since signal (extended)"
-                elif ret_pct > 15.0:
-                    ext_penalty = (ret_pct - 15.0) / 15.0 * 15.0
-                    ext_note = f", +{ret_pct}% since signal"
+            sig_p = float(sig_p)
+            cur_p = float(cur_p)
+            ret_pct = round(((cur_p / sig_p) - 1.0) * 100.0, 2)
+            entry_low = round(sig_p * 0.98, 2)
+            entry_high = round(sig_p * 1.03, 2)
+            post_max_p = sr_peak_map.get((sym, str(r["Signal_Date"])[:10], st), np.nan)
 
-            score = round(float(np.clip(hist_pts + qual_pts + fresh_pts - ext_penalty, 0.0, 100.0)), 1)
-            action = _score_to_action(st, score)
+            h_stats_st = hist_stats.get(st, hist_stats.get("Accumulation", default_hist) if "Accumulation" in st else default_hist)
+            sym_hist_1m = get_symbol_matured_history(sym_lookup, sym, sdt, st, 30)
 
-            rationale = f"{st} ({h['win_rate_1m']}% hist 1M win rate, {age_days}d ago{ext_note})"
+            per_h = {}
+            for h_key, cfg in HORIZON_CONFIG.items():
+                prob_w = float(horizon_probs[h_key][pos])
+                exp_net = round(float(horizon_exp[h_key][pos]), 2)
+
+                # Base score from calibrated expected net return (-1.5% -> 35, 0% -> 50, +1.5% -> 68, +3% -> 84)
+                base_score = 50.0 + exp_net * 11.5
+
+                # Signal quality adjustment
+                if "Accumulation" in st:
+                    acc_s = pd.to_numeric(r.get("Accum_Score"), errors="coerce")
+                    qual_adj = (float(acc_s) - 50.0) * 0.20 if pd.notna(acc_s) else 0.0
+                else:
+                    vol2 = pd.to_numeric(r.get("Vol2"), errors="coerce")
+                    qual_adj = float(np.clip((vol2 - 1.5) * 4.0, -4.0, 8.0)) if pd.notna(vol2) else 0.0
+
+                # Freshness bonus/decay for entry timing
+                fresh_ratio = max(0.0, 1.0 - age_days / cfg["fresh_window"])
+                fresh_adj = (fresh_ratio - 0.35) * 18.0  # +11.7 at 0d, -6.3 once stale
+
+                # Regime guard: protect capital on 2W/1M when breadth is NEUTRAL/COLD
+                regime_adj = 0.0
+                if regime == "COLD" and h_key in ("2W", "1M"):
+                    regime_adj = -6.0
+                elif regime == "NEUTRAL" and h_key == "2W":
+                    regime_adj = -3.0
+
+                # Extension penalty for chasing
+                ext_pen = 0.0
+                if ret_pct > 15.0:
+                    ext_pen = min(25.0, (ret_pct - 15.0) * 0.8)
+
+                score_h = round(float(np.clip(base_score + qual_adj + fresh_adj + regime_adj - ext_pen, 0.0, 100.0)), 1)
+
+                sym_hist_h = get_symbol_matured_history(sym_lookup, sym, sdt, st, cfg["days"])
+                levels = _calibrate_stock_levels(sig_p, h_key, h_stats_st, sym_hist_h)
+
+                status_h, action_h, size_h = evaluate_live_status_and_action(
+                    signal_type=st,
+                    score=score_h,
+                    exp_net_ret=exp_net,
+                    signal_price=sig_p,
+                    current_price=cur_p,
+                    entry_zone_high=entry_high,
+                    t1_price=levels["t1_price"],
+                    sl_price=levels["sl_price"],
+                    trail_pct=levels["trail_pct"],
+                    rr_ratio=levels["rr_ratio"],
+                    days_since_signal=age_days,
+                    max_hold_days=levels["max_hold_days"],
+                    post_max_price=post_max_p,
+                )
+
+                per_h[h_key] = {
+                    "score": score_h,
+                    "prob": round(prob_w * 100.0, 1),
+                    "exp_net": exp_net,
+                    "status": status_h,
+                    "action": action_h,
+                    "size": size_h,
+                    **levels,
+                }
+
+            # Pick Best_Horizon (highest score, tie-break 3M > 1M > 2W)
+            best_h = max(["3M", "1M", "2W"], key=lambda k: per_h[k]["score"])
+            best = per_h[best_h]
+
+            prior_str = f", {sym_hist_1m['prior_n']} prior sigs" if sym_hist_1m["prior_n"] > 0 else ""
+            conf_str = ", Confluence" if sym_hist_1m["has_confluence_14d"] else ""
+            rationale = (
+                f"{st} | Best {best_h} (Exp {best['exp_net']:+.1f}%, {best['status']}, "
+                f"{age_days}d ago{prior_str}{conf_str})"
+            )
+
             rows.append({
-                "Symbol": r["Symbol"],
-                "Company_Name": r.get("Company_Name") or r["Symbol"],
+                "Symbol": sym,
+                "Company_Name": r.get("Company_Name") or sym,
                 "Signal_Type": st,
-                "Signal_Date": r["Signal_Date"],
-                "Signal_Price": round(float(sig_p), 2) if pd.notna(sig_p) else None,
-                "Current_Price": round(float(cur_p), 2) if pd.notna(cur_p) else None,
-                "Return_Since_Signal_Pct": ret_pct if pd.notna(ret_pct) else None,
-                "Confidence_Score": score,
-                "Action": action,
-                "Hist_Win_Rate_1M_Pct": h["win_rate_1m"],
-                "Hist_Avg_1M_Pct": h["avg_ret_1m"],
-                "Hist_Avg_DD_Pct": h["avg_dd"],
+                "Signal_Date": str(r["Signal_Date"])[:10],
+                "Days_Since_Signal": age_days,
+                "Signal_Price": round(sig_p, 2),
+                "Entry_Zone_Low": entry_low,
+                "Entry_Zone_High": entry_high,
+                "Current_Price": round(cur_p, 2),
+                "Return_Since_Signal_Pct": ret_pct,
+                "Best_Horizon": best_h,
+                "Confidence_Score": best["score"],
+                "Action": best["action"],
+                "Trade_Status": best["status"],
+                "Target1_Price": best["t1_price"],
+                "Expected_Profit_Pct": best["t1_pct"],
+                "Stop_Loss_Price": best["sl_price"],
+                "Expected_Loss_Pct": -best["sl_pct"],
+                "Trail_Stop_Pct": best["trail_pct"],
+                "RR_Ratio": best["rr_ratio"],
+                "Max_Hold_Days": best["max_hold_days"],
+                "Expected_Net_Return_Pct": best["exp_net"],
+                "Prob_Profit_Pct": best["prob"],
+                "Position_Size_Hint": best["size"],
+                # Per-horizon fields for dynamic UI switching
+                "Score_2W": per_h["2W"]["score"],
+                "Score_1M": per_h["1M"]["score"],
+                "Score_3M": per_h["3M"]["score"],
+                "Action_2W": per_h["2W"]["action"],
+                "Action_1M": per_h["1M"]["action"],
+                "Action_3M": per_h["3M"]["action"],
+                "Status_2W": per_h["2W"]["status"],
+                "Status_1M": per_h["1M"]["status"],
+                "Status_3M": per_h["3M"]["status"],
+                "Target1_2W": per_h["2W"]["t1_price"],
+                "Target1_1M": per_h["1M"]["t1_price"],
+                "Target1_3M": per_h["3M"]["t1_price"],
+                "SL_2W": per_h["2W"]["sl_price"],
+                "SL_1M": per_h["1M"]["sl_price"],
+                "SL_3M": per_h["3M"]["sl_price"],
+                "Exp_Net_2W": per_h["2W"]["exp_net"],
+                "Exp_Net_1M": per_h["1M"]["exp_net"],
+                "Exp_Net_3M": per_h["3M"]["exp_net"],
+                "Prior_Signals_Count": sym_hist_1m["prior_n"],
+                "Market_Breadth_Regime": regime,
+                "Breadth_WR_1M_Pct": breadth_wr,
+                # Backwards-compatible summary fields
+                "Hist_Win_Rate_1M_Pct": h_stats_st["win_rate_1m"],
+                "Hist_Avg_1M_Pct": h_stats_st["avg_ret_1m"],
+                "Hist_Avg_DD_Pct": h_stats_st["avg_dd"],
                 "Rationale": rationale,
                 "Updated_At": now_str,
             })
 
-        rec_df = pd.DataFrame(rows).sort_values(["Confidence_Score", "Signal_Date"], ascending=[False, False]).reset_index(drop=True)
+        rec_df = pd.DataFrame(rows).sort_values(
+            ["Confidence_Score", "Signal_Date"], ascending=[False, False]
+        ).reset_index(drop=True)
         rec_df.to_sql(table_name, conn, if_exists="replace", index=False)
         return rec_df
     finally:
         conn.close()
-
-
-def _has_column(conn, table_name, col_name):
-    cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()]
-    return col_name in cols
