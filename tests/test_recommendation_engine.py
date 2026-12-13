@@ -1,0 +1,191 @@
+import sqlite3
+import pandas as pd
+import numpy as np
+
+from src.recommendation_engine import (
+    compute_historical_signal_stats,
+    compute_signal_breadth_regime,
+    _build_symbol_history_lookup,
+    get_symbol_matured_history,
+    evaluate_live_status_and_action,
+    generate_recommendations,
+)
+
+
+def _create_mock_db(tmp_path):
+    db_path = str(tmp_path / "test_stocks.db")
+    conn = sqlite3.connect(db_path)
+
+    # STOCK_DETAILS
+    pd.DataFrame([
+        {"SYMBOL": "AAA", "COMPANY_NAME": "AAA Ltd", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11"},
+        {"SYMBOL": "BBB", "COMPANY_NAME": "BBB Ltd", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11"},
+        {"SYMBOL": "CCC", "COMPANY_NAME": "CCC Ltd", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11"},
+        {"SYMBOL": "OLD", "COMPANY_NAME": "OLD Ltd", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11"},
+    ]).to_sql("STOCK_DETAILS", conn, index=False)
+
+    # STOCK_PRICES: purposely omit BBB to test fallback chain
+    pd.DataFrame([
+        {"SYMBOL": "AAA", "Close": 101.0, "Date": "2026-12-11"},
+        {"SYMBOL": "CCC", "Close": 125.0, "Date": "2026-12-11"},
+    ]).to_sql("STOCK_PRICES", conn, index=False)
+
+    # SIGNAL_ACCUMULATION_STEADY
+    pd.DataFrame([
+        {"Symbol": "AAA", "Date": "2026-12-10", "Close": 100.0, "RSI": 60.0, "AD_Slope": 0.08, "Avg_Volume_Spike": 1.3, "Accum_Score": 82.0, "Signal_Stage": "Steady Accumulation"},
+        {"Symbol": "BBB", "Date": "2026-12-09", "Close": 200.0, "RSI": 58.0, "AD_Slope": 0.06, "Avg_Volume_Spike": 1.2, "Accum_Score": 75.0, "Signal_Stage": "Early Accumulation"},
+        {"Symbol": "OLD", "Date": "2025-01-05", "Close": 50.0, "RSI": 55.0, "AD_Slope": 0.05, "Avg_Volume_Spike": 1.1, "Accum_Score": 60.0, "Signal_Stage": "Accumulation"},
+    ]).to_sql("SIGNAL_ACCUMULATION_STEADY", conn, index=False)
+
+    # SIGNAL_EMA_CROSS
+    pd.DataFrame([
+        {"Symbol": "CCC", "Date_2": "2026-12-08", "signal_2": "Golden cross", "Price_2": 100.0, "Vol2": 2.1, "Mom2": 15.0},
+    ]).to_sql("SIGNAL_EMA_CROSS", conn, index=False)
+
+    # SIGNAL_RETURNS: mix of matured 2024/2025/2026 rows + immature NULL rows
+    sr_rows = []
+    base_dt = pd.Timestamp("2025-06-01")
+    for i in range(60):
+        d = (base_dt + pd.Timedelta(days=i * 3)).strftime("%Y-%m-%d")
+        is_win = (i % 2 == 0)
+        sr_rows.append({
+            "Symbol": f"HIST{i % 10}",
+            "Signal_Type": "Golden cross" if i % 2 == 0 else "Accumulation",
+            "Signal_date": d,
+            "Signal_Rank": (i % 5) + 1,
+            "ret_2w": 5.0 if is_win else -3.0,
+            "ret_2w_dd": -1.5 if is_win else -5.5,
+            "ret_2w_max": 8.0 if is_win else 1.0,
+            "ret_2w_time_to_peak": 10.0,
+            "ret_1m": 10.0 if is_win else -4.0,
+            "ret_1m_dd": -2.0 if is_win else -8.0,
+            "ret_1m_max": 14.0 if is_win else 2.0,
+            "ret_1m_time_to_peak": 20.0,
+            "ret_3m": 22.0 if is_win else -6.0,
+            "ret_3m_dd": -4.0 if is_win else -12.0,
+            "ret_3m_max": 28.0 if is_win else 3.0,
+            "ret_3m_time_to_peak": 65.0,
+            "ret_6m": 25.0 if is_win else -8.0,
+            "ret_6m_dd": -6.0 if is_win else -15.0,
+            "ret_6m_max": 30.0 if is_win else 5.0,
+            "ret_6m_time_to_peak": 120.0,
+            "ret_1y": None,
+            "ret_1y_dd": None,
+            "ret_1y_max": None,
+            "ret_1y_time_to_peak": None,
+            "ret_sinceSignal_dd": -4.0 if is_win else -12.0,
+            "ret_sinceSignal_max_price": 120.0,
+            "current_price": 110.0,
+        })
+
+    # Add 5 immature NULL rows for Accumulation (must NOT lower win rate!)
+    for j in range(5):
+        sr_rows.append({
+            "Symbol": f"IMM{j}",
+            "Signal_Type": "Accumulation",
+            "Signal_date": "2026-12-10",
+            "Signal_Rank": 1,
+            "ret_2w": None, "ret_2w_dd": None, "ret_2w_max": None, "ret_2w_time_to_peak": None,
+            "ret_1m": None, "ret_1m_dd": None, "ret_1m_max": None, "ret_1m_time_to_peak": None,
+            "ret_3m": None, "ret_3m_dd": None, "ret_3m_max": None, "ret_3m_time_to_peak": None,
+            "ret_6m": None, "ret_6m_dd": None, "ret_6m_max": None, "ret_6m_time_to_peak": None,
+            "ret_1y": None, "ret_1y_dd": None, "ret_1y_max": None, "ret_1y_time_to_peak": None,
+            "ret_sinceSignal_dd": None,
+            "ret_sinceSignal_max_price": None,
+            "current_price": 100.0,
+        })
+
+    # Add BBB current_price in SIGNAL_RETURNS for fallback test
+    sr_rows.append({
+        "Symbol": "BBB",
+        "Signal_Type": "Early Accumulation",
+        "Signal_date": "2026-12-09",
+        "Signal_Rank": 1,
+        "ret_2w": None, "ret_2w_dd": None, "ret_2w_max": None, "ret_2w_time_to_peak": None,
+        "ret_1m": None, "ret_1m_dd": None, "ret_1m_max": None, "ret_1m_time_to_peak": None,
+        "ret_3m": None, "ret_3m_dd": None, "ret_3m_max": None, "ret_3m_time_to_peak": None,
+        "ret_6m": None, "ret_6m_dd": None, "ret_6m_max": None, "ret_6m_time_to_peak": None,
+        "ret_1y": None, "ret_1y_dd": None, "ret_1y_max": None, "ret_1y_time_to_peak": None,
+        "ret_sinceSignal_dd": None,
+        "ret_sinceSignal_max_price": 205.0,
+        "current_price": 203.0,
+    })
+
+    pd.DataFrame(sr_rows).to_sql("SIGNAL_RETURNS", conn, index=False)
+    conn.commit()
+    conn.close()
+    return db_path
+
+
+def test_null_exclusion_and_bayesian_shrinkage(tmp_path):
+    db_path = _create_mock_db(tmp_path)
+    conn = sqlite3.connect(db_path)
+    stats = compute_historical_signal_stats(conn)
+    conn.close()
+
+    # Golden cross had 30 wins out of 30 matured -> 100% win rate
+    assert stats["Golden cross"]["win_rate_1m"] == 100.0
+    # Accumulation had 30 losses out of 30 matured + 5 NULLs -> NULLs excluded, 0% win rate
+    assert stats["Accumulation"]["win_rate_1m"] == 0.0
+    # Early/Steady Accumulation (0 matured) should shrink to parent Accumulation, NOT 50%
+    assert stats["Early Accumulation"]["win_rate_1m"] == stats["Accumulation"]["win_rate_1m"]
+    assert stats["Steady Accumulation"]["win_rate_1m"] == stats["Accumulation"]["win_rate_1m"]
+
+
+def test_strictly_non_overlapping_symbol_history():
+    sr_df = pd.DataFrame([
+        {"Symbol": "XYZ", "Signal_Type": "Golden cross", "Signal_date": "2026-01-01", "ret_1m": 12.0, "ret_3m": 25.0, "ret_1m_max": 15.0, "ret_1m_dd": -2.0, "ret_3m_max": 30.0, "ret_3m_dd": -4.0},
+        {"Symbol": "XYZ", "Signal_Type": "Accumulation", "Signal_date": "2026-01-15", "ret_1m": -5.0, "ret_3m": -10.0, "ret_1m_max": 2.0, "ret_1m_dd": -6.0, "ret_3m_max": 3.0, "ret_3m_dd": -12.0},
+    ])
+    sr_df["Signal_date_dt"] = pd.to_datetime(sr_df["Signal_date"])
+    lookup = _build_symbol_history_lookup(sr_df)
+
+    # On 2026-01-20 (only 19 days after Jan 1), 1M has NOT matured yet -> prior_n == 0
+    h_unmatured = get_symbol_matured_history(lookup, "XYZ", "2026-01-20", "Accumulation", 30)
+    assert h_unmatured["prior_n"] == 0
+    assert h_unmatured["is_cluster_30d"] == 1
+
+    # On 2026-02-05 (35 days after Jan 1, 21 days after Jan 15), only Jan 1 1M has matured -> prior_n == 1
+    h_matured = get_symbol_matured_history(lookup, "XYZ", "2026-02-05", "Accumulation", 30)
+    assert h_matured["prior_n"] == 1
+    assert h_matured["prior_avg_ret"] == 12.0
+
+
+def test_live_status_and_action_transitions():
+    # 1. In Entry Zone + Strong Buy
+    st, act, _ = evaluate_live_status_and_action("Golden cross", 85.0, 3.0, 100.0, 101.0, 103.0, 120.0, 89.0, 10.0, 2.0, 2, 90)
+    assert st == "IN ENTRY ZONE" and act == "STRONG BUY"
+
+    # 2. Extended above Entry Zone -> downgraded to HOLD
+    st, act, _ = evaluate_live_status_and_action("Golden cross", 85.0, 3.0, 100.0, 106.0, 103.0, 120.0, 89.0, 10.0, 2.0, 5, 90)
+    assert st == "EXTENDED — WAIT" and act == "HOLD"
+
+    # 3. Target 1 Hit -> BOOK PARTIAL
+    st, act, _ = evaluate_live_status_and_action("Golden cross", 85.0, 3.0, 100.0, 122.0, 103.0, 120.0, 89.0, 10.0, 2.0, 20, 90)
+    assert st == "TARGET 1 HIT — TRAIL" and act == "BOOK PARTIAL"
+
+    # 4. Stop Hit -> EXIT
+    st, act, _ = evaluate_live_status_and_action("Golden cross", 85.0, 3.0, 100.0, 88.0, 103.0, 120.0, 89.0, 10.0, 2.0, 5, 90)
+    assert st == "STOP HIT" and act == "EXIT"
+
+    # 5. Time Stop when flat -> EXIT
+    st, act, _ = evaluate_live_status_and_action("Golden cross", 70.0, 1.0, 100.0, 100.5, 103.0, 120.0, 89.0, 10.0, 2.0, 95, 90)
+    assert st == "TIME STOP" and act == "EXIT"
+
+
+def test_generate_recommendations_12m_and_fallback(tmp_path):
+    db_path = _create_mock_db(tmp_path)
+    rec_df = generate_recommendations(db_path, lookback_days=365)
+
+    # OLD (2025-01-05) is >365 days before 2026-12-10, so it must be excluded
+    assert "OLD" not in set(rec_df["Symbol"])
+    assert set(rec_df["Symbol"]) == {"AAA", "BBB", "CCC"}
+
+    # BBB had no STOCK_PRICES row -> should fall back to SIGNAL_RETURNS.current_price (203.0)
+    bbb = rec_df[rec_df["Symbol"] == "BBB"].iloc[0]
+    assert bbb["Current_Price"] == 203.0
+
+    # CCC is at 125 vs Signal_Price 100 -> Target 1 Hit or Extended
+    ccc = rec_df[rec_df["Symbol"] == "CCC"].iloc[0]
+    assert ccc["Target1_Price"] > ccc["Signal_Price"] > ccc["Stop_Loss_Price"]
+    assert ccc["Best_Horizon"] in {"2W", "1M", "3M"}
