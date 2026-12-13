@@ -21,7 +21,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=8" />
+  <link rel="stylesheet" href="style.css?v=11" />
 </head>
 
 <body>
@@ -109,12 +109,12 @@
 
       <div id="recSummary" class="quick-filters">
         <button data-action="ALL" class="active">All</button>
-        <button data-action="TOP10">🔥 Top 10 Picks</button>
-        <button data-action="STRONG BUY">STRONG BUY</button>
-        <button data-action="BUY">BUY</button>
-        <button data-action="BOOK PROFIT">BOOK PROFIT</button>
-        <button data-action="HOLD">HOLD</button>
-        <button data-action="SELL">SELL</button>
+        <button data-action="TOP10">🔥 Top 10</button>
+        <button data-action="STRONG BUY">Strong Buy</button>
+        <button data-action="BUY">Buy</button>
+        <button data-action="BOOK PROFIT">Book Profit</button>
+        <button data-action="HOLD">Hold</button>
+        <button data-action="SELL">Sell</button>
       </div>
 
       <details class="guide-panel">
@@ -264,19 +264,27 @@
   <!-- Mobile Bottom Navigation Bar -->
   <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Mobile Navigation">
     <button id="mTabRecs" class="mobile-nav-btn active" onclick="switchView('recommendations')">
-      <span class="m-icon">★</span>
+      <span class="m-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+      </span>
       <span class="m-label">Picks</span>
     </button>
     <button id="mTabSignals" class="mobile-nav-btn" onclick="switchView('signals')">
-      <span class="m-icon">📊</span>
+      <span class="m-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      </span>
       <span class="m-label">Signals</span>
     </button>
     <button id="mTabPortfolio" class="mobile-nav-btn" onclick="switchView('portfolio')">
-      <span class="m-icon">💼</span>
+      <span class="m-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
+      </span>
       <span class="m-label">Portfolio</span>
     </button>
     <button class="mobile-nav-btn" onclick="openDisclaimerModal()">
-      <span class="m-icon">ℹ</span>
+      <span class="m-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+      </span>
       <span class="m-label">Info</span>
     </button>
   </nav>
@@ -317,7 +325,7 @@
   <script src="queries.js?v=7"></script>
   <script src="db.js?v=1"></script>
   <script src="script.js?v=6"></script>
-  <script src="recommendations.js?v=16"></script>
+  <script src="recommendations.js?v=18"></script>
 
 </body>
 </html>

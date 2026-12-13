@@ -339,7 +339,14 @@ function actionBadgeFormatter(cell) {
     "AVOID": "avoid",
     "SELL": "sell"
   };
-  return `<span class="action-badge action-${clsMap[v] || "hold"}">${v}</span>`;
+  const labelMap = {
+    "STRONG BUY": "Strong Buy",
+    "BUY": "Buy",
+    "BOOK PROFIT": "Book Profit",
+    "HOLD": "Hold",
+    "SELL": "Sell"
+  };
+  return `<span class="action-badge action-${clsMap[v] || "hold"}">${labelMap[v] || v}</span>`;
 }
 
 function statusPillFormatter(cell) {
@@ -837,7 +844,7 @@ function renderPortfolioView() {
    ========================================================== */
 function updatePositionCalculator(entry, sl, t1) {
   const cap = parseFloat(document.getElementById("calcCapital")?.value || "1000000");
-  const riskPct = parseFloat(document.getElementById("calcRiskPct")?.value || "1.5");
+  const riskPct = parseFloat(document.getElementById("calcRiskPct")?.value || "0.5");
   const out = document.getElementById("calcOutput");
   if (!out) return;
 
@@ -901,7 +908,7 @@ function generateStockReport(symbol) {
   if (rec) {
     const p = projectRowForHorizon(rec, recState.horizon === "BEST" ? "BEST" : recState.horizon);
     const cap = parseFloat(document.getElementById("calcCapital")?.value || "1000000");
-    const riskPct = parseFloat(document.getElementById("calcRiskPct")?.value || "1.5");
+    const riskPct = parseFloat(document.getElementById("calcRiskPct")?.value || "0.5");
     const entryP = Number(curPrice || p["Signal Price"]);
     const qty = Math.max(1, Math.floor(((cap * riskPct) / 100) / Math.max(1, entryP - Number(p._StopLoss))));
 
@@ -1044,7 +1051,7 @@ function openStockDrawer(symbol) {
         <h4>Position Size &amp; Risk Calculator</h4>
         <div class="calc-grid">
           <label>Capital (₹)<input id="calcCapital" type="number" value="1000000" min="1000" step="10000" /></label>
-          <label>Max Risk %<input id="calcRiskPct" type="number" value="1.5" min="0.25" max="5" step="0.25" /></label>
+          <label>Max Risk %<input id="calcRiskPct" type="number" value="0.5" min="0.25" max="5" step="0.25" /></label>
         </div>
         <div id="calcOutput" style="font-size:12px;"></div>
         <button class="drawer-btn drawer-btn-full" onclick="quickAddFromDrawer('${symbol}', this)">+ Add to My Portfolio</button>
