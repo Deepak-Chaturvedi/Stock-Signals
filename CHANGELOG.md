@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.5] - 2026-12-13
+
+### Added
+- **Self-Learning Multi-Horizon Recommendation Engine v3 (`src/recommendation_engine.py`):**
+  - Per-horizon (`2W`, `1M`, `3M`) L2-regularized logistic regression models with 180-day exponential recency weighting trained on 2024+ matured `SIGNAL_RETURNS` outcomes.
+  - 2-Stage Profit-Lock + Trailing Stop exit plan (`Entry_Zone_Low`/`High`, `Target1_Price`, `Stop_Loss_Price`, `Trail_Stop_Pct`, `RR_Ratio`, `Max_Hold_Days`, `Expected_Net_Return_Pct` net of 0.40% transaction costs) and live price-tracked `Trade_Status` / `Action` (`STRONG BUY`, `BUY`, `BOOK PARTIAL`, `HOLD`, `EXIT`, `AVOID`, `SELL`).
+  - Zero-lookahead Signal Breadth Regime (`HOT` / `NEUTRAL` / `COLD`) and 12-month recommendation history window (`lookback_days=365`).
+  - `SIGNAL_PERFORMANCE_SUMMARY` (2024+ empirical 2W/1M/3M/6M/1Y metrics) and `MODEL_PERFORMANCE_LOG` (out-of-sample walk-forward audit) tables in `data/stocks.db`.
+- **3-Tab Web Dashboard (`docs/`):**
+  - Overhauled **Recommendations** tab with Timeframe selector (`Best Fit` / `2W` / `1M` / `3M`), History filter (`30D` / `90D` / `6M` / `12M`), Portfolio filter, Signal Breadth Regime banner, and collapsible Score Guide + Walk-Forward Audit panel.
+  - Dedicated **My Portfolio** tab (100% browser-local CSV upload in `localStorage`, zero preloaded personal data) with live P&L KPIs and Target 1 / Stop-Loss alerts.
+  - Dynamic `?branch=<name>` and `localhost` DB resolution in `docs/script.js` and `docs/recommendations.js`.
+- Added unit tests in `tests/test_recommendation_engine.py`.
+
+### Changed
+- Rounded all displayed prices and percentage values to whole numbers in `docs/recommendations.js` while preserving full decimal precision in `data/stocks.db`.
+- Updated Cell 7 in `notebooks/Stock_signals_execution_daily.ipynb` to pass full `stock_df` to `update_current_stock_prices()`.
+
+### Fixed
+- Fixed SQL `NULL` win-rate bug in `compute_historical_signal_stats()` so immature signals are excluded rather than counted as losses.
+- Added Empirical Bayes shrinkage (`k=20`) for `Early Accumulation` and `Steady Accumulation` toward parent `Accumulation`.
+- Blacklisted post-signal overwritten columns (`upFrom52wlow`, `currentPrice`) and enforced strictly matured prior-signal lookups to eliminate lookahead leakage.
+- Fixed `STOCK_PRICES` coverage in `src/get_stocks_data.py` to retain the latest available non-null `Close` per symbol, with fallback to `SIGNAL_RETURNS.current_price` and `Signal_Price`.
+
 ## [1.3.4] - 2026-12-12
 
 ### Added
