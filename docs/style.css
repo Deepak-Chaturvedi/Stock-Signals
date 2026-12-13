@@ -518,7 +518,8 @@ body {
 
 .action-strong-buy { background: #16A34A; color: #FFFFFF; }
 .action-buy { background: var(--green-soft); color: var(--green); border: 1px solid rgba(34, 197, 94, 0.35); }
-.action-book-partial { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(245, 158, 11, 0.35); }
+.action-book-partial,
+.action-book-profit { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(245, 158, 11, 0.35); }
 .action-hold { background: var(--blue-soft); color: #60A5FA; border: 1px solid rgba(59, 130, 246, 0.35); }
 .action-exit { background: var(--red-soft); color: var(--red); border: 1px solid rgba(239, 68, 68, 0.35); }
 .action-avoid { background: var(--bg-elevated); color: var(--text-muted); border: 1px solid var(--border); }
@@ -939,8 +940,7 @@ body {
 }
 
 @media (max-width: 768px) {
-  .nav-tabs,
-  .view-mode-group {
+  .nav-tabs {
     display: none;
   }
 

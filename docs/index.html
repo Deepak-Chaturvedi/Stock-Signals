@@ -21,7 +21,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=3" />
+  <link rel="stylesheet" href="style.css?v=5" />
 </head>
 
 <body>
@@ -111,10 +111,8 @@
         <button data-action="ALL" class="active">All</button>
         <button data-action="STRONG BUY">STRONG BUY</button>
         <button data-action="BUY">BUY</button>
-        <button data-action="BOOK PARTIAL">BOOK PARTIAL</button>
+        <button data-action="BOOK PROFIT">BOOK PROFIT</button>
         <button data-action="HOLD">HOLD</button>
-        <button data-action="EXIT">EXIT</button>
-        <button data-action="AVOID">AVOID</button>
         <button data-action="SELL">SELL</button>
       </div>
 
@@ -127,9 +125,9 @@
               <ul>
                 <li><strong>80–100 (STRONG BUY):</strong> Top-decile net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>1.0x Full Size</strong>.</li>
                 <li><strong>65–79 (BUY):</strong> Positive net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>0.5x–0.75x Size</strong>.</li>
-                <li><strong>45–64 (HOLD / WAIT):</strong> Marginal edge or extended above Entry Zone → wait for pullback or trail if held.</li>
-                <li><strong>&lt; 45 (AVOID):</strong> Weak or negative expected net return after 0.4% costs.</li>
-                <li><strong>2-Stage Exit:</strong> Hard Stop-Loss cuts losers fast. At <strong>Target 1 (T1)</strong>, book 40% (<code>BOOK PARTIAL</code>), move SL to entry, and trail the remaining 60% by Trail Stop %.</li>
+                <li><strong>45–64 (HOLD):</strong> Marginal edge or extended above Entry Zone → wait for pullback or trail if held.</li>
+                <li><strong>&lt; 45 or Stop/Time/Bearish (SELL):</strong> Weak edge, stop-loss hit, or bearish signal — skip or exit (see Live Status for exact reason).</li>
+                <li><strong>2-Stage Exit (BOOK PROFIT):</strong> Hard Stop-Loss cuts losers fast. At <strong>Target 1 (T1)</strong>, book 40% (<code>BOOK PROFIT</code>), move SL to entry, and trail the remaining 60% by Trail Stop %.</li>
               </ul>
             </div>
             <div>
@@ -186,16 +184,26 @@
           <span class="control-label">Columns</span>
           <div id="sigColPreset" class="pill-group">
             <button data-cols="OVERVIEW" class="active">Overview</button>
-            <button data-cols="FULL">Full 15-Col</button>
+            <button data-cols="FULL">All Columns</button>
+          </div>
+        </div>
+
+        <div class="control-group view-mode-group">
+          <span class="control-label">View</span>
+          <div id="sigViewToggle" class="pill-group">
+            <button data-viewmode="AUTO" class="active">Auto</button>
+            <button data-viewmode="TABLE">Table</button>
+            <button data-viewmode="CARDS">Cards</button>
           </div>
         </div>
       </div>
 
       <div id="quickFilters" class="quick-filters">
-        <button data-filter="strong">Strong</button>
-        <button data-filter="momentum">Momentum</button>
-        <button data-filter="lowrisk">Low Risk</button>
-        <button data-filter="reset" class="active">Reset</button>
+        <button data-filter="reset" class="active" title="Show all matching signals">All</button>
+        <button data-filter="strong" title="1M > +10% or 3M > +15% or Max > +20%, with drawdown better than -5%">Top Performers</button>
+        <button data-filter="momentum" title="Current return > +5% since signal">In Profit (+5%+)</button>
+        <button data-filter="lowrisk" title="Max drawdown stayed better than -5%">Low Drawdown (&lt;5%)</button>
+        <button data-filter="bigwinners" title="Reached +20% or more since signal">Big Winners (+20%+)</button>
       </div>
 
       <div id="tableContainer" class="table-wrap">
@@ -307,8 +315,8 @@
   <!-- Scripts -->
   <script src="queries.js?v=6"></script>
   <script src="db.js?v=1"></script>
-  <script src="script.js?v=2"></script>
-  <script src="recommendations.js?v=5"></script>
+  <script src="script.js?v=5"></script>
+  <script src="recommendations.js?v=7"></script>
 
 </body>
 </html>

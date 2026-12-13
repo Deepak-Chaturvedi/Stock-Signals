@@ -9,7 +9,8 @@ const sigState = {
   sigType: "ALL",
   rangeDays: "90",   // 7 | 30 | 90 | 365 | ALL
   quick: "reset",    // reset | strong | momentum | lowrisk
-  colPreset: "OVERVIEW" // OVERVIEW | FULL
+  colPreset: "OVERVIEW", // OVERVIEW | FULL
+  viewMode: "AUTO"   // AUTO | TABLE | CARDS
 };
 
 const OVERVIEW_FIELDS = new Set([
@@ -102,6 +103,8 @@ function getFilteredSignals() {
         if (!(current > 5)) return false;
       } else if (sigState.quick === "lowrisk") {
         if (!(dd > -5)) return false;
+      } else if (sigState.quick === "bigwinners") {
+        if (!(maxRet >= 20)) return false;
       }
     }
 
@@ -179,12 +182,12 @@ function renderSignalsCards(rows) {
 function renderSignalsView() {
   if (!allSignalsRows.length) return;
   const filtered = getFilteredSignals();
-  const isMobile = window.innerWidth < 768;
+  const useCards = sigState.viewMode === "CARDS" || (sigState.viewMode === "AUTO" && window.innerWidth < 768);
 
   const tableWrap = document.getElementById("tableContainer");
   const cardsWrap = document.getElementById("signalsCardsContainer");
 
-  if (isMobile) {
+  if (useCards) {
     if (tableWrap) tableWrap.style.display = "none";
     if (cardsWrap) cardsWrap.style.display = "grid";
     renderSignalsCards(filtered);
@@ -194,10 +197,14 @@ function renderSignalsView() {
   if (tableWrap) tableWrap.style.display = "block";
   if (cardsWrap) cardsWrap.style.display = "none";
 
+  const sigView = document.getElementById("signalsView");
+  if (sigView && sigView.style.display === "none") return;
+
   const cols = buildSignalColumns(allSignalsRows[0]);
   if (sigTable) {
     sigTable.setColumns(cols);
     sigTable.replaceData(filtered);
+    requestAnimationFrame(() => sigTable.redraw(true));
   } else {
     sigTable = new Tabulator("#table", {
       data: filtered,
@@ -254,6 +261,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
   bindGroup("sigColPreset", "data-cols", v => {
     sigState.colPreset = v;
+    if (v === "FULL" && window.innerWidth < 768 && sigState.viewMode !== "TABLE") {
+      sigState.viewMode = "TABLE";
+      document.querySelectorAll("#sigViewToggle button").forEach(b => {
+        b.classList.toggle("active", b.getAttribute("data-viewmode") === "TABLE");
+      });
+    }
+    renderSignalsView();
+  });
+
+  bindGroup("sigViewToggle", "data-viewmode", v => {
+    sigState.viewMode = v;
     renderSignalsView();
   });
 

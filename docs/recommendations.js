@@ -279,11 +279,19 @@ function renderGuideTables() {
 /* ==========================================================
    Formatters & Projection
    ========================================================== */
+function normalizeAction(a) {
+  if (!a) return "HOLD";
+  if (a === "BOOK PARTIAL") return "BOOK PROFIT";
+  if (a === "EXIT" || a === "AVOID") return "SELL";
+  return a;
+}
+
 function projectRowForHorizon(r, horizon) {
   const h = horizon === "BEST" ? (r.Best_Horizon || "3M") : horizon;
   const sigP = Number(r["Signal Price"] || 0);
   const score = h === "2W" ? r.Score_2W : (h === "1M" ? r.Score_1M : (h === "3M" ? r.Score_3M : r.Score));
-  const action = h === "2W" ? r.Action_2W : (h === "1M" ? r.Action_1M : (h === "3M" ? r.Action_3M : r.Action));
+  const rawAction = h === "2W" ? r.Action_2W : (h === "1M" ? r.Action_1M : (h === "3M" ? r.Action_3M : r.Action));
+  const action = normalizeAction(rawAction);
   const status = h === "2W" ? r.Status_2W : (h === "1M" ? r.Status_1M : (h === "3M" ? r.Status_3M : r.Trade_Status));
   const t1 = h === "2W" ? r.Target1_2W : (h === "1M" ? r.Target1_1M : (h === "3M" ? r.Target1_3M : r.Target1_Price));
   const sl = h === "2W" ? r.SL_2W : (h === "1M" ? r.SL_1M : (h === "3M" ? r.SL_3M : r.Stop_Loss_Price));
@@ -314,10 +322,11 @@ function projectRowForHorizon(r, horizon) {
 }
 
 function actionBadgeFormatter(cell) {
-  const v = typeof cell === "string" ? cell : (cell.getValue() || "HOLD");
+  const v = normalizeAction(typeof cell === "string" ? cell : (cell.getValue() || "HOLD"));
   const clsMap = {
     "STRONG BUY": "strong-buy",
     "BUY": "buy",
+    "BOOK PROFIT": "book-profit",
     "BOOK PARTIAL": "book-partial",
     "HOLD": "hold",
     "EXIT": "exit",
@@ -369,7 +378,7 @@ function renderRecKpis(rows) {
   if (!el) return;
   const strongBuys = rows.filter(r => r._Action === "STRONG BUY").length;
   const buys = rows.filter(r => r._Action === "BUY").length;
-  const bookPartials = rows.filter(r => r._Action === "BOOK PARTIAL").length;
+  const bookProfits = rows.filter(r => r._Action === "BOOK PROFIT").length;
   const inEntry = rows.filter(r => (r._Status || "").includes("ENTRY ZONE")).length;
 
   const act = recState.action;
@@ -385,8 +394,8 @@ function renderRecKpis(rows) {
     <div class="kpi-card kpi-clickable ${eo ? "active" : ""}" onclick="filterByKpi('ENTRY_ZONE')" title="Click to filter stocks In Entry Zone">
       <div class="kpi-label">In Entry Zone</div><div class="kpi-val">${inEntry}</div>
     </div>
-    <div class="kpi-card kpi-clickable ${!eo && act === "BOOK PARTIAL" ? "active" : ""}" onclick="filterByKpi('BOOK PARTIAL')" title="Click to filter Book Partial / Trail">
-      <div class="kpi-label">Book Partial / Trail</div><div class="kpi-val" style="color:var(--amber)">${bookPartials}</div>
+    <div class="kpi-card kpi-clickable ${!eo && act === "BOOK PROFIT" ? "active" : ""}" onclick="filterByKpi('BOOK PROFIT')" title="Click to filter Book Profit / Trail">
+      <div class="kpi-label">Book Profit</div><div class="kpi-val" style="color:var(--amber)">${bookProfits}</div>
     </div>
   `;
 }
@@ -567,6 +576,7 @@ function renderRecommendations() {
 
   if (recTableInstance) {
     recTableInstance.replaceData(rows);
+    requestAnimationFrame(() => recTableInstance.redraw(true));
   } else {
     recTableInstance = new Tabulator("#recTable", {
       data: rows,
@@ -681,18 +691,18 @@ function renderPortfolioView() {
     let rationale = rec ? rec.Rationale : "No recent signal — default +15% T1 / -10% SL";
 
     if (curPrice && curPrice <= sl) {
-      action = "EXIT"; status = "STOP HIT";
+      action = "SELL"; status = "STOP HIT";
       rationale = `Current ₹${fmtInt(curPrice)} <= Stop-Loss ₹${fmtInt(sl)} — cut loss.`;
     } else if (curPrice && curPrice >= t1) {
-      action = "BOOK PARTIAL"; status = "TARGET 1 HIT — TRAIL";
+      action = "BOOK PROFIT"; status = "TARGET 1 HIT — TRAIL";
       rationale = `Current ₹${fmtInt(curPrice)} >= Target 1 ₹${fmtInt(t1)} — book 40% & trail rest.`;
-    } else if (rec && rec.Action === "SELL") {
-      action = "SELL"; status = "BEARISH SIGNAL";
+    } else if (rec && normalizeAction(rec.Action) === "SELL") {
+      action = "SELL"; status = rec.Trade_Status || "BEARISH SIGNAL";
     } else if (rec && (rec.Action === "STRONG BUY" || rec.Action === "BUY")) {
       action = "BUY"; status = rec.Trade_Status;
       rationale = `Held + ${rec.Action} signal (${rec.Score}/100).`;
     } else if (pnlPct !== null && pnlPct < -12) {
-      action = "EXIT"; status = "DRAWDOWN > 12%";
+      action = "SELL"; status = "DRAWDOWN > 12%";
     }
 
     return {
@@ -1032,8 +1042,13 @@ document.addEventListener("DOMContentLoaded", () => {
   // Load DB immediately for default Recommendations tab
   loadRecommendationsFromDB().catch(err => console.error("Recommendations load failed:", err));
 
-  // Register PWA Service Worker
+  // Register PWA Service Worker in production; unregister on localhost for instant live edits
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+    if (isLocal) {
+      navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.unregister())).catch(() => {});
+    } else {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
+    }
   }
 });

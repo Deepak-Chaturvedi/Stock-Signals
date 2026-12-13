@@ -567,7 +567,7 @@ def _train_and_audit_horizons(sr_df, acc_f, ema_f, sym_lookup):
                 ("STRONG BUY (>=80)", 80.0, 101.0),
                 ("BUY (65-79)", 65.0, 80.0),
                 ("HOLD/WATCH (45-64)", 45.0, 65.0),
-                ("AVOID (<45)", 0.0, 45.0),
+                ("SELL / WEAK (<45)", 0.0, 45.0),
             ]:
                 m = (test_scores >= lo_s) & (test_scores < hi_s)
                 if np.sum(m) == 0:
@@ -667,18 +667,18 @@ def evaluate_live_status_and_action(
     peak_p = max(float(current_price), float(post_max_price)) if pd.notna(post_max_price) else float(current_price)
 
     if current_price <= sl_price:
-        return "STOP HIT", "EXIT", "Exit"
+        return "STOP HIT", "SELL", "Exit"
 
     if peak_p >= t1_price:
         if current_price <= peak_p * (1.0 - trail_pct / 100.0):
-            return "TRAIL STOP HIT", "EXIT", "Exit"
+            return "TRAIL STOP HIT", "SELL", "Exit"
         if current_price >= t1_price:
-            return "TARGET 1 HIT — TRAIL", "BOOK PARTIAL", "Book 40% + Trail"
+            return "TARGET 1 HIT — TRAIL", "BOOK PROFIT", "Book 40% + Trail"
         return "BREAKEVEN TRAIL", "HOLD", "Trail Stop"
 
     if days_since_signal > max_hold_days:
         if ret_pct <= 2.0:
-            return "TIME STOP", "EXIT", "Exit / Rotate"
+            return "TIME STOP", "SELL", "Exit / Rotate"
         return "TRENDING — TRAIL", "HOLD", "Trail Stop"
 
     if current_price > entry_zone_high:
@@ -691,7 +691,7 @@ def evaluate_live_status_and_action(
         return "IN ENTRY ZONE", "BUY", "0.5x–0.75x"
     if score >= 45.0:
         return "IN ENTRY ZONE", "HOLD", "Watch / Small"
-    return "WEAK EDGE", "AVOID", "0x Skip"
+    return "WEAK EDGE", "SELL", "0x Skip"
 
 
 def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECOMMENDATIONS"):
