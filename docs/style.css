@@ -892,15 +892,19 @@ body {
 }
 
 .drawer-links {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 10px;
 }
 
-.drawer-links a {
-  flex: 1;
-  text-align: center;
-  padding: 7px 10px;
+.drawer-links a,
+.drawer-links button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 10px;
   border-radius: 8px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
@@ -908,6 +912,19 @@ body {
   text-decoration: none;
   font-size: 12px;
   font-weight: 600;
+}
+
+.drawer-links .drawer-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.btn-logo {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  flex-shrink: 0;
 }
 
 .drawer-links a:hover {
