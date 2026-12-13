@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.9] - 2026-12-13
+
+### Added
+- Added failsafe `refresh_kite_tokens()` in `src/recommendation_engine.py` to sync Zerodha's public NSE instrument tokens into `KITE_TOKENS` in `data/stocks.db`.
+- Added 1-click **Zerodha** chart link (`kite.zerodha.com/chart/ext/tvc/NSE/<SYMBOL>/<TOKEN>`) in the Stock Detail Drawer alongside **Report**, **TradingView**, and **Screener.in**.
+
+### Changed
+- Arranged the Stock Detail Drawer action buttons into a clean 2×2 grid (`docs/style.css`) with official **Zerodha**, **TradingView**, and **Screener.in** brand logos (`docs/recommendations.js`).
+
 ## [1.3.8] - 2026-12-13
 
 ### Added
