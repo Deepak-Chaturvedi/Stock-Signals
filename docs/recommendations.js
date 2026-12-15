@@ -50,7 +50,20 @@ function applyTheme(theme) {
   if (btn) btn.textContent = theme === "light" ? "🌙" : "☀️";
 }
 
-function openDisclaimerModal() {
+function switchInfoTab(tab = "disclaimer") {
+  const gTab = document.getElementById("infoGlossaryTab");
+  const dTab = document.getElementById("infoDisclaimerTab");
+  const gBtn = document.getElementById("infoTabGlossaryBtn");
+  const dBtn = document.getElementById("infoTabDisclaimerBtn");
+  const showGlossary = tab === "glossary";
+  if (gTab) gTab.style.display = showGlossary ? "block" : "none";
+  if (dTab) dTab.style.display = showGlossary ? "none" : "block";
+  if (gBtn) gBtn.classList.toggle("active", showGlossary);
+  if (dBtn) dBtn.classList.toggle("active", !showGlossary);
+}
+
+function openDisclaimerModal(tab = "disclaimer") {
+  switchInfoTab(tab);
   document.getElementById("disclaimerModal")?.classList.add("open");
 }
 
@@ -591,6 +604,13 @@ function _fmtRs(v) {
   return "₹" + Math.round(Number(v)).toLocaleString("en-IN");
 }
 
+function _fmtDate(raw) {
+  if (!raw) return "-";
+  const d = new Date(raw);
+  if (isNaN(d.getTime())) return String(raw);
+  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+}
+
 function _fmtSignedRs(v) {
   if (v === null || v === undefined || isNaN(Number(v))) return "-";
   const r = Math.round(Number(v));
@@ -619,7 +639,7 @@ function _buildRecReason(rec, p) {
   const age = rec.Days_Since_Signal !== undefined ? `${rec.Days_Since_Signal}d ago` : rec["Signal Date"];
   const parts = [
     `${rec["Signal Type"]} triggered ${age}`,
-    `Score ${p._Score}/100 (${p._ViewHorizon})`,
+    `${p._ViewHorizon} horizon`,
     p._Status
   ];
   if (rec.Prob_Profit_Pct) parts.push(`Hist. win prob ${fmtPct(rec.Prob_Profit_Pct)}`);
@@ -677,6 +697,7 @@ function quickAddFromDrawer(symbol, btn) {
 }
 
 function generateStockReport(symbol) {
+  if (window.ensureFullSignalsLoaded) window.ensureFullSignalsLoaded();
   const rec = cachedRecommendations.find(r => r.Symbol === symbol);
   const allSigs = (window.getAllSignalsRows ? window.getAllSignalsRows() : []).filter(r => r.Symbol === symbol);
   const snap = window.PortfolioEngine
@@ -689,7 +710,7 @@ function generateStockReport(symbol) {
   const company = (rec && rec["Company Name"]) || (allSigs[0] && allSigs[0]["Company Name"]) || symbol;
   const todayStr = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 
-  let planHtml = "<p>No active recommendation in the last 12 months. Portfolio rules use scientific defaults (-10% SL / +20% T1 for Swing, -15% SL / +30% T1 for LT).</p>";
+  let planHtml = "<p>No active recommendation in the last 12 months. Portfolio rules use standard defaults (-10% SL / +20% T1 for Swing, -15% SL / +30% T1 for LT).</p>";
   let horizonHtml = "";
   let portfolioHtml = "";
   let sizingHtml = "";
@@ -700,7 +721,7 @@ function generateStockReport(symbol) {
       <table>
         <tr><th>Action</th><td><strong>${p._Action}</strong> (${p._Status})</td><th>Best Horizon</th><td>${p._ViewHorizon} (Max Hold ${p._MaxHold}d)</td></tr>
         <tr><th>Score</th><td>${p._Score} / 100</td><th>Win Probability</th><td>${fmtPct(rec.Prob_Profit_Pct)}</td></tr>
-        <tr><th>Signal Date</th><td>${rec["Signal Date"]} (${rec["Signal Type"]})</td><th>Size Hint</th><td>${rec.Position_Size_Hint || "-"}</td></tr>
+        <tr><th>Signal Date</th><td>${_fmtDate(rec["Signal Date"])} (${rec["Signal Type"]})</td><th>Size Hint</th><td>${rec.Position_Size_Hint || "-"}</td></tr>
         <tr><th>Entry Zone</th><td>₹${p._EntryZone}</td><th>Current Price</th><td>${curPrice ? _fmtRs(curPrice) : "-"} (${fmtPct(rec["Return %"], true)})</td></tr>
         <tr><th>Target 1 (GTT)</th><td>₹${fmtInt(p._Target1)} (${fmtPct(p._ExpProfitPct, true)})</td><th>Stop-Loss (GTT)</th><td>₹${fmtInt(p._StopLoss)} (${fmtPct(p._ExpLossPct)})</td></tr>
         <tr><th>Trailing Stop</th><td>${fmtPct(p._TrailPct)}</td><th>Risk : Reward</th><td>${p._RR}</td></tr>
@@ -770,12 +791,12 @@ function generateStockReport(symbol) {
 
   const sigSummary = _computeSignalSummary(allSigs);
   const histHtml = allSigs.length ? `
-    <h3>Past Signals (2024+)</h3>
-    <p>${sigSummary.count} signals since 2024${sigSummary.avg1M !== null ? ` • Avg 1M Best: <strong>${fmtPct(sigSummary.avg1M, true)}</strong>` : ""}${sigSummary.avg3M !== null ? ` • Avg 3M Best: <strong>${fmtPct(sigSummary.avg3M, true)}</strong>` : ""}</p>
+    <h3>Past Signals</h3>
+    <p>${sigSummary.count} historical signal(s)${sigSummary.avg1M !== null ? ` • Avg 1M Best: <strong>${fmtPct(sigSummary.avg1M, true)}</strong>` : ""}${sigSummary.avg3M !== null ? ` • Avg 3M Best: <strong>${fmtPct(sigSummary.avg3M, true)}</strong>` : ""}</p>
     <table>
       <thead><tr><th>Date</th><th>Signal Type</th><th>Signal ₹</th><th>Current %</th><th>1M Best %</th><th>3M Best %</th><th>Max DD %</th></tr></thead>
       <tbody>
-        ${allSigs.slice(0, 12).map(s => `<tr><td>${s["Signal Date"]}</td><td>${s["Signal Type"]}</td><td>₹${s["Signal Price"] ?? "-"}</td><td>${s["Current Return %"] ?? "-"}</td><td>${s["1M Best %"] ?? "-"}</td><td>${s["3M Best %"] ?? "-"}</td><td>${s["Max Drawdown %"] ?? "-"}</td></tr>`).join("")}
+        ${allSigs.slice(0, 12).map(s => `<tr><td>${_fmtDate(s["Signal Date"])}</td><td>${s["Signal Type"]}</td><td>₹${s["Signal Price"] ?? "-"}</td><td>${s["Current Return %"] ?? "-"}</td><td>${s["1M Best %"] ?? "-"}</td><td>${s["3M Best %"] ?? "-"}</td><td>${s["Max Drawdown %"] ?? "-"}</td></tr>`).join("")}
       </tbody>
     </table>
   ` : "";
@@ -812,6 +833,7 @@ function generateStockReport(symbol) {
 
 function openStockDrawer(symbol) {
   drawerCurrentSymbol = symbol;
+  if (window.ensureFullSignalsLoaded) window.ensureFullSignalsLoaded();
   const rec = cachedRecommendations.find(r => r.Symbol === symbol);
   const allSigs = (window.getAllSignalsRows ? window.getAllSignalsRows() : []).filter(r => r.Symbol === symbol);
   const snap = window.PortfolioEngine
@@ -850,7 +872,7 @@ function openStockDrawer(symbol) {
 
     html += `
       <div class="drawer-section">
-        <h4>Recommendation (${p._ViewHorizon} • Score ${p._Score}/100)</h4>
+        <h4>Recommendation (${p._ViewHorizon} • ${rec["Signal Type"]}${rec.Days_Since_Signal !== undefined ? ` • ${rec.Days_Since_Signal}d ago` : ""})</h4>
         <div class="card-metrics">
           <div><div class="card-metric-label">Current ₹</div><strong>${curPrice ? _fmtRs(curPrice) : "-"}</strong></div>
           <div><div class="card-metric-label">Entry Zone</div><strong>₹${p._EntryZone}</strong></div>
@@ -889,7 +911,7 @@ function openStockDrawer(symbol) {
       <div class="drawer-section">
         <h4>Recommendation</h4>
         <div style="font-size:12px;color:var(--text-secondary);">
-          No active signal in the last 12 months. Portfolio rules use scientific defaults (-10% SL / +20% T1 for Swing, -15% SL / +30% T1 for LT).
+          No active signal in the last 12 months. Portfolio rules use standard defaults (-10% SL / +20% T1 for Swing, -15% SL / +30% T1 for LT).
         </div>
       </div>
     `;
@@ -964,13 +986,13 @@ function openStockDrawer(symbol) {
     const sum = _computeSignalSummary(allSigs);
     const items = allSigs.slice(0, 5).map(s => `
       <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px;">
-        <span><strong>${s["Signal Type"]}</strong> (${s["Signal Date"]})</span>
+        <span><strong>${s["Signal Type"]}</strong> (${_fmtDate(s["Signal Date"])} @ ₹${s["Signal Price"] ?? "-"})</span>
         <span>Now ${s["Current Return %"] ?? "-"} • 3M ${s["3M Best %"] ?? "-"}</span>
       </div>
     `).join("");
     html += `
       <div class="drawer-section">
-        <h4>Past Signals (2024+)</h4>
+        <h4>Past Signals</h4>
         <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:6px;">
           <strong>${sum.count}</strong> signal(s)${sum.avg1M !== null ? ` • Avg 1M: <strong>${fmtPct(sum.avg1M, true)}</strong>` : ""}${sum.avg3M !== null ? ` • Avg 3M: <strong>${fmtPct(sum.avg3M, true)}</strong>` : ""}
         </div>
@@ -1048,6 +1070,7 @@ window.quickAddFromDrawer = quickAddFromDrawer;
 window.generateStockReport = generateStockReport;
 window.toggleWatchlist = toggleWatchlist;
 window.switchView = switchView;
+window.switchInfoTab = switchInfoTab;
 window.openDisclaimerModal = openDisclaimerModal;
 window.closeDisclaimerModal = closeDisclaimerModal;
 

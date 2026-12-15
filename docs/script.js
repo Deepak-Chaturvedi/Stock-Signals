@@ -3,6 +3,8 @@
 let sigTable = null;
 let allSignalsRows = [];
 let sigMaxDate = null;
+let cachedSigDb = null;
+let fullHistoryLoaded = false;
 
 const sigState = {
   search: "",
@@ -48,9 +50,15 @@ function updateHeaderLastUpdated(db) {
 
 async function initAllSignals() {
   const db = await window.StockDB.load();
+  cachedSigDb = db;
   updateHeaderLastUpdated(db);
 
-  allSignalsRows = window.StockDB.queryObjects(db, window.QUERY_SIGNAL_ACCUMULATION);
+  const q = window.QUERY_SIGNAL_ACCUMULATION_12M || window.QUERY_SIGNAL_ACCUMULATION;
+  allSignalsRows = window.StockDB.queryObjects(db, q);
+  if (!allSignalsRows.length) {
+    allSignalsRows = window.StockDB.queryObjects(db, window.QUERY_SIGNAL_ACCUMULATION);
+    fullHistoryLoaded = true;
+  }
   if (!allSignalsRows.length) {
     console.warn("No rows returned from QUERY_SIGNAL_ACCUMULATION");
     return;
@@ -63,6 +71,16 @@ async function initAllSignals() {
   sigMaxDate = dates.length ? new Date(dates[dates.length - 1]) : new Date();
 
   renderSignalsView();
+}
+
+function ensureFullSignalsLoaded() {
+  if (fullHistoryLoaded || !cachedSigDb) return allSignalsRows;
+  const full = window.StockDB.queryObjects(cachedSigDb, window.QUERY_SIGNAL_ACCUMULATION);
+  if (full && full.length) {
+    allSignalsRows = full;
+    fullHistoryLoaded = true;
+  }
+  return allSignalsRows;
 }
 
 function getFilteredSignals() {
@@ -223,6 +241,7 @@ function renderSignalsView() {
 }
 
 window.getAllSignalsRows = () => allSignalsRows;
+window.ensureFullSignalsLoaded = ensureFullSignalsLoaded;
 window.getSignalsTabulator = () => sigTable;
 window.refreshAllSignalsView = renderSignalsView;
 
@@ -256,6 +275,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   bindGroup("sigRangeSelector", "data-range", v => {
     sigState.rangeDays = v;
+    if (v === "ALL") ensureFullSignalsLoaded();
     renderSignalsView();
   });
 

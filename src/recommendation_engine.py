@@ -111,14 +111,14 @@ def _compute_sl_pnl(df, h_col, sl_pct):
 
 def compute_historical_signal_stats(conn):
     """
-    Compute empirical 2024+ performance statistics from SIGNAL_RETURNS
+    Compute empirical 2022+ performance statistics from SIGNAL_RETURNS
     grouped by Signal_Type across all horizons, strictly excluding NULLs.
     Applies Empirical Bayes shrinkage (k=20) for Early/Steady Accumulation
     toward parent Accumulation when matured sample size n < 20.
     """
     try:
         sr = pd.read_sql_query(
-            "SELECT * FROM SIGNAL_RETURNS WHERE Signal_date >= '2024-01-01' AND Signal_Type IS NOT NULL",
+            "SELECT * FROM SIGNAL_RETURNS WHERE Signal_date >= '2022-01-01' AND Signal_Type IS NOT NULL",
             conn,
         )
     except Exception:
@@ -377,7 +377,7 @@ def _load_leak_free_signal_features(conn):
                Avg_Volume_Spike
                {", Accum_Score" if acc_has_score else ""}
         FROM SIGNAL_ACCUMULATION_STEADY
-        WHERE DATE(Date) >= '2024-01-01'
+        WHERE DATE(Date) >= '2022-01-01'
     """
     ema_q = """
         SELECT UPPER(Symbol) AS Symbol,
@@ -385,7 +385,7 @@ def _load_leak_free_signal_features(conn):
                Vol2,
                Mom2
         FROM SIGNAL_EMA_CROSS
-        WHERE Date_2 IS NOT NULL AND DATE(Date_2) >= '2024-01-01'
+        WHERE Date_2 IS NOT NULL AND DATE(Date_2) >= '2022-01-01'
     """
     try:
         acc_f = pd.read_sql_query(acc_q, conn).drop_duplicates(subset=["Symbol", "Signal_date"])
@@ -755,7 +755,7 @@ def refresh_kite_tokens(conn, timeout=10):
 def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECOMMENDATIONS", min_price=10.0):
     """
     Self-learning multi-horizon stock recommendation pipeline.
-    - Trains on 2024+ matured SIGNAL_RETURNS (time-decayed, zero-leakage).
+    - Trains on 2022+ matured SIGNAL_RETURNS (time-decayed, zero-leakage).
     - Outputs recent signals up to `lookback_days` (default 365 = 12 months).
     - Saves SIGNAL_RECOMMENDATIONS, SIGNAL_PERFORMANCE_SUMMARY, and MODEL_PERFORMANCE_LOG.
     """
@@ -767,9 +767,9 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
         if not perf_summary_df.empty:
             perf_summary_df.to_sql("SIGNAL_PERFORMANCE_SUMMARY", conn, if_exists="replace", index=False)
 
-        # Load full 2024+ SIGNAL_RETURNS for self-learning, regime, and post-signal peaks
+        # Load full 2022+ SIGNAL_RETURNS for self-learning, regime, and post-signal peaks
         try:
-            sr_df = pd.read_sql_query("SELECT * FROM SIGNAL_RETURNS WHERE Signal_date >= '2024-01-01'", conn)
+            sr_df = pd.read_sql_query("SELECT * FROM SIGNAL_RETURNS WHERE Signal_date >= '2022-01-01'", conn)
             sr_df["Signal_date_dt"] = pd.to_datetime(sr_df["Signal_date"], errors="coerce")
             sr_df["Symbol"] = sr_df["Symbol"].astype(str).str.upper().str.strip()
         except Exception:

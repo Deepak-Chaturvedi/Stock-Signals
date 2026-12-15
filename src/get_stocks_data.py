@@ -86,7 +86,7 @@ def fetch_stock_data(tickers, raw_data_needed=365, interval="1d"):
     start_time = time.perf_counter()
 
     try:
-        data = yf.download(tickers, start=start, end=end, threads=True, interval=interval)
+        data = yf.download(tickers, start=start, end=end, threads=True, interval=interval, auto_adjust=True, actions=True)
     except Exception as e:
         logger.error(f"Error downloading data: {e}")
         return pd.DataFrame()

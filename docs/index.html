@@ -21,7 +21,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=14" />
+  <link rel="stylesheet" href="style.css?v=16" />
 </head>
 
 <body>
@@ -118,7 +118,7 @@
       </div>
 
       <details class="guide-panel">
-        <summary>📘 How Score, Entry/Exit Rules &amp; Self-Learning Walk-Forward Audit (2024+) Work</summary>
+        <summary>📘 How Score, Entry/Exit Rules &amp; Self-Learning Walk-Forward Audit Work</summary>
         <div class="guide-body">
           <div class="guide-grid">
             <div>
@@ -136,7 +136,7 @@
               <div id="modelAuditContainer" class="mini-table-wrap">Loading audit…</div>
             </div>
           </div>
-          <h4>2024+ Empirical Signal Performance (Excluding Immature Signals)</h4>
+          <h4>Empirical Signal Performance (Excluding Immature Signals)</h4>
           <div id="perfSummaryContainer" class="mini-table-wrap">Loading summary…</div>
         </div>
       </details>
@@ -296,7 +296,7 @@
   <!-- Clean Footer -->
   <footer class="app-footer">
     <span>⚠️ <strong>Educational Use Only:</strong> Not SEBI-registered investment advice.</span>
-    <button class="link-btn" onclick="openDisclaimerModal()">Read Full Disclaimer</button>
+    <button class="link-btn" onclick="openDisclaimerModal('disclaimer')">Read Full Disclaimer</button>
   </footer>
 
   <!-- Mobile Bottom Navigation Bar -->
@@ -344,17 +344,67 @@
     <div id="drawerBody" class="drawer-body"></div>
   </aside>
 
-  <!-- SEBI Disclaimer Modal -->
+  <!-- Info, Disclaimer & Glossary Modal -->
   <div id="disclaimerModal" class="modal-backdrop" onclick="if(event.target===this) closeDisclaimerModal()">
-    <div class="modal-card">
+    <div class="modal-card modal-card-wide">
       <div class="modal-header">
-        <h3>⚠️ Educational Disclaimer &amp; Privacy</h3>
+        <h3>ℹ️ Disclaimer &amp; Glossary</h3>
         <button class="icon-btn" onclick="closeDisclaimerModal()" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
-        <p><strong>Not Investment Advice:</strong> All signals, scores, entry zones, stop-losses, and target levels shown on StockSignals are generated statistically from historical NSE price/volume data for <strong>educational and research purposes only</strong>. We are not SEBI-registered investment advisers.</p>
-        <p><strong>Risk Warning:</strong> Equity markets carry market risk. Past signal performance (2024+) does not guarantee future returns. Always manage position sizing and consult a SEBI-registered financial adviser before investing.</p>
-        <p><strong>100% On-Device Privacy:</strong> Your Watchlist and Portfolio CSV/holdings are processed strictly inside your browser using <code>localStorage</code> and are never transmitted to any server.</p>
+        <div class="pill-group" style="margin-bottom:12px;">
+          <button id="infoTabDisclaimerBtn" class="active" onclick="switchInfoTab('disclaimer')">⚠️ Disclaimer &amp; Privacy</button>
+          <button id="infoTabGlossaryBtn" onclick="switchInfoTab('glossary')">📖 Glossary</button>
+        </div>
+
+        <div id="infoDisclaimerTab">
+          <p><strong>Not Investment Advice:</strong> All signals, scores, entry zones, stop-losses, and target levels shown on StockSignals are generated statistically from historical NSE price/volume data for <strong>educational and research purposes only</strong>. We are not SEBI-registered investment advisers.</p>
+          <p><strong>Risk Warning:</strong> Equity markets carry market risk. Past signal performance does not guarantee future returns. Always manage position sizing and consult a SEBI-registered financial adviser before investing.</p>
+          <p><strong>100% On-Device Privacy:</strong> Your Watchlist and Portfolio CSV/holdings are processed strictly inside your browser using <code>localStorage</code> and are never transmitted to any server.</p>
+        </div>
+
+        <div id="infoGlossaryTab" style="display:none;">
+          <div class="glossary-group">
+            <h4>Portfolio Actions</h4>
+            <dl class="glossary-list">
+              <dt>Exit</dt><dd>Sell 100% — stop-loss breached, trailing stop hit, Death Cross, or dead capital.</dd>
+              <dt>Book Profit</dt><dd>Target 1 hit — sell ~40% to lock gains and trail Stop-Loss on the rest.</dd>
+              <dt>Reduce</dt><dd>Trim 50% (or excess weight) — down &ge;6% without a bullish signal, or position &gt;15% of capital.</dd>
+              <dt>Pyramid / Add</dt><dd>Buy more — active Buy/Strong Buy signal in entry zone and below 12% position cap.</dd>
+              <dt>Hold</dt><dd>No action needed — keep GTT Stop-Loss active and let the trend work.</dd>
+            </dl>
+          </div>
+
+          <div class="glossary-group">
+            <h4>Portfolio Statuses</h4>
+            <dl class="glossary-list">
+              <dt>LT Hold</dt><dd>Long-Term holding (&gt;180 days) with wider -15% SL / +30% T1 rules.</dd>
+              <dt>d to LTCG</dt><dd>Days remaining until 365 days (1-year Long-Term Capital Gains tax threshold).</dd>
+              <dt>Check Split</dt><dd>Current price is &gt;65% below Avg Buy — likely an unadjusted split/bonus; click Edit to verify cost.</dd>
+              <dt>Stop Hit</dt><dd>Price closed at or below your Stop-Loss level.</dd>
+              <dt>Trail Stop Hit</dt><dd>Stock hit Target 1 and then pulled back by your trailing stop % from peak.</dd>
+              <dt>Time Stop</dt><dd>Swing trade (&le;90d) stayed flat (&le;+2%) past Max Hold — rotate dead capital.</dd>
+              <dt>Early Warning</dt><dd>Down &ge;6% with no bullish signal — trim 50% before hitting full -10% SL.</dd>
+              <dt>Overweight &gt;15%</dt><dd>Single stock exceeds 15% of total capital — trim back under cap.</dd>
+              <dt>LT Dead Capital</dt><dd>Held &ge;1 year and still negative with no bullish signal.</dd>
+              <dt>Stalling / Over-Invested</dt><dd>Swing holding (&gt;45d) with &lt;3% gain and no bullish signal while your portfolio is over-invested for the current market mood — trim 50% to raise cash.</dd>
+              <dt>No LTP</dt><dd>Latest price missing in DB and CSV — upload a Holdings CSV with LTP or run daily update.</dd>
+              <dt>Good Exit / Sold Early</dt><dd>Post-exit check on closed trades: price fell &gt;5% (Good Exit) or rose &gt;10% (Sold Early) after selling.</dd>
+            </dl>
+          </div>
+
+          <div class="glossary-group">
+            <h4>Signals &amp; Metrics</h4>
+            <dl class="glossary-list">
+              <dt>Steady / Early Accumulation</dt><dd>Sustained institutional buying (positive CMF, A/D consistency, Up/Down volume, tight range).</dd>
+              <dt>Golden / Death Cross</dt><dd>50 EMA crossing above (bullish) or below (bearish) 200 EMA with volume confirmation.</dd>
+              <dt>In Entry Zone / Extended</dt><dd>Price is within optimal buy range vs. already stretched above signal price.</dd>
+              <dt>R:R / Trail %</dt><dd>Risk-to-Reward ratio (e.g., Buy ₹100, SL ₹90 [risk ₹10], T1 ₹120 [reward ₹20] = 1:2 Risk-to-Reward, shown as 2.0 — higher means more reward per ₹1 risked), and trailing stop-loss % from post-entry peak.</dd>
+              <dt>Profit Factor (PF)</dt><dd>Gross profits divided by gross losses across closed trades (&gt;1.5 is healthy).</dd>
+              <dt>Survival Cushion</dt><dd>Number of consecutive full stop-losses your ₹5,000 max-loss/trade rule absorbs before a -10% drawdown.</dd>
+            </dl>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -404,11 +454,11 @@
   </div>
 
   <!-- Scripts -->
-  <script src="queries.js?v=7"></script>
+  <script src="queries.js?v=8"></script>
   <script src="db.js?v=1"></script>
-  <script src="portfolio.js?v=8"></script>
-  <script src="script.js?v=6"></script>
-  <script src="recommendations.js?v=23"></script>
+  <script src="portfolio.js?v=12"></script>
+  <script src="script.js?v=7"></script>
+  <script src="recommendations.js?v=29"></script>
 
 </body>
 </html>

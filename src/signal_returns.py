@@ -31,7 +31,7 @@ def load_signals_from_db(conn):
             row_number() OVER (PARTITION BY DATE(Date) ORDER BY Date,Avg_Volume_Spike DESC, 
             AD_Slope desc) as Signal_Rank
             FROM SIGNAL_ACCUMULATION_STEADY 
-            WHERE DATE(Date) >='2024-01-01'
+            WHERE DATE(Date) >='2022-01-01'
 
             UNION ALL
 
@@ -43,7 +43,7 @@ def load_signals_from_db(conn):
                         as Signal_Rank
 
             FROM SIGNAL_EMA_CROSS
-            WHERE DATE(date_2) >='2024-01-01'
+            WHERE DATE(date_2) >='2022-01-01'
             -- order by   Signal_date DESC, Signal_Rank ASC
         )
         SELECT A.* , B.UPDATE_DATE, B.Close AS current_price, b.Date as current_date
@@ -510,16 +510,183 @@ def updated_signal_price(signals_df, stock_df):
 # MAIN ENTRY POINT
 # ============================================================
 
+def _make_signal_key(df):
+    return list(
+        zip(
+            df["Symbol"].astype(str).str.strip().str.upper(),
+            df["Signal_Type"].astype(str).str.strip(),
+            pd.to_datetime(df["Signal_date"], errors="coerce").dt.strftime("%Y-%m-%d").fillna(""),
+        )
+    )
+
+
+def _extract_split_events(stock_df):
+    """Return {SYMBOL: [(split_date_str, split_factor), ...]} for Stock Splits > 0."""
+    if stock_df is None or stock_df.empty or "Stock Splits" not in stock_df.columns:
+        return {}
+    splits = stock_df[pd.to_numeric(stock_df["Stock Splits"], errors="coerce").fillna(0) > 0].copy()
+    if splits.empty:
+        return {}
+    splits["_sym"] = splits["Symbol"].astype(str).str.strip().str.upper()
+    splits["_dt"] = pd.to_datetime(splits["Date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    out = {}
+    for _, r in splits.iterrows():
+        factor = float(r["Stock Splits"])
+        if factor > 0 and r["_dt"]:
+            out.setdefault(r["_sym"], []).append((r["_dt"], factor))
+    return out
+
+
+def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
+    """
+    Non-destructive merge of existing SIGNAL_RETURNS + newly computed returns_df + uncomputed signals:
+    - Preserves all existing signals even when Yahoo Finance drops a batch.
+    - Locks matured horizon columns when Signal_date < stock_df_min_date.
+    - Adjusts Updated_Signal_Price if a Stock Split occurred after previous current_date.
+    - Refreshes current_price & ret_sinceSignal from STOCK_PRICES for preserved rows.
+    """
+    try:
+        existing_df = pd.read_sql_query("SELECT * FROM SIGNAL_RETURNS", conn)
+    except Exception:
+        existing_df = pd.DataFrame()
+
+    try:
+        sp_df = pd.read_sql_query(
+            "SELECT UPPER(TRIM(SYMBOL)) AS _sym, Close AS _sp_close, DATE(Date) AS _sp_date FROM STOCK_PRICES WHERE Close IS NOT NULL",
+            conn,
+        ).drop_duplicates(subset=["_sym"])
+        sp_map = {r["_sym"]: (float(r["_sp_close"]), str(r["_sp_date"] or "")) for _, r in sp_df.iterrows()}
+    except Exception:
+        sp_map = {}
+
+    split_events = _extract_split_events(stock_df)
+    stock_df_min_date = None
+    if stock_df is not None and not stock_df.empty and "Date" in stock_df.columns:
+        min_dt = pd.to_datetime(stock_df["Date"], errors="coerce").min()
+        if pd.notna(min_dt):
+            stock_df_min_date = min_dt.strftime("%Y-%m-%d")
+
+    horizon_prefixes = ("ret_1w", "ret_2w", "ret_1m", "ret_3m", "ret_6m", "ret_1y", "sim_")
+
+    existing_by_key = {}
+    if not existing_df.empty:
+        existing_df = existing_df.copy()
+        existing_df["_key"] = _make_signal_key(existing_df)
+        existing_df = existing_df.drop_duplicates(subset=["_key"], keep="first")
+        for _, row in existing_df.iterrows():
+            existing_by_key[row["_key"]] = row.drop(labels=["_key"]).to_dict()
+
+    new_by_key = {}
+    if returns_df is not None and not returns_df.empty:
+        rdf = returns_df.copy()
+        rdf["_key"] = _make_signal_key(rdf)
+        rdf = rdf.drop_duplicates(subset=["_key"], keep="first")
+        for _, row in rdf.iterrows():
+            new_by_key[row["_key"]] = row.drop(labels=["_key"]).to_dict()
+
+    merged_rows = []
+    refreshed_cnt = 0
+    preserved_cnt = 0
+    added_stub_cnt = 0
+
+    # 1. Refresh or insert all rows computed from stock_df
+    for key, new_row in new_by_key.items():
+        if key in existing_by_key and stock_df_min_date and key[2] and key[2] < stock_df_min_date:
+            old_row = existing_by_key[key]
+            for col, old_val in old_row.items():
+                if col.startswith(horizon_prefixes) and pd.notna(old_val):
+                    new_row[col] = old_val
+        merged_rows.append(new_row)
+        refreshed_cnt += 1
+
+    # 2. Preserve existing rows whose stock was missing from stock_df
+    for key, old_row in existing_by_key.items():
+        if key in new_by_key:
+            continue
+        row = dict(old_row)
+        sym = key[0]
+        prev_cur_dt = str(row.get("current_date") or row.get("Signal_date") or "")[:10]
+
+        # Apply any Stock Split that occurred after the row's last current_date
+        if sym in split_events and row.get("Updated_Signal_Price") is not None:
+            for sp_dt, factor in split_events[sym]:
+                if sp_dt > prev_cur_dt and factor > 0:
+                    row["Updated_Signal_Price"] = float(row["Updated_Signal_Price"]) / factor
+
+        # Refresh current_price & ret_sinceSignal from STOCK_PRICES if available
+        if sym in sp_map:
+            sp_close, sp_dt = sp_map[sym]
+            if not prev_cur_dt or sp_dt >= prev_cur_dt or pd.isna(row.get("current_price")):
+                row["current_price"] = sp_close
+                if sp_dt:
+                    row["current_date"] = sp_dt
+                usp = row.get("Updated_Signal_Price") or row.get("Signal_Price")
+                if usp is not None and pd.notna(usp) and float(usp) > 0:
+                    ret = (sp_close - float(usp)) / float(usp)
+                    row["ret_sinceSignal"] = ret
+                    row["ret_sinceSignal_perc"] = f"{round(ret * 100)}%"
+
+        merged_rows.append(row)
+        preserved_cnt += 1
+
+    # 3. Ensure brand-new signals whose stock missed stock_df are not lost
+    if signals_df is not None and not signals_df.empty:
+        sdf = signals_df.copy()
+        sdf["_key"] = _make_signal_key(sdf)
+        seen_keys = set(new_by_key.keys()) | set(existing_by_key.keys())
+        for _, srow in sdf.iterrows():
+            key = srow["_key"]
+            if key in seen_keys or not key[2]:
+                continue
+            seen_keys.add(key)
+            sym = key[0]
+            sig_p = pd.to_numeric(srow.get("Signal_Price"), errors="coerce")
+            cur_p = pd.to_numeric(srow.get("current_price"), errors="coerce")
+            cur_dt = str(srow.get("current_date") or "")[:10]
+            if (pd.isna(cur_p) or cur_p <= 0) and sym in sp_map:
+                cur_p, cur_dt = sp_map[sym]
+            if pd.isna(cur_p) and pd.notna(sig_p):
+                cur_p = float(sig_p)
+            ret = ((float(cur_p) - float(sig_p)) / float(sig_p)) if (pd.notna(cur_p) and pd.notna(sig_p) and float(sig_p) > 0) else 0.0
+            merged_rows.append({
+                "Symbol": srow.get("Symbol"),
+                "Signal_Type": srow.get("Signal_Type"),
+                "Signal_date": key[2],
+                "Signal_Price": None if pd.isna(sig_p) else float(sig_p),
+                "Updated_Signal_Price": None if pd.isna(sig_p) else float(sig_p),
+                "Signal_Rank": srow.get("Signal_Rank"),
+                "current_price": None if pd.isna(cur_p) else float(cur_p),
+                "current_date": cur_dt or key[2],
+                "ret_sinceSignal": ret,
+                "ret_sinceSignal_perc": f"{round(ret * 100)}%",
+            })
+            added_stub_cnt += 1
+
+    if not merged_rows:
+        return pd.DataFrame()
+
+    out = pd.DataFrame(merged_rows)
+    for col in out.columns:
+        if pd.api.types.is_datetime64_any_dtype(out[col]):
+            out[col] = out[col].dt.strftime("%Y-%m-%d")
+        elif out[col].dtype == "object":
+            out[col] = out[col].apply(lambda x: x.strftime("%Y-%m-%d") if isinstance(x, pd.Timestamp) else x)
+    if "Signal_date" in out.columns:
+        out["Signal_date"] = pd.to_datetime(out["Signal_date"], errors="coerce").dt.strftime("%Y-%m-%d")
+        sort_cols = ["Signal_date", "Signal_Rank"] if "Signal_Rank" in out.columns else ["Signal_date"]
+        asc = [False, True] if "Signal_Rank" in out.columns else [False]
+        out = out.sort_values(by=sort_cols, ascending=asc).reset_index(drop=True)
+
+    print(
+        f"🔁 SIGNAL_RETURNS merge: {refreshed_cnt} refreshed, {preserved_cnt} preserved, "
+        f"{added_stub_cnt} unpriced stubs -> {len(out)} total rows"
+    )
+    return out
+
+
 def generate_signal_returns(db_path, stock_df):
     """
-    Main function to compute and update signal returns.
-
-    Args:
-        db_path (str): Path to SQLite database.
-        stock_df (pd.DataFrame): Stock price data with columns [Symbol, Date, Close].
-
-    Returns:
-        tuple: (status: bool, result_df: pd.DataFrame)
+    Main function to compute and upsert signal returns without dropping historical signals.
     """
     conn = None
     try:
@@ -530,70 +697,22 @@ def generate_signal_returns(db_path, stock_df):
         if signals_df.empty:
             print("⚠️ No signals found in DB — skipping returns generation.")
             return True, pd.DataFrame()
-        # print(f"load_signals_from_db ran :")
-        # display(signals_df.tail(10))
 
-        # Step 2: Merge signals with stock prices
-        merged_df = merge_signals_with_prices(signals_df, stock_df)
-        if merged_df.empty:
-            print("⚠️ Merged DataFrame is empty — no price data matched signals.")
-            return True, pd.DataFrame()
+        returns_df = pd.DataFrame()
+        if stock_df is not None and not stock_df.empty:
+            merged_df = merge_signals_with_prices(signals_df, stock_df)
+            if not merged_df.empty:
+                updated_signal_price_df = updated_signal_price(merged_df, stock_df)
+                if not updated_signal_price_df.empty:
+                    returns_df = calculate_returns(updated_signal_price_df)
 
-        # print(f"merge_signals_with_prices ran :")
-        # display(merged_df.tail(10))
-
-        # DEBUG - 18Mar2026
-        # print("DEBUG merged_df columns:", merged_df.columns.tolist())
-
-        # New function - Updated_Signal_Price - adjust for corporate actions .
-        updated_signal_price_df = updated_signal_price(merged_df, stock_df)
-        if updated_signal_price_df.empty: 
-            print("⚠️ Merged DataFrame is empty after updated_signal_price — check for issues in price matching.")
-            return True, pd.DataFrame() 
-        
-        # print(f"updated_signal_price ran :")
-        # display(updated_signal_price_df.tail(10))
-
-        # Step 3: Compute returns
-        returns_df = calculate_returns(updated_signal_price_df)
-        if returns_df.empty:
-            print("⚠️ Returns DataFrame is empty after computation.")
-            print(returns_df.head())
-            return True, pd.DataFrame()
-
-        # Instead of insert, replace the entire SIGNAL_RETURNS table every time. 
-        # Step 4: Filter to only new records not already saved
-        # new_records = get_new_records_only(conn, returns_df)
-
-        # Step 5: Save to DB
-        # if not new_records.empty:
-        #     try:
-        #         new_records.to_sql('SIGNAL_RETURNS', conn, if_exists='append', index=False)
-        #         conn.commit()
-        #         print("💾 SIGNAL_RETURNS table updated successfully.")
-        #     except Exception as e:
-        #         conn.rollback()
-        #        print(f"❌ Error saving to SIGNAL_RETURNS: {e}")
-        #        raise
-        #else:
-        #    print("ℹ️ No new records to save — SIGNAL_RETURNS already up to date.")
-
-        #Save to DB - REPLACE ENTIRE TABLE
-        if not returns_df.empty:
+        df = _upsert_signal_returns(conn, signals_df, returns_df, stock_df)
+        if not df.empty:
             try:
-                df = returns_df.copy()
-                for col in df.columns:
-                    if pd.api.types.is_datetime64_any_dtype(df[col]):
-                        df[col] = df[col].dt.strftime("%Y-%m-%d")
-                    elif df[col].dtype == "object":
-                        df[col] = df[col].apply(
-                            lambda x: x.strftime("%Y-%m-%d") if isinstance(x, pd.Timestamp) else x
-                        )
-
                 df = df.where(pd.notnull(df), None)
                 df.to_sql('SIGNAL_RETURNS', conn, if_exists='replace', index=False)
                 conn.commit()
-                print("💾 SIGNAL_RETURNS table replaced successfully with new data.")
+                print("💾 SIGNAL_RETURNS table updated successfully (non-destructive merge).")
             except Exception as e:
                 conn.rollback()
                 print(f"❌ Error saving to SIGNAL_RETURNS: {e}")

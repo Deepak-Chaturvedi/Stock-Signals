@@ -1109,7 +1109,14 @@ body {
   border-radius: 12px;
   max-width: 520px;
   width: 100%;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
   box-shadow: var(--shadow);
+}
+
+.modal-card-wide {
+  max-width: 640px;
 }
 
 .modal-header {
@@ -1125,6 +1132,38 @@ body {
 .modal-body {
   padding: 14px 16px;
   font-size: 13px;
+  color: var(--text-secondary);
+  overflow-y: auto;
+}
+
+.glossary-group {
+  margin-bottom: 12px;
+}
+
+.glossary-group h4 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-primary);
+}
+
+.glossary-list {
+  display: grid;
+  grid-template-columns: 155px 1fr;
+  gap: 5px 10px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.glossary-list dt {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.glossary-list dd {
+  margin: 0;
   color: var(--text-secondary);
 }
 

@@ -169,6 +169,133 @@ def detect_gradual_accumulation(df_all,
     return result_df.sort_values(by=['Accumulating', 'Accum_Score'], ascending=[False, False]).reset_index(drop=True)
 
 
+def detect_gradual_accumulation_historical(
+    df_all,
+    start_date="2022-01-01",
+    ad_window=20,
+    price_ma_ratio=0.75,
+    rsi_threshold=50,
+    volume_spike_threshold=2.5,
+    cooldown_days=20,
+):
+    """
+    Vectorized historical scan of steady and early accumulation signals from `start_date` onwards.
+    Uses the exact same indicator & scoring logic as `detect_gradual_accumulation`, enforcing
+    a `cooldown_days` gap per Symbol so signals match live daily runs.
+    """
+    if df_all is None or df_all.empty:
+        return pd.DataFrame()
+
+    df_all = df_all.copy()
+    df_all['Date'] = pd.to_datetime(df_all['Date'], errors='coerce')
+    start_dt = pd.to_datetime(start_date)
+    min_rows = max(ad_window + 10, 35)
+    results = []
+
+    for symbol, df in df_all.groupby('Symbol'):
+        df = df.sort_values('Date').reset_index(drop=True)
+        if len(df) < min_rows:
+            continue
+
+        hl_diff = (df['High'] - df['Low']).replace(0, np.nan)
+        clv = ((2 * df['Close'] - df['High'] - df['Low']) / hl_diff).fillna(0.0).clip(-1.0, 1.0)
+        mf_vol = clv * df['Volume']
+        ad_line = mf_vol.cumsum()
+
+        cmf_14 = (mf_vol.rolling(14, min_periods=10).sum() / df['Volume'].rolling(14, min_periods=10).sum().replace(0, np.nan)).fillna(0.0)
+        cmf_30 = (mf_vol.rolling(30, min_periods=20).sum() / df['Volume'].rolling(30, min_periods=20).sum().replace(0, np.nan)).fillna(0.0)
+        cmf_60 = (mf_vol.rolling(60, min_periods=30).sum() / df['Volume'].rolling(60, min_periods=30).sum().replace(0, np.nan)).fillna(0.0)
+        cmf_90 = (mf_vol.rolling(90, min_periods=45).sum() / df['Volume'].rolling(90, min_periods=45).sum().replace(0, np.nan)).fillna(0.0)
+
+        ad_5d_chg = ad_line.diff(5)
+        ad_consistency = (ad_5d_chg > 0).astype(float).rolling(60, min_periods=20).mean().fillna(0.0)
+        ad_consistency_25 = (ad_5d_chg > 0).astype(float).rolling(25, min_periods=14).mean().fillna(0.0)
+
+        price_diff = df['Close'].diff()
+        up_vol = df['Volume'].where(price_diff > 0, 0.0).rolling(ad_window, min_periods=10).sum()
+        down_vol = df['Volume'].where(price_diff < 0, 0.0).rolling(ad_window, min_periods=10).sum().replace(0, np.nan)
+        ud_ratio = (up_vol / down_vol).fillna(1.0).clip(0.0, 10.0)
+
+        above_ema = df['Close'] > df['20ema']
+        percent_above_ema = above_ema.rolling(ad_window, min_periods=10).mean().fillna(0.0)
+        above_ema_14 = above_ema.rolling(14, min_periods=10).mean().fillna(0.0)
+
+        avg_volume = df['Volume'].rolling(ad_window, min_periods=10).mean()
+        volume_spike_ratio = (df['Volume'] / avg_volume.replace(0, np.nan)).fillna(1.0)
+        avg_spike = volume_spike_ratio.rolling(ad_window, min_periods=10).mean().fillna(1.0)
+
+        tr1 = df['High'] - df['Low']
+        tr2 = (df['High'] - df['Close'].shift(1)).abs()
+        tr3 = (df['Low'] - df['Close'].shift(1)).abs()
+        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+        atr_10 = tr.rolling(10, min_periods=5).mean()
+        atr_30 = tr.rolling(30, min_periods=15).mean()
+        vol_contracting = (atr_10 <= atr_30 * 1.05).fillna(False)
+
+        high_20 = df['High'].rolling(20, min_periods=10).max()
+        pct_from_20d_high = ((high_20 - df['Close']) / high_20.replace(0, np.nan)).fillna(1.0)
+
+        rsi = calculate_rsi(df['Close'])
+
+        steady_flow = (cmf_30 >= 0.04) & (cmf_60 >= 0.02) & (ad_consistency >= 0.55) & (ud_ratio >= 1.10)
+        price_ok = (percent_above_ema >= price_ma_ratio) & (pct_from_20d_high <= 0.10)
+        momentum_ok = (rsi >= rsi_threshold) & (rsi <= 75) & (avg_spike <= volume_spike_threshold)
+        steady_accum = steady_flow & price_ok & momentum_ok
+
+        early_flow = (cmf_14 >= 0.05) & (cmf_30 >= 0.02) & (ad_consistency_25 >= 0.55) & (ud_ratio >= 1.10)
+        early_entry_ok = (above_ema_14 >= 0.65) & (pct_from_20d_high <= 0.10) & (df['Close'] <= df['50ema'] * 1.15)
+        early_accum = early_flow & early_entry_ok & momentum_ok
+
+        accumulating = steady_accum | early_accum
+
+        cmf_pts = np.clip((cmf_30 - 0.04) / 0.20 * 30, 0, 30)
+        consistency_pts = np.clip((ad_consistency - 0.50) / 0.40 * 25, 0, 25)
+        ud_pts = np.clip((ud_ratio - 1.10) / 1.40 * 20, 0, 20)
+        trend_pts = np.clip(percent_above_ema * 10 + vol_contracting.astype(float) * 5, 0, 15)
+        rsi_pts = np.clip((1 - (rsi - 60).abs() / 15) * 10, 0, 10)
+        accum_score = (cmf_pts + consistency_pts + ud_pts + trend_pts + rsi_pts).round(1)
+
+        qual_idx = df.index[(df['Date'] >= start_dt) & accumulating].tolist()
+        last_dt = None
+        for idx in qual_idx:
+            row = df.iloc[idx]
+            dt_val = row['Date']
+            if last_dt is not None and (dt_val - last_dt).days < cooldown_days:
+                continue
+            last_dt = dt_val
+            is_steady = bool(steady_accum.iloc[idx])
+            signal_stage = 'Steady Accumulation' if is_steady else 'Early Accumulation'
+            results.append({
+                'Symbol': symbol,
+                'Date': dt_val,
+                'AD_Slope': round(float(cmf_30.iloc[idx]), 4),
+                'Above_20EMA_%': round(float(percent_above_ema.iloc[idx]) * 100, 1),
+                'Avg_Volume_Spike': round(float(avg_spike.iloc[idx]), 2),
+                'RSI': round(float(rsi.iloc[idx]), 2),
+                'Accumulating': True,
+                'Signal_Stage': signal_stage,
+                '20ema': float(row['20ema']),
+                '50ema': float(row['50ema']),
+                '200ema': float(row['200ema']),
+                'Close': float(row['Close']),
+                '7dv': float(row['7dv']),
+                '30dv': float(row['30dv']),
+                'CMF_14': round(float(cmf_14.iloc[idx]), 4),
+                'CMF_30': round(float(cmf_30.iloc[idx]), 4),
+                'CMF_60': round(float(cmf_60.iloc[idx]), 4),
+                'CMF_90': round(float(cmf_90.iloc[idx]), 4),
+                'UD_Ratio_20': round(float(ud_ratio.iloc[idx]), 2),
+                'AD_Consistency': round(float(ad_consistency.iloc[idx]), 2),
+                'Volatility_Contraction': bool(vol_contracting.iloc[idx]),
+                'Accum_Score': float(accum_score.iloc[idx]),
+            })
+
+    out = pd.DataFrame(results)
+    if out.empty:
+        return out
+    return out.sort_values(by=['Date', 'Accum_Score'], ascending=[False, False]).reset_index(drop=True)
+
+
 def filter_accumulation(accumulation_df):
     """Filter stocks that meet Stage 2 trend and steady accumulation criteria."""
     if accumulation_df is None or accumulation_df.empty:
@@ -234,12 +361,13 @@ def save_accumulation_to_db(accum_df, db_path, table_name='SIGNAL_ACCUMULATION_S
                         keep_mask.append(False)
                 accum_df = accum_df[keep_mask]
 
+        # Combine with existing rows first so historical records are never overwritten or removed
         combined_df = pd.concat([existing_df, accum_df], ignore_index=True)
+        combined_df.drop_duplicates(subset=['Symbol', 'Date'], keep='first', inplace=True)
 
         if "Date" in combined_df.columns:
             combined_df.sort_values(by="Date", ascending=False, inplace=True)
 
-        combined_df.drop_duplicates(subset=['Symbol', 'Date'], keep='first', inplace=True)
         combined_df.to_sql(table_name, conn, if_exists='replace', index=False)
         success = True
 

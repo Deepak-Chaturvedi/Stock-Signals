@@ -744,7 +744,7 @@
 
     if (possibleSplit) {
       action = "HOLD";
-      status = "⚠️ Check Split";
+      status = "Check Split";
       execHint = `Price ₹${fmtInt(price)} is >65% below Avg ₹${fmtInt(pos.avgBuy)} — check split/bonus & edit cost.`;
     } else if (price <= sl) {
       action = "EXIT";
@@ -972,7 +972,7 @@
     });
     if (peaksDirty) saveMeta(meta);
 
-    const alloc = computeCapitalAllocation(meta.capital, totalCurrent, regime);
+    const alloc = computeCapitalAllocation(meta.capital, totalInvested, regime);
     const activeRows = fifo.active.map(pos => evaluateActivePosition(pos, resolvedPriceMap[pos.symbol], recMap[pos.symbol], alloc, meta));
 
     const closedRows = fifo.closed.map(c => {
@@ -1016,7 +1016,7 @@
         : `<span class="positive">Deployable: ₹${Math.round(alloc.deployableCash).toLocaleString("en-IN")} (${alloc.moodLabel} ${alloc.targetMinPct}–${alloc.targetMaxPct}%)</span>`;
       capBarEl.innerHTML = `
         <div class="cap-bar-top">
-          <span><strong>Invested:</strong> ₹${Math.round(totalCurrent).toLocaleString("en-IN")} (<strong>${fmtPct(alloc.investedPct)}</strong>)</span>
+          <span><strong>Invested (Cost):</strong> ₹${Math.round(totalInvested).toLocaleString("en-IN")} (<strong>${fmtPct(alloc.investedPct)}</strong>)</span>
           <span><strong>Free Cash:</strong> ₹${Math.round(alloc.freeCash).toLocaleString("en-IN")} (<strong>${fmtPct(100 - alloc.investedPct)}</strong>)</span>
           <span>${msg}</span>
         </div>
@@ -1388,12 +1388,11 @@
       return { price: null, source: "NONE" };
     };
 
-    let totalCurrent = 0;
+    let totalInvested = 0;
     fifo.active.forEach(pos => {
-      const ltp = resolveLtp(pos.symbol);
-      totalCurrent += pos.qty * (ltp.price || pos.avgBuy);
+      totalInvested += pos.invested;
     });
-    const alloc = computeCapitalAllocation(meta.capital, totalCurrent, regime);
+    const alloc = computeCapitalAllocation(meta.capital, totalInvested, regime);
 
     const activePos = fifo.active.find(a => a.symbol === sym) || null;
     const ltpInfo = resolveLtp(sym);

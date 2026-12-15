@@ -12,7 +12,7 @@
 window.QUERY_SIGNAL_ACCUMULATION = `
   SELECT DISTINCT 
     A.Symbol, 
-    B.COMPANY_NAME AS 'Company Name',
+    COALESCE(B.COMPANY_NAME, A.Symbol) AS 'Company Name',
     A.Signal_Type AS 'Signal Type',
     DATE(A.Signal_date) AS 'Signal Date',
 
@@ -41,15 +41,29 @@ window.QUERY_SIGNAL_ACCUMULATION = `
     A.ret_2w_peak_to_end, A.ret_1w_peak_to_end),0) AS INTEGER) || '%' AS 'Change From Peak %'
 
   FROM SIGNAL_RETURNS AS A
-  LEFT JOIN STOCK_DETAILS AS B
-    ON A.Symbol = B.Symbol
-
-  WHERE B.EXCHANGE != 'BSE'
-  AND B.UPDATE_DATE = (SELECT MAX(UPDATE_DATE) FROM STOCK_DETAILS)
+  LEFT JOIN (
+    SELECT UPPER(TRIM(SYMBOL)) AS SYM_KEY, COMPANY_NAME
+    FROM (
+      SELECT SYMBOL, COMPANY_NAME,
+        ROW_NUMBER() OVER (
+          PARTITION BY UPPER(TRIM(SYMBOL))
+          ORDER BY UPDATE_DATE DESC,
+                   CASE UPPER(TRIM(EXCHANGE)) WHEN 'BOTH' THEN 0 WHEN 'NSE' THEN 1 ELSE 2 END ASC
+        ) AS rn
+      FROM STOCK_DETAILS
+    )
+    WHERE rn = 1
+  ) AS B
+    ON UPPER(TRIM(A.Symbol)) = B.SYM_KEY
 
   ORDER BY DATE(A.Signal_date) DESC, A.Signal_Rank ASC
   ;
 `;
+
+window.QUERY_SIGNAL_ACCUMULATION_12M = window.QUERY_SIGNAL_ACCUMULATION.replace(
+  "ORDER BY DATE(A.Signal_date) DESC, A.Signal_Rank ASC",
+  "WHERE DATE(A.Signal_date) >= DATE((SELECT MAX(DATE(Signal_date)) FROM SIGNAL_RETURNS), '-365 days')\n  ORDER BY DATE(A.Signal_date) DESC, A.Signal_Rank ASC"
+);
 
 window.QUERY_RECOMMENDATIONS = `
   SELECT
