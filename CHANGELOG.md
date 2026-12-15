@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.13] - 2026-12-15
+
+### Added
+- **2022+ Historical Signal Backfill (`src/backfill_historical_signals.py`, `notebooks/Backfill_historical_signals_2022.ipynb`, `src/accumulation_signal.py`):** Added resumable 2021+ OHLCV downloader and vectorized historical Accumulation/EMA scanner, populating 20,437 `SIGNAL_RETURNS` rows and 2,620 `STOCK_PRICES` symbols without removing existing signals.
+- **Disclaimer & Glossary Modal (`docs/index.html`, `docs/style.css`, `docs/recommendations.js`):** Added a tabbed `ℹ️ Disclaimer & Glossary` modal (Disclaimer & Privacy first, Glossary second covering Portfolio Actions, Statuses including `Stalling / Over-Invested` & `d to LTCG`, and Signals/Metrics including Risk-to-Reward `R:R`).
+
+### Changed
+- **Signal Retention & Split Safety (`src/signal_returns.py`, `src/get_stocks_data.py`, `docs/queries.js`):** Replaced destructive `SIGNAL_RETURNS` table replacement with non-destructive upsert/merge, enabled `actions=True` split tracking, locked matured horizons, and fixed `QUERY_SIGNAL_ACCUMULATION` `LEFT JOIN` so renamed/delisted/BSE signals never vanish.
+- **2022+ Model Training & Daily Window Optimization (`src/recommendation_engine.py`, `notebooks/Stock_signals_execution_daily.ipynb`):** Expanded self-learning walk-forward training to 2022+ matured outcomes while cutting ongoing daily OHLCV fetch window from 964 days to 420 days.
+- **All Signals & Portfolio UI Polish (`docs/script.js`, `docs/portfolio.js`, `docs/recommendations.js`):** Preloaded last 12M signals on **All Signals** with on-demand full history, switched Portfolio Cash Allocator to **Invested (Cost)** basis, removed internal score from Drawer Recommendation heading, and added Signal Price with `DD MMM YYYY` dates in Past Signals.
+
 ## [1.3.12] - 2026-12-15
 
 ### Added
