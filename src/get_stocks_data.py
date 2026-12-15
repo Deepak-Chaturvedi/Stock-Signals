@@ -138,9 +138,9 @@ def update_current_stock_prices(db_path, stock_df_latest):
 
     try:
         conn = sqlite3.connect(db_path)
-        # Read the STOCK_DETAILS table from the database
+        # Read the latest STOCK_DETAILS snapshot across all exchanges, preferring BOTH/NSE over BSE
         stock_details = pd.read_sql(
-            "SELECT * FROM STOCK_DETAILS WHERE EXCHANGE != 'BSE' AND UPDATE_DATE = (SELECT MAX(UPDATE_DATE) FROM STOCK_DETAILS);",
+            "SELECT * FROM STOCK_DETAILS WHERE UPDATE_DATE = (SELECT MAX(UPDATE_DATE) FROM STOCK_DETAILS);",
             conn,
         )
 
@@ -155,15 +155,33 @@ def update_current_stock_prices(db_path, stock_df_latest):
         )
 
         stock_details["_sym_upper"] = stock_details["SYMBOL"].astype(str).str.strip().str.upper()
-        stock_details = stock_details.drop_duplicates(subset=["_sym_upper"])
+        ex_prio = {"BOTH": 0, "NSE": 1, "BSE": 2}
+        stock_details["_ex_prio"] = stock_details["EXCHANGE"].astype(str).str.strip().str.upper().map(ex_prio).fillna(3)
+        stock_details = stock_details.sort_values("_ex_prio").drop_duplicates(subset=["_sym_upper"])
 
         # Join the latest stock prices
         joined_df = pd.merge(stock_details, df_latest, on="_sym_upper", how="inner")
         joined_df = joined_df[['ISIN_NUMBER', 'SYMBOL', 'EXCHANGE', 'Date', 'Open', 'High', 'Low', 'Close', 'Volume']]
+        joined_df['Date'] = pd.to_datetime(joined_df['Date'], errors='coerce').dt.strftime('%Y-%m-%d %H:%M:%S')
         joined_df['UPDATE_DATE'] = datetime.datetime.now().strftime('%Y-%m-%d')
         joined_df = joined_df[joined_df['Close'].notna()].drop_duplicates(subset=['SYMBOL'])
-        joined_df.to_sql("STOCK_PRICES", conn, if_exists="replace", index=False)
-        logger.info("✅ STOCK_PRICES table updated successfully.")
+
+        # Preserve last known prices for symbols not in the current batch
+        try:
+            existing_df = pd.read_sql("SELECT * FROM STOCK_PRICES;", conn)
+        except Exception:
+            existing_df = pd.DataFrame()
+
+        if not existing_df.empty:
+            existing_df["_sym_upper"] = existing_df["SYMBOL"].astype(str).str.strip().str.upper()
+            joined_df["_sym_upper"] = joined_df["SYMBOL"].astype(str).str.strip().str.upper()
+            merged_df = pd.concat([existing_df, joined_df], ignore_index=True)
+            merged_df = merged_df.drop_duplicates(subset=["_sym_upper"], keep="last").drop(columns=["_sym_upper"])
+        else:
+            merged_df = joined_df
+
+        merged_df.to_sql("STOCK_PRICES", conn, if_exists="replace", index=False)
+        logger.info(f"✅ STOCK_PRICES table updated successfully ({len(joined_df)} refreshed, {len(merged_df)} total symbols).")
     except Exception as e:
         logger.error(f"Error updating STOCK_PRICES: {e}")
         raise

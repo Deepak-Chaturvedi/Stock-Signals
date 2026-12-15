@@ -674,6 +674,116 @@ body {
   font-size: 11.5px;
 }
 
+.capital-bar-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 12px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.cap-bar-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.cap-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.cap-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--green));
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.cap-bar-msg {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.urgent-strip {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+}
+
+.urgent-title {
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.urgent-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.urgent-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.urgent-chip:hover {
+  border-color: var(--accent);
+}
+
+.urgent-hint {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.forensics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.mapper-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.mapper-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.mapper-grid select,
+.mapper-grid input {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
 /* ===== Portfolio Controls ===== */
 .portfolio-bar {
   display: flex;
@@ -823,6 +933,36 @@ body {
   font-size: 12.5px;
   letter-spacing: 0.01em;
   color: var(--text-secondary);
+}
+
+.drawer-pnl-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+
+.drawer-verdict-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+
+.drawer-reason {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-app);
+  border-left: 3px solid var(--accent);
+  font-size: 11.5px;
+  color: var(--text-primary);
+  line-height: 1.4;
 }
 
 .calc-grid {
@@ -986,6 +1126,62 @@ body {
   padding: 14px 16px;
   font-size: 13px;
   color: var(--text-secondary);
+}
+
+.portfolio-bar-compact {
+  padding: 7px 12px;
+  margin-bottom: 8px;
+  gap: 8px;
+}
+
+.cap-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.cap-inline input {
+  width: 112px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: right;
+}
+
+#portfolioView .kpi-grid {
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+#portfolioView .kpi-card {
+  padding: 8px 12px;
+}
+
+#portfolioView .kpi-val {
+  font-size: 18px;
+  margin-top: 2px;
+}
+
+.kpi-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+#portfolioView .toolbar-panel {
+  padding: 7px 12px;
+  margin-bottom: 8px;
+}
+
+#portfolioView .urgent-strip {
+  padding: 7px 12px;
+  margin-bottom: 8px;
 }
 
 /* ===== Mobile Bottom Nav & Responsive Rules ===== */

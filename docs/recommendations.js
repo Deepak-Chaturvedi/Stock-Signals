@@ -127,66 +127,7 @@ function toggleWatchlist(sym, evt) {
 }
 
 function getLocalPortfolio() {
-  try {
-    const raw = localStorage.getItem(PORTFOLIO_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveLocalPortfolio(holdings) {
-  localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(holdings));
-}
-
-function parseTradebookCSV(csvText) {
-  const lines = csvText.trim().split(/\r?\n/);
-  if (lines.length < 2) return [];
-  const headers = lines[0].split(",").map(h => h.trim().toLowerCase().replace(/"/g, ""));
-  const idx = {
-    symbol: headers.indexOf("symbol"),
-    date: headers.indexOf("trade_date"),
-    type: headers.indexOf("trade_type"),
-    qty: headers.indexOf("quantity") !== -1 ? headers.indexOf("quantity") : headers.indexOf("qty"),
-    price: headers.indexOf("price") !== -1 ? headers.indexOf("price") : headers.indexOf("avg_price")
-  };
-  if (idx.symbol === -1 || idx.qty === -1 || idx.price === -1) return [];
-
-  const trades = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cols = lines[i].split(",").map(c => c.trim().replace(/"/g, ""));
-    if (cols.length <= Math.max(idx.symbol, idx.qty, idx.price)) continue;
-    const sym = (cols[idx.symbol] || "").toUpperCase();
-    const qty = parseFloat(cols[idx.qty]);
-    const price = parseFloat(cols[idx.price]);
-    const type = idx.type !== -1 ? (cols[idx.type] || "buy").toLowerCase() : "buy";
-    const date = idx.date !== -1 ? cols[idx.date] : "";
-    if (sym && !isNaN(qty) && !isNaN(price) && qty > 0) {
-      trades.push({ symbol: sym, date, type, qty, price });
-    }
-  }
-  return trades;
-}
-
-function aggregateHoldings(trades) {
-  const map = {};
-  trades.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
-  trades.forEach(t => {
-    if (!map[t.symbol]) {
-      map[t.symbol] = { symbol: t.symbol, qty: 0, totalCost: 0, avgPrice: 0, lastDate: t.date };
-    }
-    const h = map[t.symbol];
-    if (t.type === "buy") {
-      h.totalCost += t.qty * t.price;
-      h.qty += t.qty;
-      h.avgPrice = h.qty > 0 ? h.totalCost / h.qty : 0;
-      h.lastDate = t.date || h.lastDate;
-    } else if (t.type === "sell") {
-      h.qty = Math.max(0, h.qty - t.qty);
-      h.totalCost = h.qty * h.avgPrice;
-    }
-  });
-  return Object.values(map).filter(h => h.qty > 0.0001);
+  return window.PortfolioEngine ? window.PortfolioEngine.getActiveHoldingsSummary() : [];
 }
 
 /* ==========================================================
@@ -631,234 +572,86 @@ function renderRecommendations() {
   }
 }
 
-/* ==========================================================
-   Tab 3: My Portfolio (100% Browser-Local, Zero Preload)
-   ========================================================== */
-function removeHolding(sym) {
-  const updated = getLocalPortfolio().filter(h => h.symbol !== sym);
-  saveLocalPortfolio(updated);
+function renderPortfolioView() {
+  if (window.PortfolioEngine) {
+    window.PortfolioEngine.renderPortfolioView(cachedRecommendations, cachedPriceMap);
+  }
+}
+
+window.refreshPortfolioTab = () => {
   renderPortfolioView();
   if (dbLoaded && activeView === "recommendations") renderRecommendations();
-}
-
-function renderPortfolioCards(rows) {
-  const wrap = document.getElementById("portfolioCardsContainer");
-  if (!wrap) return;
-  wrap.innerHTML = rows.map(r => {
-    const pnlCls = (r.PnlPct ?? 0) >= 0 ? "positive" : "negative";
-    const dotPct = computeRangeDotPct(r.CurrentPrice, r.StopLoss, r.Target1);
-    return `
-      <div class="stock-card" onclick="window.openStockDrawer('${r.Symbol}')">
-        <div class="card-top">
-          <div class="card-sym">${r.Symbol} <span class="card-sub" style="margin:0">(${r.Qty} @ ₹${fmtInt(r.AvgBuy)})</span></div>
-          ${actionBadgeFormatter(r.Action)}
-        </div>
-        <div class="card-metrics" style="margin-top:8px">
-          <div><div class="card-metric-label">Current ₹</div><strong>₹${fmtInt(r.CurrentPrice)}</strong></div>
-          <div><div class="card-metric-label">P&amp;L ₹</div><strong class="${pnlCls}">${r.PnlRs >= 0 ? "+" : ""}₹${fmtInt(r.PnlRs)}</strong></div>
-          <div><div class="card-metric-label">P&amp;L %</div><strong class="${pnlCls}">${fmtPct(r.PnlPct, true)}</strong></div>
-        </div>
-        <div class="range-bar-wrap">
-          <div class="range-bar-labels">
-            <span class="negative">SL ₹${fmtInt(r.StopLoss)}</span>
-            <span class="positive">T1 ₹${fmtInt(r.Target1)}</span>
-          </div>
-          <div class="range-bar"><div class="range-dot" style="left:${dotPct}%"></div></div>
-        </div>
-        <div class="card-bottom">
-          ${statusPillFormatter(r.Status)}
-          <button class="link-btn" onclick="event.stopPropagation(); removeHolding('${r.Symbol}')">Remove</button>
-        </div>
-      </div>
-    `;
-  }).join("");
-}
-
-function renderPortfolioView() {
-  const holdings = getLocalPortfolio();
-  const statusEl = document.getElementById("portfolioStatus");
-  const clearBtn = document.getElementById("clearPortfolioBtn");
-  const emptyCard = document.getElementById("portfolioEmptyState");
-  const tableWrap = document.getElementById("portfolioTableContainer");
-  const cardsWrap = document.getElementById("portfolioCardsContainer");
-  const kpiEl = document.getElementById("portfolioKpis");
-
-  if (!holdings.length) {
-    statusEl.textContent = "No CSV uploaded yet. Upload transactions or add holdings manually below — nothing ever leaves your browser.";
-    clearBtn.style.display = "none";
-    emptyCard.style.display = "block";
-    tableWrap.style.display = "none";
-    if (cardsWrap) cardsWrap.style.display = "none";
-    kpiEl.style.display = "none";
-    return;
-  }
-
-  statusEl.textContent = `${holdings.length} open position(s) stored locally on your device.`;
-  clearBtn.style.display = "inline-block";
-  emptyCard.style.display = "none";
-  kpiEl.style.display = "grid";
-
-  const recMap = {};
-  cachedRecommendations.forEach(r => {
-    if (!recMap[r.Symbol] || r.Score > recMap[r.Symbol].Score) recMap[r.Symbol] = r;
-  });
-
-  let totalInvested = 0, totalCurrent = 0, winners = 0, losers = 0;
-
-  const rows = holdings.map(h => {
-    const rec = recMap[h.symbol];
-    const curPrice = cachedPriceMap[h.symbol] || (rec ? Number(rec["Current Price"]) : null);
-    const invested = h.qty * h.avgPrice;
-    const currentVal = curPrice ? h.qty * curPrice : invested;
-    const pnlRs = curPrice ? currentVal - invested : 0;
-    const pnlPct = curPrice && h.avgPrice > 0 ? ((curPrice / h.avgPrice) - 1) * 100 : null;
-
-    totalInvested += invested;
-    totalCurrent += currentVal;
-    if (pnlPct !== null) {
-      if (pnlPct >= 0) winners++;
-      else losers++;
-    }
-
-    const t1 = rec ? Number(rec.Target1_Price) : h.avgPrice * 1.15;
-    const sl = rec ? Number(rec.Stop_Loss_Price) : h.avgPrice * 0.90;
-
-    let action = "HOLD", status = "ACTIVE";
-    let rationale = rec ? rec.Rationale : "No recent signal — default +15% T1 / -10% SL";
-
-    if (curPrice && curPrice <= sl) {
-      action = "SELL"; status = "STOP HIT";
-      rationale = `Current ₹${fmtInt(curPrice)} <= Stop-Loss ₹${fmtInt(sl)} — cut loss.`;
-    } else if (curPrice && curPrice >= t1) {
-      action = "BOOK PROFIT"; status = "TARGET 1 HIT — TRAIL";
-      rationale = `Current ₹${fmtInt(curPrice)} >= Target 1 ₹${fmtInt(t1)} — book 40% & trail rest.`;
-    } else if (rec && normalizeAction(rec.Action) === "SELL") {
-      action = "SELL"; status = rec.Trade_Status || "BEARISH SIGNAL";
-    } else if (rec && (rec.Action === "STRONG BUY" || rec.Action === "BUY")) {
-      action = "BUY"; status = rec.Trade_Status;
-      rationale = `Held + ${rec.Action} signal (${rec.Score}/100).`;
-    } else if (pnlPct !== null && pnlPct < -12) {
-      action = "SELL"; status = "DRAWDOWN > 12%";
-    }
-
-    return {
-      Symbol: h.symbol,
-      Qty: Number(h.qty.toFixed(2)),
-      AvgBuy: h.avgPrice,
-      CurrentPrice: curPrice,
-      Invested: invested,
-      CurrentValue: currentVal,
-      PnlRs: pnlRs,
-      PnlPct: pnlPct,
-      ActiveSignal: rec ? `${rec["Signal Type"]} (${rec.Best_Horizon})` : "-",
-      Target1: t1,
-      StopLoss: sl,
-      Status: status,
-      Action: action,
-      Rationale: rationale
-    };
-  });
-
-  const totalPnl = totalCurrent - totalInvested;
-  const totalPnlPct = totalInvested > 0 ? ((totalCurrent / totalInvested) - 1) * 100 : 0;
-  const pnlCls = totalPnl >= 0 ? "positive" : "negative";
-
-  kpiEl.innerHTML = `
-    <div class="kpi-card"><div class="kpi-label">Invested</div><div class="kpi-val">₹${Math.round(totalInvested).toLocaleString("en-IN")}</div></div>
-    <div class="kpi-card"><div class="kpi-label">Current Value</div><div class="kpi-val">₹${Math.round(totalCurrent).toLocaleString("en-IN")}</div></div>
-    <div class="kpi-card"><div class="kpi-label">Overall P&amp;L</div><div class="kpi-val ${pnlCls}">${totalPnl >= 0 ? "+" : ""}₹${Math.round(totalPnl).toLocaleString("en-IN")} (${fmtPct(totalPnlPct, true)})</div></div>
-    <div class="kpi-card"><div class="kpi-label">Positions (W / L)</div><div class="kpi-val">${holdings.length} (${winners}W / ${losers}L)</div></div>
-  `;
-
-  if (window.innerWidth < 768) {
-    tableWrap.style.display = "none";
-    if (cardsWrap) cardsWrap.style.display = "grid";
-    renderPortfolioCards(rows);
-    return;
-  }
-
-  tableWrap.style.display = "block";
-  if (cardsWrap) cardsWrap.style.display = "none";
-
-  const columns = [
-    { title: "Symbol", field: "Symbol", frozen: true, width: 115 },
-    { title: "Action", field: "Action", width: 120, formatter: actionBadgeFormatter },
-    { title: "Live Status", field: "Status", width: 160, formatter: statusPillFormatter },
-    { title: "Qty", field: "Qty", width: 70, hozAlign: "right" },
-    { title: "Avg Buy ₹", field: "AvgBuy", width: 90, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
-    { title: "Current ₹", field: "CurrentPrice", width: 90, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
-    {
-      title: "P&L ₹",
-      field: "PnlRs",
-      width: 100,
-      hozAlign: "right",
-      formatter: c => {
-        const v = Math.round(c.getValue() || 0);
-        return `<span class="${v >= 0 ? "positive" : "negative"}">${v >= 0 ? "+" : ""}₹${v.toLocaleString("en-IN")}</span>`;
-      }
-    },
-    {
-      title: "P&L %",
-      field: "PnlPct",
-      width: 85,
-      hozAlign: "right",
-      formatter: c => {
-        const v = c.getValue();
-        if (v === null || v === undefined) return "-";
-        return `<span class="${v >= 0 ? "positive" : "negative"}">${fmtPct(v, true)}</span>`;
-      }
-    },
-    { title: "Target 1 ₹", field: "Target1", width: 90, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
-    { title: "Stop-Loss ₹", field: "StopLoss", width: 95, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
-    { title: "Active Signal", field: "ActiveSignal", width: 165 },
-    { title: "Rationale", field: "Rationale", width: 280 },
-    {
-      title: "",
-      field: "Symbol",
-      width: 75,
-      hozAlign: "center",
-      formatter: c => `<button class="link-btn" onclick="event.stopPropagation(); removeHolding('${c.getValue()}')">Remove</button>`
-    }
-  ];
-
-  if (portfolioTableInstance) {
-    portfolioTableInstance.replaceData(rows);
-  } else {
-    portfolioTableInstance = new Tabulator("#portfolioTable", {
-      data: rows,
-      columns,
-      layout: "fitData",
-      height: "58vh",
-      pagination: "local",
-      paginationSize: 25
-    });
-    portfolioTableInstance.on("rowClick", (e, row) => {
-      if (e.target && e.target.closest("button")) return;
-      openStockDrawer(row.getData().Symbol);
-    });
-  }
-}
+};
 
 /* ==========================================================
    Stock Detail Drawer + Position Size & Risk Calculator
    ========================================================== */
-function updatePositionCalculator(entry, sl, t1) {
-  const cap = parseFloat(document.getElementById("calcCapital")?.value || "1000000");
-  const riskPct = parseFloat(document.getElementById("calcRiskPct")?.value || "0.5");
+function _fmtRs(v) {
+  if (v === null || v === undefined || isNaN(Number(v))) return "-";
+  return "₹" + Math.round(Number(v)).toLocaleString("en-IN");
+}
+
+function _fmtSignedRs(v) {
+  if (v === null || v === undefined || isNaN(Number(v))) return "-";
+  const r = Math.round(Number(v));
+  return `${r >= 0 ? "+" : "-"}₹${Math.abs(r).toLocaleString("en-IN")}`;
+}
+
+function _parsePctVal(raw) {
+  if (raw === null || raw === undefined || raw === "" || raw === "-") return null;
+  const n = parseFloat(String(raw).replace(/[%,\s]/g, ""));
+  return isNaN(n) ? null : n;
+}
+
+function _computeSignalSummary(allSigs) {
+  if (!allSigs || !allSigs.length) return null;
+  const m1 = allSigs.map(s => _parsePctVal(s["1M Best %"])).filter(v => v !== null);
+  const m3 = allSigs.map(s => _parsePctVal(s["3M Best %"])).filter(v => v !== null);
+  const avg1M = m1.length ? m1.reduce((a, b) => a + b, 0) / m1.length : null;
+  const avg3M = m3.length ? m3.reduce((a, b) => a + b, 0) / m3.length : null;
+  return { count: allSigs.length, avg1M, avg3M };
+}
+
+function _buildRecReason(rec, p) {
+  if (rec.Rationale && String(rec.Rationale).trim() && String(rec.Rationale).trim() !== "-") {
+    return String(rec.Rationale).trim();
+  }
+  const age = rec.Days_Since_Signal !== undefined ? `${rec.Days_Since_Signal}d ago` : rec["Signal Date"];
+  const parts = [
+    `${rec["Signal Type"]} triggered ${age}`,
+    `Score ${p._Score}/100 (${p._ViewHorizon})`,
+    p._Status
+  ];
+  if (rec.Prob_Profit_Pct) parts.push(`Hist. win prob ${fmtPct(rec.Prob_Profit_Pct)}`);
+  return parts.join(" • ");
+}
+
+function updatePositionCalculator(entry, sl, t1, heldVal = 0) {
+  const capRaw = String(document.getElementById("calcCapital")?.value || "5000000").replace(/[^0-9.]/g, "");
+  const lossRaw = String(document.getElementById("calcMaxLoss")?.value || "5000").replace(/[^0-9.]/g, "");
+  const cap = Math.max(10000, parseFloat(capRaw) || 5000000);
+  const maxLossRs = Math.max(100, parseFloat(lossRaw) || 5000);
   const out = document.getElementById("calcOutput");
   if (!out) return;
 
-  const riskPerShare = Math.max(1, entry - sl);
-  const maxRiskRs = (cap * riskPct) / 100;
-  const qty = Math.max(1, Math.floor(maxRiskRs / riskPerShare));
+  const riskPerShare = Math.max(0.01, entry - sl);
+  const qtyByRisk = Math.floor(maxLossRs / riskPerShare);
+  const roomRs = Math.max(0, cap * 0.12 - heldVal);
+  const qtyByCap = entry > 0 ? Math.floor(roomRs / entry) : qtyByRisk;
+  const capped = heldVal > 0 ? qtyByCap < qtyByRisk : (qtyByCap > 0 && qtyByCap < qtyByRisk);
+  const qty = Math.max(0, heldVal > 0 ? Math.min(qtyByRisk, qtyByCap) : (qtyByCap > 0 ? Math.min(qtyByRisk, qtyByCap) : qtyByRisk));
+
   const invested = qty * entry;
-  const maxLoss = qty * (entry - sl);
-  const t1Profit = qty * (t1 - entry);
+  const allocPct = cap > 0 ? (invested / cap) * 100 : 0;
+  const actualLoss = qty * (entry - sl);
+  const riskPctCap = cap > 0 ? (actualLoss / cap) * 100 : 0;
+  const t1Profit = qty * Math.max(0, t1 - entry);
+  const survivalTrades = maxLossRs > 0 ? Math.floor((cap * 0.10) / maxLossRs) : 0;
 
   out.innerHTML = `
-    Buy <strong>${qty} shares</strong> (Invest <strong>₹${Math.round(invested).toLocaleString("en-IN")}</strong>)
-    • Max Loss: <span class="negative">-₹${Math.round(maxLoss).toLocaleString("en-IN")}</span>
-    • At T1: <span class="positive">+₹${Math.round(t1Profit).toLocaleString("en-IN")}</span>
+    <div>Buy <strong>${qty} shares</strong> (<strong>${_fmtRs(invested)}</strong> · ${allocPct.toFixed(1)}% of cap${capped ? ", capped at 12%" : ""})</div>
+    <div style="margin-top:3px;">Max Loss: <span class="negative">-${_fmtRs(actualLoss)}</span> (${riskPctCap.toFixed(2)}% of cap) • At T1: <span class="positive">+${_fmtRs(t1Profit)}</span></div>
+    <div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Survival cushion: <strong>${survivalTrades} consecutive full SLs</strong> before -10% portfolio drawdown</div>
   `;
   out.dataset.qty = String(qty);
   out.dataset.entry = String(entry);
@@ -870,22 +663,11 @@ function quickAddFromDrawer(symbol, btn) {
   const price = parseFloat(out?.dataset?.entry || "0");
   if (!symbol || isNaN(qty) || isNaN(price) || qty <= 0 || price <= 0) return;
 
-  const holdings = getLocalPortfolio();
-  const existing = holdings.find(h => h.symbol === symbol);
-  if (existing) {
-    const totalCost = existing.qty * existing.avgPrice + qty * price;
-    existing.qty += qty;
-    existing.avgPrice = totalCost / existing.qty;
-  } else {
-    holdings.push({
-      symbol,
-      qty,
-      totalCost: qty * price,
-      avgPrice: price,
-      lastDate: new Date().toISOString().slice(0, 10)
-    });
+  if (window.PortfolioEngine) {
+    const clean = window.PortfolioEngine.cleanSymbol(symbol);
+    const dt = new Date().toISOString().slice(0, 10);
+    window.PortfolioEngine.mergeTrades([{ id: `${clean}|${dt}|buy|${qty}|${price}`, symbol: clean, date: dt, type: "buy", qty, price }]);
   }
-  saveLocalPortfolio(holdings);
   if (btn) {
     btn.textContent = "✓ Added to Portfolio";
     setTimeout(() => { btn.textContent = "+ Add to My Portfolio"; }, 1800);
@@ -897,30 +679,32 @@ function quickAddFromDrawer(symbol, btn) {
 function generateStockReport(symbol) {
   const rec = cachedRecommendations.find(r => r.Symbol === symbol);
   const allSigs = (window.getAllSignalsRows ? window.getAllSignalsRows() : []).filter(r => r.Symbol === symbol);
-  const curPrice = cachedPriceMap[symbol] || (rec ? Number(rec["Current Price"]) : null);
+  const snap = window.PortfolioEngine
+    ? window.PortfolioEngine.getSymbolSnapshot(symbol, cachedRecommendations, cachedPriceMap)
+    : null;
+  const curPrice = cachedPriceMap[symbol]
+    || (rec ? Number(rec["Current Price"]) : null)
+    || (snap && snap.active ? snap.active.CurrentPrice : null)
+    || (snap && snap.closed ? snap.closed.currentPrice : null);
   const company = (rec && rec["Company Name"]) || (allSigs[0] && allSigs[0]["Company Name"]) || symbol;
   const todayStr = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 
-  let planHtml = "<p>No active recommendation in the last 12 months.</p>";
+  let planHtml = "<p>No active recommendation in the last 12 months. Portfolio rules use scientific defaults (-10% SL / +20% T1 for Swing, -15% SL / +30% T1 for LT).</p>";
   let horizonHtml = "";
+  let portfolioHtml = "";
   let sizingHtml = "";
 
   if (rec) {
     const p = projectRowForHorizon(rec, recState.horizon === "BEST" ? "BEST" : recState.horizon);
-    const cap = parseFloat(document.getElementById("calcCapital")?.value || "1000000");
-    const riskPct = parseFloat(document.getElementById("calcRiskPct")?.value || "0.5");
-    const entryP = Number(curPrice || p["Signal Price"]);
-    const qty = Math.max(1, Math.floor(((cap * riskPct) / 100) / Math.max(1, entryP - Number(p._StopLoss))));
-
     planHtml = `
       <table>
         <tr><th>Action</th><td><strong>${p._Action}</strong> (${p._Status})</td><th>Best Horizon</th><td>${p._ViewHorizon} (Max Hold ${p._MaxHold}d)</td></tr>
         <tr><th>Score</th><td>${p._Score} / 100</td><th>Win Probability</th><td>${fmtPct(rec.Prob_Profit_Pct)}</td></tr>
         <tr><th>Signal Date</th><td>${rec["Signal Date"]} (${rec["Signal Type"]})</td><th>Size Hint</th><td>${rec.Position_Size_Hint || "-"}</td></tr>
-        <tr><th>Entry Zone</th><td>₹${p._EntryZone}</td><th>Current Price</th><td>₹${fmtInt(curPrice)} (${fmtPct(rec["Return %"], true)})</td></tr>
+        <tr><th>Entry Zone</th><td>₹${p._EntryZone}</td><th>Current Price</th><td>${curPrice ? _fmtRs(curPrice) : "-"} (${fmtPct(rec["Return %"], true)})</td></tr>
         <tr><th>Target 1 (GTT)</th><td>₹${fmtInt(p._Target1)} (${fmtPct(p._ExpProfitPct, true)})</td><th>Stop-Loss (GTT)</th><td>₹${fmtInt(p._StopLoss)} (${fmtPct(p._ExpLossPct)})</td></tr>
         <tr><th>Trailing Stop</th><td>${fmtPct(p._TrailPct)}</td><th>Risk : Reward</th><td>${p._RR}</td></tr>
-        <tr><th>Exp Net Return</th><td>${fmtPct(p._ExpNet, true)}</td><th>Rationale</th><td>${rec.Rationale || "-"}</td></tr>
+        <tr><th>Exp Net Return</th><td>${fmtPct(p._ExpNet, true)}</td><th>Reasoning</th><td>${_buildRecReason(rec, p)}</td></tr>
       </table>
     `;
 
@@ -936,15 +720,58 @@ function generateStockReport(symbol) {
         </tbody>
       </table>
     `;
+  }
 
-    sizingHtml = `
-      <h3>Position Sizing (Capital ₹${Math.round(cap).toLocaleString("en-IN")} • Risk ${riskPct}%)</h3>
-      <p>Suggested Qty: <strong>${qty} shares</strong> • Investment: <strong>₹${Math.round(qty * entryP).toLocaleString("en-IN")}</strong> • Max Loss at SL: <strong>-₹${Math.round(qty * (entryP - Number(p._StopLoss))).toLocaleString("en-IN")}</strong> • Profit at T1: <strong>+₹${Math.round(qty * (Number(p._Target1) - entryP)).toLocaleString("en-IN")}</strong></p>
+  if (snap && snap.hasPosition) {
+    const a = snap.active;
+    const c = snap.closed;
+    portfolioHtml = `
+      <h3>Portfolio Position</h3>
+      <table>
+        <tr>
+          <th>Net Stock P&amp;L</th><td><strong>${_fmtSignedRs(snap.netPnl)}</strong></td>
+          <th>Unrealized</th><td>${a && a.PnlRs !== null ? `${_fmtSignedRs(a.PnlRs)} (${fmtPct(a.PnlPct, true)})` : "-"}</td>
+          <th>Realized</th><td>${c ? `${_fmtSignedRs(c.realizedPnl)} (${fmtPct(c.realizedPct, true)})` : "-"}</td>
+          <th>Dividends</th><td>${snap.dividends > 0 ? _fmtSignedRs(snap.dividends) : "₹0"}</td>
+        </tr>
+      </table>
+      ${a ? `
+        <table>
+          <tr><th>Active Verdict</th><td><strong>${a.Action}</strong> (${a.Status})</td><th>Mode / Hold</th><td>${a.Mode} • ${a.HoldRemaining}</td></tr>
+          <tr><th>Qty &amp; Avg Buy</th><td>${a.Qty} sh @ ${_fmtRs(a.AvgBuy)} (Cost ${_fmtRs(a.Invested)})</td><th>Current Price</th><td>${a.HasLtp ? `${_fmtRs(a.CurrentPrice)} (${snap.priceSource})` : "No LTP"} • Wt ${fmtPct(a.WeightPct)}</td></tr>
+          <tr><th>Target 1 / SL</th><td>T1 ${_fmtRs(a.Target1)} • SL ${_fmtRs(a.StopLoss)}</td><th>Reasoning</th><td>${a.ExecHint}</td></tr>
+        </table>
+      ` : ""}
+      ${c ? `<p><strong>Sold-Off History:</strong> Sold ${Number(c.qtySold.toFixed(2))} sh @ ${_fmtRs(c.avgExit)} (Buy ${_fmtRs(c.avgBuy)}) • Realized ${_fmtSignedRs(c.realizedPnl)} (${fmtPct(c.realizedPct, true)}) • ${c.holdDays}d held${c.postExitPct !== null ? ` • Post-Exit: ${c.postExitLabel} (${fmtPct(c.postExitPct, true)})` : ""}</p>` : ""}
     `;
   }
 
+  const pForCalc = rec ? projectRowForHorizon(rec, recState.horizon === "BEST" ? "BEST" : recState.horizon) : null;
+  const calcEntry = Number(curPrice || (pForCalc && pForCalc["Signal Price"]) || (snap?.active?.AvgBuy) || 0);
+  const calcSl = Number((pForCalc && pForCalc._StopLoss) || (snap?.active?.StopLoss) || 0);
+  const calcT1 = Number((pForCalc && pForCalc._Target1) || (snap?.active?.Target1) || 0);
+
+  if (calcEntry > 0 && calcSl > 0 && calcEntry > calcSl) {
+    const capRaw = String(document.getElementById("calcCapital")?.value || String(snap?.capital || 5000000)).replace(/[^0-9.]/g, "");
+    const lossRaw = String(document.getElementById("calcMaxLoss")?.value || "5000").replace(/[^0-9.]/g, "");
+    const cap = Math.max(10000, parseFloat(capRaw) || 5000000);
+    const maxLossRs = Math.max(100, parseFloat(lossRaw) || 5000);
+    const heldVal = snap?.active ? snap.active.CurrentValue : 0;
+    const qtyByRisk = Math.floor(maxLossRs / Math.max(0.01, calcEntry - calcSl));
+    const qtyByCap = Math.floor(Math.max(0, cap * 0.12 - heldVal) / calcEntry);
+    const qty = Math.max(0, heldVal > 0 ? Math.min(qtyByRisk, qtyByCap) : (qtyByCap > 0 ? Math.min(qtyByRisk, qtyByCap) : qtyByRisk));
+    const survival = Math.floor((cap * 0.10) / maxLossRs);
+
+    sizingHtml = `
+      <h3>Risk Calculator (Capital ${_fmtRs(cap)} • Max Loss ${_fmtRs(maxLossRs)}/trade)</h3>
+      <p>Suggested Qty: <strong>${qty} shares</strong> • Investment: <strong>${_fmtRs(qty * calcEntry)}</strong> (${((qty * calcEntry / cap) * 100).toFixed(1)}% of cap) • Max Loss at SL: <strong>-${_fmtRs(qty * (calcEntry - calcSl))}</strong> • Profit at T1: <strong>+${_fmtRs(qty * Math.max(0, calcT1 - calcEntry))}</strong> • Survival Cushion: <strong>${survival} consecutive full SLs</strong> before -10% drawdown.</p>
+    `;
+  }
+
+  const sigSummary = _computeSignalSummary(allSigs);
   const histHtml = allSigs.length ? `
-    <h3>Signal History (2024+)</h3>
+    <h3>Past Signals (2024+)</h3>
+    <p>${sigSummary.count} signals since 2024${sigSummary.avg1M !== null ? ` • Avg 1M Best: <strong>${fmtPct(sigSummary.avg1M, true)}</strong>` : ""}${sigSummary.avg3M !== null ? ` • Avg 3M Best: <strong>${fmtPct(sigSummary.avg3M, true)}</strong>` : ""}</p>
     <table>
       <thead><tr><th>Date</th><th>Signal Type</th><th>Signal ₹</th><th>Current %</th><th>1M Best %</th><th>3M Best %</th><th>Max DD %</th></tr></thead>
       <tbody>
@@ -972,11 +799,12 @@ function generateStockReport(symbol) {
       <div><h1>${symbol} — ${company}</h1><div>Generated: ${todayStr}</div></div>
       <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
     </div>
-    <h3>Active Trade Plan</h3>
+    <h3>Recommendation</h3>
     ${planHtml}
     ${horizonHtml}
-    ${sizingHtml}
+    ${portfolioHtml}
     ${histHtml}
+    ${sizingHtml}
     <div class="disc">Educational &amp; research use only. Not SEBI-registered investment advice. Verify prices and liquidity before placing orders.</div>
   </body></html>`);
   win.document.close();
@@ -986,7 +814,13 @@ function openStockDrawer(symbol) {
   drawerCurrentSymbol = symbol;
   const rec = cachedRecommendations.find(r => r.Symbol === symbol);
   const allSigs = (window.getAllSignalsRows ? window.getAllSignalsRows() : []).filter(r => r.Symbol === symbol);
-  const curPrice = cachedPriceMap[symbol] || (rec ? Number(rec["Current Price"]) : null);
+  const snap = window.PortfolioEngine
+    ? window.PortfolioEngine.getSymbolSnapshot(symbol, cachedRecommendations, cachedPriceMap)
+    : null;
+  const curPrice = cachedPriceMap[symbol]
+    || (rec ? Number(rec["Current Price"]) : null)
+    || (snap && snap.active ? snap.active.CurrentPrice : null)
+    || (snap && snap.closed ? snap.closed.currentPrice : null);
   const company = (rec && rec["Company Name"]) || (allSigs[0] && allSigs[0]["Company Name"]) || symbol;
 
   const watchlist = getWatchlist();
@@ -1000,22 +834,25 @@ function openStockDrawer(symbol) {
   starBtn.setAttribute("data-sym", symbol);
   starBtn.onclick = e => toggleWatchlist(symbol, e);
 
+  // Header badge: Engine signal only (unchanged)
   const badgeEl = document.getElementById("drawerActionBadge");
   badgeEl.innerHTML = rec ? actionBadgeFormatter(rec.Action) : "";
 
   const body = document.getElementById("drawerBody");
   let html = "";
 
-  if (rec) {
-    const p = projectRowForHorizon(rec, recState.horizon === "BEST" ? "BEST" : recState.horizon);
+  // SECTION 1: Recommendation
+  const p = rec ? projectRowForHorizon(rec, recState.horizon === "BEST" ? "BEST" : recState.horizon) : null;
+  if (rec && p) {
     const dotPct = computeRangeDotPct(curPrice, p._StopLoss, p._Target1);
-    const entryP = Number(curPrice || p["Signal Price"]);
+    const reasonText = _buildRecReason(rec, p);
+    const horizonsOpenAttr = snap && snap.active ? "" : " open";
 
     html += `
       <div class="drawer-section">
-        <h4>Active Plan (${p._ViewHorizon} • Score ${p._Score}/100)</h4>
+        <h4>Recommendation (${p._ViewHorizon} • Score ${p._Score}/100)</h4>
         <div class="card-metrics">
-          <div><div class="card-metric-label">Current ₹</div><strong>₹${fmtInt(curPrice)}</strong></div>
+          <div><div class="card-metric-label">Current ₹</div><strong>${curPrice ? _fmtRs(curPrice) : "-"}</strong></div>
           <div><div class="card-metric-label">Entry Zone</div><strong>₹${p._EntryZone}</strong></div>
           <div><div class="card-metric-label">Exp Net</div><strong class="${p._ExpNet >= 0 ? "positive" : "negative"}">${fmtPct(p._ExpNet, true)}</strong></div>
         </div>
@@ -1032,47 +869,143 @@ function openStockDrawer(symbol) {
         <div style="margin-top:4px;font-size:11.5px;color:var(--text-secondary)">
           Win Prob: <strong>${fmtPct(rec.Prob_Profit_Pct)}</strong> • Size: <strong>${rec.Position_Size_Hint || "-"}</strong>
         </div>
-      </div>
-
-      <div class="drawer-section">
-        <h4>Timeframe Comparison</h4>
-        <table class="mini-table">
-          <thead><tr><th>Horizon</th><th>Score</th><th>Action</th><th>T1 ₹</th><th>SL ₹</th></tr></thead>
-          <tbody>
-            ${["2W", "1M", "3M"].map(hk => {
-              const ph = projectRowForHorizon(rec, hk);
-              return `<tr><td><strong>${hk}</strong></td><td>${ph._Score}</td><td>${ph._Action}</td><td>₹${fmtInt(ph._Target1)}</td><td>₹${fmtInt(ph._StopLoss)}</td></tr>`;
-            }).join("")}
-          </tbody>
-        </table>
-      </div>
-
-      <div class="drawer-section">
-        <h4>Position Size &amp; Risk Calculator</h4>
-        <div class="calc-grid">
-          <label>Capital (₹)<input id="calcCapital" type="number" value="1000000" min="1000" step="10000" /></label>
-          <label>Max Risk %<input id="calcRiskPct" type="number" value="0.5" min="0.25" max="5" step="0.25" /></label>
-        </div>
-        <div id="calcOutput" style="font-size:12px;"></div>
-        <button class="drawer-btn drawer-btn-full" onclick="quickAddFromDrawer('${symbol}', this)">+ Add to My Portfolio</button>
+        <div class="drawer-reason">${reasonText}</div>
+        <details style="margin-top:8px;"${horizonsOpenAttr}>
+          <summary style="cursor:pointer;font-size:11.5px;font-weight:600;color:var(--text-secondary);">Timeframe Comparison (2W / 1M / 3M)</summary>
+          <table class="mini-table" style="margin-top:6px;">
+            <thead><tr><th>Horizon</th><th>Score</th><th>Action</th><th>T1 ₹</th><th>SL ₹</th></tr></thead>
+            <tbody>
+              ${["2W", "1M", "3M"].map(hk => {
+                const ph = projectRowForHorizon(rec, hk);
+                return `<tr><td><strong>${hk}</strong></td><td>${ph._Score}</td><td>${ph._Action}</td><td>₹${fmtInt(ph._Target1)}</td><td>₹${fmtInt(ph._StopLoss)}</td></tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </details>
       </div>
     `;
-
-    setTimeout(() => {
-      updatePositionCalculator(entryP, Number(p._StopLoss), Number(p._Target1));
-      document.getElementById("calcCapital")?.addEventListener("input", () => updatePositionCalculator(entryP, Number(p._StopLoss), Number(p._Target1)));
-      document.getElementById("calcRiskPct")?.addEventListener("input", () => updatePositionCalculator(entryP, Number(p._StopLoss), Number(p._Target1)));
-    }, 0);
+  } else {
+    html += `
+      <div class="drawer-section">
+        <h4>Recommendation</h4>
+        <div style="font-size:12px;color:var(--text-secondary);">
+          No active signal in the last 12 months. Portfolio rules use scientific defaults (-10% SL / +20% T1 for Swing, -15% SL / +30% T1 for LT).
+        </div>
+      </div>
+    `;
   }
 
+  // SECTION 2: Portfolio Position (when held or previously traded)
+  if (snap && snap.hasPosition) {
+    const a = snap.active;
+    const c = snap.closed;
+    const netCls = snap.netPnl >= 0 ? "positive" : "negative";
+    const netParts = [
+      a && a.PnlRs !== null ? `Unreal ${_fmtSignedRs(a.PnlRs)}` : "",
+      c ? `Real ${_fmtSignedRs(c.realizedPnl)}` : "",
+      snap.dividends > 0 ? `Div +${_fmtRs(snap.dividends)}` : ""
+    ].filter(Boolean).join(" · ");
+
+    let activeHtml = "";
+    if (a) {
+      const posDot = a.HasLtp ? computeRangeDotPct(a.CurrentPrice, a.StopLoss, a.Target1) : 50;
+      const ltpTag = snap.priceSource === "DB" ? "DB" : (snap.priceSource === "CSV" ? "CSV" : "");
+      activeHtml = `
+        <div class="drawer-verdict-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+            <div>${actionBadgeFormatter(a.Action)} <span style="font-size:11.5px;color:var(--text-secondary);">${a.Status}</span></div>
+            <button class="link-btn" onclick="window.PortfolioEngine && window.PortfolioEngine.openEditModal('${symbol}')">Edit</button>
+          </div>
+          <div style="font-size:12px;color:var(--text-primary);">${a.ExecHint}</div>
+        </div>
+        <div class="card-metrics" style="margin-top:8px;">
+          <div><div class="card-metric-label">Qty @ Avg</div><strong>${a.Qty} @ ₹${fmtInt(a.AvgBuy)}</strong></div>
+          <div><div class="card-metric-label">Now ${ltpTag ? `(${ltpTag})` : ""}</div><strong>${a.HasLtp ? _fmtRs(a.CurrentPrice) : '<span style="color:var(--text-secondary)">No LTP</span>'}</strong></div>
+          <div><div class="card-metric-label">Unreal P&amp;L</div><strong class="${a.PnlRs === null ? "" : (a.PnlRs >= 0 ? "positive" : "negative")}">${a.PnlRs !== null ? `${_fmtSignedRs(a.PnlRs)} (${fmtPct(a.PnlPct, true)})` : "-"}</strong></div>
+        </div>
+        ${a.HasLtp ? `
+          <div class="range-bar-wrap">
+            <div class="range-bar-labels">
+              <span class="negative">SL ${_fmtRs(a.StopLoss)}</span>
+              <span class="positive">T1 ${_fmtRs(a.Target1)}</span>
+            </div>
+            <div class="range-bar"><div class="range-dot" style="left:${posDot}%"></div></div>
+          </div>
+        ` : ""}
+        <div style="margin-top:6px;font-size:11.5px;color:var(--text-secondary);">
+          Weight <strong>${fmtPct(a.WeightPct)}</strong> • Mode <strong>${a.Mode}</strong> • ${a.HoldRemaining}
+        </div>
+      `;
+    }
+
+    const closedHtml = c ? `
+      <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);font-size:12px;color:var(--text-secondary);">
+        <strong>Sold-Off:</strong> ${Number(c.qtySold.toFixed(2))} sh @ ${_fmtRs(c.avgExit)} (Buy ${_fmtRs(c.avgBuy)}) •
+        <span class="${c.realizedPnl >= 0 ? "positive" : "negative"}">${_fmtSignedRs(c.realizedPnl)} (${fmtPct(c.realizedPct, true)})</span> • ${c.holdDays}d held
+        ${c.postExitPct !== null ? `• ${c.postExitLabel} (${fmtPct(c.postExitPct, true)})` : ""}
+      </div>
+    ` : "";
+
+    html += `
+      <div class="drawer-section">
+        <h4>Portfolio Position</h4>
+        <div class="drawer-pnl-strip">
+          <div><span style="font-size:11px;color:var(--text-secondary);">Total Stock P&amp;L</span><br><strong class="${netCls}" style="font-size:14px;">${_fmtSignedRs(snap.netPnl)}</strong></div>
+          <div style="font-size:11.5px;color:var(--text-secondary);text-align:right;">${netParts}</div>
+        </div>
+        ${activeHtml}
+        ${closedHtml}
+      </div>
+    `;
+  }
+
+  // SECTION 3: Past Signals
   if (allSigs.length) {
-    const items = allSigs.slice(0, 6).map(s => `
+    const sum = _computeSignalSummary(allSigs);
+    const items = allSigs.slice(0, 5).map(s => `
       <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px;">
         <span><strong>${s["Signal Type"]}</strong> (${s["Signal Date"]})</span>
         <span>Now ${s["Current Return %"] ?? "-"} • 3M ${s["3M Best %"] ?? "-"}</span>
       </div>
     `).join("");
-    html += `<div class="drawer-section"><h4>Recent Signal History (2024+)</h4>${items}</div>`;
+    html += `
+      <div class="drawer-section">
+        <h4>Past Signals (2024+)</h4>
+        <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:6px;">
+          <strong>${sum.count}</strong> signal(s)${sum.avg1M !== null ? ` • Avg 1M: <strong>${fmtPct(sum.avg1M, true)}</strong>` : ""}${sum.avg3M !== null ? ` • Avg 3M: <strong>${fmtPct(sum.avg3M, true)}</strong>` : ""}
+        </div>
+        ${items}
+      </div>
+    `;
+  }
+
+  // SECTION 4: Risk Calculator (collapsible)
+  const calcEntry = Number(curPrice || (p && p["Signal Price"]) || (snap?.active?.AvgBuy) || 0);
+  const calcSl = Number((p && p._StopLoss) || (snap?.active?.StopLoss) || 0);
+  const calcT1 = Number((p && p._Target1) || (snap?.active?.Target1) || 0);
+  const hasCalc = calcEntry > 0 && calcSl > 0 && calcEntry > calcSl;
+
+  if (hasCalc) {
+    const defaultCap = Math.round(snap?.capital || 5000000).toLocaleString("en-IN");
+    const heldVal = snap?.active ? snap.active.CurrentValue : 0;
+    const calcOpenAttr = snap && snap.active ? "" : " open";
+    html += `
+      <details class="drawer-section"${calcOpenAttr}>
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text-secondary);">Risk Calculator (Max Loss ₹5,000/trade)</summary>
+        <div class="calc-grid" style="margin-top:8px;">
+          <label>Capital (₹)<input id="calcCapital" type="text" inputmode="numeric" value="${defaultCap}" /></label>
+          <label>Max Loss / Trade (₹)<input id="calcMaxLoss" type="text" inputmode="numeric" value="5,000" /></label>
+        </div>
+        <div id="calcOutput" style="font-size:12px;"></div>
+        <button class="drawer-btn drawer-btn-full" onclick="quickAddFromDrawer('${symbol}', this)">+ Add to My Portfolio</button>
+      </details>
+    `;
+
+    setTimeout(() => {
+      updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal);
+      document.getElementById("calcCapital")?.addEventListener("input", () => updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal));
+      document.getElementById("calcMaxLoss")?.addEventListener("input", () => updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal));
+    }, 0);
   }
 
   const kiteToken = cachedKiteMap[symbol];
@@ -1114,7 +1047,6 @@ window.closeStockDrawer = closeStockDrawer;
 window.quickAddFromDrawer = quickAddFromDrawer;
 window.generateStockReport = generateStockReport;
 window.toggleWatchlist = toggleWatchlist;
-window.removeHolding = removeHolding;
 window.switchView = switchView;
 window.openDisclaimerModal = openDisclaimerModal;
 window.closeDisclaimerModal = closeDisclaimerModal;
@@ -1156,6 +1088,47 @@ document.addEventListener("DOMContentLoaded", () => {
       if (sigInput) sigInput.value = val;
       window.refreshAllSignalsView();
     }
+    if (activeView === "portfolio" && window.PortfolioEngine) {
+      const pInput = document.getElementById("portfolioSearchInput");
+      if (pInput) pInput.value = val;
+      window.PortfolioEngine.setSearch(val);
+      renderPortfolioView();
+    }
+  });
+
+  document.getElementById("portfolioCapitalInput")?.addEventListener("change", e => {
+    if (window.PortfolioEngine) {
+      const cleaned = String(e.target.value || "").replace(/[^0-9]/g, "");
+      const val = parseInt(cleaned, 10);
+      if (!isNaN(val) && val >= 10000) {
+        const meta = window.PortfolioEngine.getMeta();
+        meta.capital = val;
+        window.PortfolioEngine.saveMeta(meta);
+        e.target.value = Math.round(val).toLocaleString("en-IN");
+        renderPortfolioView();
+      }
+    }
+  });
+
+  document.getElementById("toggleManualAddBtn")?.addEventListener("click", () => {
+    const drawer = document.getElementById("manualAddDrawer");
+    if (drawer) {
+      drawer.style.display = drawer.style.display === "none" ? "flex" : "none";
+    }
+  });
+
+  bindPillGroup("portfolioScopeSelector", "data-pscope", val => {
+    if (window.PortfolioEngine) {
+      window.PortfolioEngine.setScope(val);
+      renderPortfolioView();
+    }
+  });
+
+  bindPillGroup("portfolioActionSelector", "data-paction", val => {
+    if (window.PortfolioEngine) {
+      window.PortfolioEngine.setAction(val);
+      renderPortfolioView();
+    }
   });
 
   document.getElementById("downloadCSV")?.addEventListener("click", () => {
@@ -1163,8 +1136,8 @@ document.addEventListener("DOMContentLoaded", () => {
       recTableInstance.download("csv", "stock_recommendations.csv");
     } else if (activeView === "signals" && window.getSignalsTabulator && window.getSignalsTabulator()) {
       window.getSignalsTabulator().download("csv", "stock_signals.csv");
-    } else if (activeView === "portfolio" && portfolioTableInstance) {
-      portfolioTableInstance.download("csv", "my_portfolio_alerts.csv");
+    } else if (activeView === "portfolio" && window.PortfolioEngine && window.PortfolioEngine.getTabulator()) {
+      window.PortfolioEngine.getTabulator().download("csv", "my_portfolio_execution.csv");
     }
   });
 
@@ -1192,43 +1165,58 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("portfolioFileInput")?.addEventListener("change", async e => {
     const files = Array.from(e.target.files || []);
-    let allTrades = [];
+    if (!window.PortfolioEngine) return;
+    await window.PortfolioEngine.loadIsinMap();
     for (const f of files) {
       const text = await f.text();
-      allTrades = allTrades.concat(parseTradebookCSV(text));
+      const parsed = window.PortfolioEngine.parseNormalizedCSV(text);
+      if (parsed.kind === "TRADES") {
+        window.PortfolioEngine.mergeTrades(parsed.rows);
+        if (Array.isArray(parsed.dividends) && parsed.dividends.length) {
+          window.PortfolioEngine.mergeDividends(parsed.dividends);
+        }
+        if (parsed.csvPrices && Object.keys(parsed.csvPrices).length) {
+          window.PortfolioEngine.mergeCsvPrices(parsed.csvPrices);
+        }
+      } else if (parsed.kind === "DIVIDEND") {
+        window.PortfolioEngine.mergeDividends(parsed.rows);
+      } else if (parsed.kind === "NEEDS_MAPPER") {
+        window.PortfolioEngine.openCsvMapper(parsed.rows, parsed.headers, () => window.refreshPortfolioTab());
+      }
     }
-    const holdings = aggregateHoldings(allTrades);
-    saveLocalPortfolio(holdings);
-    renderPortfolioView();
-    if (dbLoaded && activeView === "recommendations") renderRecommendations();
+    e.target.value = "";
+    window.refreshPortfolioTab();
+  });
+
+  document.getElementById("backupExportBtn")?.addEventListener("click", () => {
+    window.PortfolioEngine?.exportBackupJSON();
+  });
+
+  document.getElementById("backupImportInput")?.addEventListener("change", async e => {
+    const f = e.target.files?.[0];
+    if (!f || !window.PortfolioEngine) return;
+    const text = await f.text();
+    window.PortfolioEngine.importBackupJSON(text, () => window.refreshPortfolioTab());
+    e.target.value = "";
   });
 
   document.getElementById("clearPortfolioBtn")?.addEventListener("click", () => {
-    localStorage.removeItem(PORTFOLIO_STORAGE_KEY);
-    renderPortfolioView();
-    if (dbLoaded && activeView === "recommendations") renderRecommendations();
+    window.PortfolioEngine?.clearAll();
+    window.refreshPortfolioTab();
   });
 
   document.getElementById("manualAddForm")?.addEventListener("submit", e => {
     e.preventDefault();
-    const sym = document.getElementById("manualSym").value.trim().toUpperCase();
+    if (!window.PortfolioEngine) return;
+    const sym = window.PortfolioEngine.cleanSymbol(document.getElementById("manualSym").value);
     const qty = parseFloat(document.getElementById("manualQty").value);
     const price = parseFloat(document.getElementById("manualPrice").value);
     if (!sym || isNaN(qty) || isNaN(price) || qty <= 0 || price <= 0) return;
 
-    const holdings = getLocalPortfolio();
-    const existing = holdings.find(h => h.symbol === sym);
-    if (existing) {
-      const totalCost = existing.qty * existing.avgPrice + qty * price;
-      existing.qty += qty;
-      existing.avgPrice = totalCost / existing.qty;
-    } else {
-      holdings.push({ symbol: sym, qty, totalCost: qty * price, avgPrice: price, lastDate: new Date().toISOString().slice(0, 10) });
-    }
-    saveLocalPortfolio(holdings);
+    const dt = new Date().toISOString().slice(0, 10);
+    window.PortfolioEngine.mergeTrades([{ id: `${sym}|${dt}|buy|${qty}|${price}`, symbol: sym, date: dt, type: "buy", qty, price }]);
     e.target.reset();
-    renderPortfolioView();
-    if (dbLoaded && activeView === "recommendations") renderRecommendations();
+    window.refreshPortfolioTab();
   });
 
   // Load DB immediately for default Recommendations tab

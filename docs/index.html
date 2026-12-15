@@ -21,7 +21,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=11" />
+  <link rel="stylesheet" href="style.css?v=14" />
 </head>
 
 <body>
@@ -217,34 +217,72 @@
          VIEW 3: MY PORTFOLIO (100% BROWSER-LOCAL, ZERO PRELOAD)
          ===================================================== -->
     <section id="portfolioView" class="view-section" style="display:none;">
-      <div class="portfolio-bar">
-        <div class="portfolio-info">
-          <strong>🔒 100% Private Portfolio (On-Device Only):</strong>
-          <span id="portfolioStatus">No CSV uploaded yet. Upload transactions or add holdings manually below — nothing ever leaves your browser.</span>
+      <div class="portfolio-bar portfolio-bar-compact">
+        <div class="portfolio-info" style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+          <span>🔒 <strong>Private</strong> <span id="portfolioStatus">No CSV uploaded yet.</span></span>
+          <label class="cap-inline">
+            <span>Capital ₹</span>
+            <input id="portfolioCapitalInput" type="text" inputmode="numeric" value="50,00,000" />
+          </label>
         </div>
         <div class="portfolio-actions">
           <label class="upload-btn">
-            Upload Transactions CSV
+            Upload CSV
             <input type="file" id="portfolioFileInput" accept=".csv" multiple style="display:none;" />
           </label>
-          <button id="clearPortfolioBtn" class="clear-btn" style="display:none;">Clear Local Portfolio</button>
+          <button id="backupExportBtn" class="icon-btn" title="Download JSON Backup">💾 Backup</button>
+          <label class="icon-btn" title="Restore JSON Backup" style="cursor:pointer;">
+            📂 Restore
+            <input type="file" id="backupImportInput" accept=".json" style="display:none;" />
+          </label>
+          <button id="toggleManualAddBtn" class="icon-btn" type="button">+ Add</button>
+          <button id="clearPortfolioBtn" class="clear-btn" style="display:none;">Clear</button>
         </div>
       </div>
 
-      <form id="manualAddForm" class="manual-add-form">
-        <span class="control-label">+ Quick Add Holding:</span>
-        <input id="manualSym" type="text" placeholder="Symbol (e.g. RELIANCE)" required />
-        <input id="manualQty" type="number" step="any" min="0.01" placeholder="Qty" required />
-        <input id="manualPrice" type="number" step="any" min="0.01" placeholder="Avg Buy ₹" required />
-        <button type="submit" class="primary-btn">Add</button>
-      </form>
+      <div id="manualAddDrawer" class="manual-add-form" style="display:none;">
+        <form id="manualAddForm" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%;">
+          <span class="control-label">+ Quick Add:</span>
+          <input id="manualSym" type="text" placeholder="Symbol (e.g. RELIANCE)" required />
+          <input id="manualQty" type="number" step="any" min="0.01" placeholder="Qty" required style="width:90px;" />
+          <input id="manualPrice" type="number" step="any" min="0.01" placeholder="Avg Buy ₹" required style="width:110px;" />
+          <button type="submit" class="primary-btn">Add</button>
+        </form>
+      </div>
 
+      <div id="portfolioCapitalBar" class="capital-bar-panel" style="display:none;"></div>
+      <details id="portfolioUrgentStrip" class="urgent-strip guide-panel" style="display:none;"></details>
       <div id="portfolioKpis" class="kpi-grid" style="display:none;"></div>
 
+      <div class="toolbar-panel">
+        <div class="control-group">
+          <span class="control-label">Show</span>
+          <div id="portfolioScopeSelector" class="pill-group">
+            <button data-pscope="ACTIVE" class="active">Active Only</button>
+            <button data-pscope="SOLD">Sold-Off</button>
+            <button data-pscope="ALL">All</button>
+          </div>
+        </div>
+        <div class="control-group">
+          <span class="control-label">Action</span>
+          <div id="portfolioActionSelector" class="pill-group">
+            <button data-paction="ALL" class="active">All</button>
+            <button data-paction="EXIT">Exit</button>
+            <button data-paction="BOOK PROFIT">Book Profit</button>
+            <button data-paction="REDUCE">Reduce</button>
+            <button data-paction="PYRAMID">Pyramid / Add</button>
+            <button data-paction="HOLD">Hold</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="unmatchedSellsNotice" class="regime-banner regime-cold" style="display:none;"></div>
+      <details id="portfolioForensicsPanel" class="guide-panel" style="display:none;"></details>
+
       <div id="portfolioEmptyState" class="empty-portfolio-card">
-        <h3>Track Your Holdings Privately</h3>
+        <h3>Your Portfolio Execution Command Center</h3>
         <p>Zero personal data is preloaded or stored on any server. Your trades live exclusively in your browser's <code>localStorage</code>.</p>
-        <p>Upload a Zerodha Tradebook CSV (<code>symbol, trade_date, trade_type, quantity, price</code>) or use <strong>+ Quick Add Holding</strong> above.</p>
+        <p>Upload any broker CSV (Zerodha Tradebook/Holdings, Groww, Upstox, Angel One, Dividend CSV, or custom CSV) — multiple FY CSVs merge automatically without overwriting.</p>
       </div>
 
       <div id="portfolioTableContainer" class="table-wrap" style="display:none;">
@@ -321,11 +359,56 @@
     </div>
   </div>
 
+  <!-- CSV Column Mapper Modal (Fallback for Custom CSVs) -->
+  <div id="csvMapperModal" class="modal-backdrop" onclick="if(event.target===this) this.classList.remove('open')">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Map CSV Columns</h3>
+        <button class="icon-btn" onclick="document.getElementById('csvMapperModal').classList.remove('open')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p>Match your CSV columns so we can import it cleanly:</p>
+        <div class="mapper-grid">
+          <label>Symbol *<select id="mapSym"></select></label>
+          <label>Quantity *<select id="mapQty"></select></label>
+          <label>Price / Avg Cost *<select id="mapPrice"></select></label>
+          <label>Buy / Sell Type<select id="mapType"></select></label>
+          <label>Trade Date<select id="mapDate"></select></label>
+        </div>
+        <button class="primary-btn" style="width:100%;margin-top:12px" onclick="window.PortfolioEngine.applyCsvMapper(() => window.refreshPortfolioTab && window.refreshPortfolioTab())">Import Mapped CSV</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit Holding Modal (Split / Qty / Swing-LT Override) -->
+  <div id="editHoldingModal" class="modal-backdrop" onclick="if(event.target===this) this.classList.remove('open')">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Edit Holding — <span id="editSymTitle"></span></h3>
+        <button class="icon-btn" onclick="document.getElementById('editHoldingModal').classList.remove('open')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="mapper-grid">
+          <label>Quantity<input id="editQtyInput" type="number" step="any" min="0.01" /></label>
+          <label>Avg Buy ₹<input id="editAvgInput" type="number" step="any" min="0.01" /></label>
+          <label>Holding Style
+            <select id="editModeSelect">
+              <option value="SWING">Swing / Positional (90d)</option>
+              <option value="LT">Long-Term (1Y+ / LTCG)</option>
+            </select>
+          </label>
+        </div>
+        <button class="primary-btn" style="width:100%;margin-top:12px" onclick="window.PortfolioEngine.saveEditModal(() => window.refreshPortfolioTab && window.refreshPortfolioTab())">Save Changes</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts -->
   <script src="queries.js?v=7"></script>
   <script src="db.js?v=1"></script>
+  <script src="portfolio.js?v=8"></script>
   <script src="script.js?v=6"></script>
-  <script src="recommendations.js?v=18"></script>
+  <script src="recommendations.js?v=23"></script>
 
 </body>
 </html>
