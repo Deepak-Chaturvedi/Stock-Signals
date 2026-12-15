@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.12] - 2026-12-15
+
+### Added
+- **My Portfolio Execution Command Center (`docs/portfolio.js`, `docs/index.html`, `docs/style.css`):** 100% browser-local portfolio tracker with universal CSV upload + Column Mapper, true FIFO Active vs. Sold-Off accounting (same-day buy-before-sell ordering & deterministic partial-fill deduplication), ₹50,00,000 comma-formatted capital allocator, scope-aware KPIs (`Active Only` / `Sold-Off` / `All` including All-Time Invested, Realized, Unrealized & Dividends), collapsible Action Needed Today strip, CSV LTP fallback + honest `No LTP` state, and JSON Backup/Restore.
+- **ISIN Auto-Resolver (`src/build_isin_map.py`, `docs/isin_map.json`, `docs/portfolio.js`):** 5,489-ISIN NSE/BSE + historical `STOCK_DETAILS` lookup with 9-character Indian equity prefix fallback for post-split ISINs, plus ValueResearch split/bonus/dividend/demerger parsing.
+- **Stock 360° Right Drawer & PDF Report (`docs/recommendations.js`, `docs/portfolio.js`):** Holistic drawer across Recommendations, All Signals, and My Portfolio (`Recommendation` → `Portfolio Position` with total stock P&L → `Past Signals` → collapsible `Risk Calculator` with ₹50L capital & ₹5,000 max loss/trade survival cushion) and full-detail PDF Report.
+
+### Changed
+- **Price Retention (`src/get_stocks_data.py`):** Upsert/merge `STOCK_PRICES` across batches and include BSE stocks so rate-limited runs do not wipe out prior prices.
+
 ## [1.3.11] - 2026-12-14
 
 ### Changed
