@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented here.
 
+## [1.3.14] - 2026-12-16
+
+### Added
+- **Static JSON Web Exporter (`src/export_web_data.py`, `.github/workflows/run_notebook.yml`, `docs/data/web_core.json`, `docs/data/web_signals.json`):** Exports compact columnar JSON for GitHub Pages (~452 KB gzipped core payload + ~311 KB gzipped 2025+ All Signals), replacing the 28.3 MB `stocks.db` mobile download while keeping all 2022–2026 history in `data/stocks.db` for ML training.
+- **My Portfolio View Toggle (`docs/index.html`, `docs/portfolio.js`, `docs/recommendations.js`):** Added `Auto` / `Table` / `Cards` view switcher on **My Portfolio** so all 3 tabs support Table and Cards views.
+
+### Changed
+- **JSON-First & Lazy-Loading Frontend (`docs/db.js`, `docs/recommendations.js`, `docs/script.js`, `docs/index.html`, `docs/sw.js`):** Boot Picks & Portfolio from `web_core.json` without loading `sql.js` WASM on startup; lazy-load `2025+` signals from `web_signals.json` on demand when opening **All Signals** or a stock drawer (with automatic SQLite fallback).
+- **Drawer & Portfolio Copy (`docs/portfolio.js`, `docs/recommendations.js`):** Renamed `Active vs. Sold-Off Forensics` heading to **`Sold-Off Performance`** and removed duplicate recommendation summary commentary from the Stock Detail Drawer.
+
+### Fixed
+- **Mobile Risk Calculator Overflow (`docs/style.css`):** Fixed `Max Loss / Trade (₹)` input overflowing the drawer on mobile screens.
+- **Mobile Drawer Scroll Lock & Back Button (`docs/style.css`, `docs/recommendations.js`):** Fixed background scroll bleed while scrolling inside the stock drawer and wired the browser Back button (`history.pushState` / `popstate`) and `Escape` key to close the open drawer cleanly.
+
 ## [1.3.13] - 2026-12-15
 
 ### Added
