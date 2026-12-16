@@ -1,11 +1,17 @@
-// db.js — Shared Single SQLite DB Loader with IndexedDB Cache & Dynamic Branch Support
+// db.js — JSON-First Loader with IndexedDB Cache, Lazy Signals & SQLite Fallback
 
 (function (global) {
   const IDB_NAME = "stock_signals_db_cache_v1";
   const IDB_STORE = "blobs";
+  const SQL_JS_CDN = "https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/";
 
   let loadPromise = null;
   let cachedDb = null;
+  let corePromise = null;
+  let cachedCore = null;
+  let signalsPromise = null;
+  let cachedSignals = null;
+  let cachedLastUpdated = null;
   let resolvedSourceLabel = "";
 
   function openIDB() {
@@ -49,6 +55,67 @@
     } catch {
       // Ignore cache write errors (e.g., private browsing quota)
     }
+  }
+
+  function unpackTable(tbl) {
+    if (!tbl || !Array.isArray(tbl.cols) || !Array.isArray(tbl.rows)) return [];
+    const cols = tbl.cols;
+    return tbl.rows.map(r => {
+      const obj = {};
+      for (let i = 0; i < cols.length; i++) {
+        obj[cols[i]] = r[i];
+      }
+      return obj;
+    });
+  }
+
+  async function fetchJsonWithFallback(relPath) {
+    const urlBranch = new URLSearchParams(global.location.search).get("branch");
+    if (urlBranch) {
+      const safeBranch = encodeURIComponent(urlBranch).replace(/%2F/g, "/");
+      const url = `https://raw.githubusercontent.com/Deepak-Chaturvedi/Stock-Signals/${safeBranch}/docs/${relPath}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`Failed to fetch ${relPath} from branch ${urlBranch}`);
+      resolvedSourceLabel = `branch: ${urlBranch}`;
+      return await res.json();
+    }
+
+    const localUrl = `./${relPath}`;
+    const cacheKey = `json:${relPath}`;
+    const cached = await idbGet(cacheKey);
+
+    try {
+      const res = await fetch(localUrl, { cache: "no-cache" });
+      if (res.ok) {
+        const data = await res.json();
+        await idbSet(cacheKey, { data, savedAt: Date.now() });
+        resolvedSourceLabel = "";
+        return data;
+      }
+    } catch (err) {
+      if (cached && cached.data) {
+        resolvedSourceLabel = "offline cache";
+        return cached.data;
+      }
+      throw err;
+    }
+
+    if (cached && cached.data) {
+      resolvedSourceLabel = "offline cache";
+      return cached.data;
+    }
+    throw new Error(`Could not load ${relPath}`);
+  }
+
+  function ensureSqlJsLoaded() {
+    if (typeof global.initSqlJs === "function") return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = `${SQL_JS_CDN}sql-wasm.js`;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error("Failed to load sql-wasm.js"));
+      document.head.appendChild(s);
+    });
   }
 
   async function fetchDbBuffer() {
@@ -117,9 +184,9 @@
     if (cachedDb) return cachedDb;
     if (!loadPromise) {
       loadPromise = (async () => {
-        const SQL = await initSqlJs({
-          locateFile: file =>
-            `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/${file}`,
+        await ensureSqlJsLoaded();
+        const SQL = await global.initSqlJs({
+          locateFile: file => `${SQL_JS_CDN}${file}`,
         });
         const buf = await fetchDbBuffer();
         cachedDb = new SQL.Database(new Uint8Array(buf));
@@ -178,11 +245,82 @@
     }
   }
 
+  async function loadCore() {
+    if (cachedCore) return cachedCore;
+    if (!corePromise) {
+      corePromise = (async () => {
+        try {
+          const json = await fetchJsonWithFallback("data/web_core.json");
+          cachedLastUpdated = json.lastUpdated || null;
+          cachedCore = {
+            lastUpdated: cachedLastUpdated,
+            prices: json.prices || {},
+            kiteTokens: json.kiteTokens || {},
+            recommendations: unpackTable(json.recommendations),
+            perfSummary: unpackTable(json.perfSummary),
+            modelAudit: unpackTable(json.modelAudit),
+          };
+          return cachedCore;
+        } catch (err) {
+          console.warn("web_core.json unavailable, falling back to stocks.db:", err);
+          const db = await load();
+          const kiteTokens = {};
+          queryObjects(db, "SELECT UPPER(Symbol) AS Symbol, Instrument_Token FROM KITE_TOKENS;").forEach(r => {
+            if (r.Symbol && r.Instrument_Token) kiteTokens[r.Symbol] = r.Instrument_Token;
+          });
+          cachedLastUpdated = getLastUpdated(db);
+          cachedCore = {
+            lastUpdated: cachedLastUpdated,
+            prices: getPriceMap(db),
+            kiteTokens,
+            recommendations: queryObjects(db, global.QUERY_RECOMMENDATIONS),
+            perfSummary: queryObjects(db, global.QUERY_SIGNAL_PERFORMANCE_SUMMARY),
+            modelAudit: queryObjects(db, global.QUERY_MODEL_PERFORMANCE_LOG),
+          };
+          return cachedCore;
+        }
+      })();
+    }
+    return corePromise;
+  }
+
+  async function loadSignals() {
+    if (cachedSignals) return cachedSignals;
+    if (!signalsPromise) {
+      signalsPromise = (async () => {
+        try {
+          const json = await fetchJsonWithFallback("data/web_signals.json");
+          if (json.lastUpdated && !cachedLastUpdated) {
+            cachedLastUpdated = json.lastUpdated;
+          }
+          cachedSignals = unpackTable(json.signals);
+          return cachedSignals;
+        } catch (err) {
+          console.warn("web_signals.json unavailable, falling back to stocks.db:", err);
+          const db = await load();
+          const baseSql = global.QUERY_SIGNAL_ACCUMULATION || "";
+          const sql2025 = baseSql.includes("ORDER BY DATE(A.Signal_date) DESC")
+            ? baseSql.replace(
+                "ORDER BY DATE(A.Signal_date) DESC",
+                "WHERE DATE(A.Signal_date) >= '2025-01-01'\n  ORDER BY DATE(A.Signal_date) DESC"
+              )
+            : baseSql;
+          cachedSignals = queryObjects(db, sql2025);
+          return cachedSignals;
+        }
+      })();
+    }
+    return signalsPromise;
+  }
+
   global.StockDB = {
     load,
+    loadCore,
+    loadSignals,
     queryObjects,
     getPriceMap,
     getLastUpdated,
+    getLastUpdatedValue: () => cachedLastUpdated,
     getSourceLabel: () => resolvedSourceLabel,
   };
 })(window);

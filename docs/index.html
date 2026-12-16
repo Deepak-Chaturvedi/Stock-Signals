@@ -14,14 +14,11 @@
   <!-- Tabulator CSS -->
   <link href="https://unpkg.com/tabulator-tables@5.5.2/dist/css/tabulator.min.css" rel="stylesheet">
 
-  <!-- SQL.js -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/sql-wasm.js"></script>
-
   <!-- Tabulator JS -->
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=16" />
+  <link rel="stylesheet" href="style.css?v=17" />
 </head>
 
 <body>
@@ -177,7 +174,7 @@
             <button data-range="30">30D</button>
             <button data-range="90" class="active">90D</button>
             <button data-range="365">1Y</button>
-            <button data-range="ALL">All</button>
+            <button data-range="ALL">2025+</button>
           </div>
         </div>
 
@@ -272,6 +269,14 @@
             <button data-paction="REDUCE">Reduce</button>
             <button data-paction="PYRAMID">Pyramid / Add</button>
             <button data-paction="HOLD">Hold</button>
+          </div>
+        </div>
+        <div class="control-group view-mode-group">
+          <span class="control-label">View</span>
+          <div id="portfolioViewToggle" class="pill-group">
+            <button data-viewmode="AUTO" class="active">Auto</button>
+            <button data-viewmode="TABLE">Table</button>
+            <button data-viewmode="CARDS">Cards</button>
           </div>
         </div>
       </div>
@@ -455,10 +460,10 @@
 
   <!-- Scripts -->
   <script src="queries.js?v=8"></script>
-  <script src="db.js?v=1"></script>
-  <script src="portfolio.js?v=12"></script>
-  <script src="script.js?v=7"></script>
-  <script src="recommendations.js?v=29"></script>
+  <script src="db.js?v=2"></script>
+  <script src="portfolio.js?v=14"></script>
+  <script src="script.js?v=8"></script>
+  <script src="recommendations.js?v=31"></script>
 
 </body>
 </html>

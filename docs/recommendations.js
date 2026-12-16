@@ -15,6 +15,8 @@ let cachedModelAudit = [];
 let cachedPriceMap = {};
 let cachedKiteMap = {};
 let drawerCurrentSymbol = null;
+let drawerSavedScrollY = 0;
+let drawerHistoryPushed = false;
 
 const recState = {
   horizon: "BEST",    // BEST | 2W | 1M | 3M
@@ -144,18 +146,31 @@ function getLocalPortfolio() {
 }
 
 /* ==========================================================
-   Initial Load from Shared StockDB
+   Initial Load from Shared StockDB (JSON-First)
    ========================================================== */
-async function loadRecommendationsFromDB() {
-  const db = await window.StockDB.load();
-  cachedPriceMap = window.StockDB.getPriceMap(db);
-  cachedRecommendations = window.StockDB.queryObjects(db, window.QUERY_RECOMMENDATIONS);
-  cachedPerfSummary = window.StockDB.queryObjects(db, window.QUERY_SIGNAL_PERFORMANCE_SUMMARY);
-  cachedModelAudit = window.StockDB.queryObjects(db, window.QUERY_MODEL_PERFORMANCE_LOG);
-  cachedKiteMap = {};
-  window.StockDB.queryObjects(db, "SELECT UPPER(Symbol) AS Symbol, Instrument_Token FROM KITE_TOKENS;").forEach(r => {
-    if (r.Symbol && r.Instrument_Token) cachedKiteMap[r.Symbol] = r.Instrument_Token;
+function _renderLastUpdatedPill(val) {
+  const el = document.getElementById("lastUpdated");
+  if (!el) return;
+  if (!val) {
+    el.textContent = "Updated: N/A";
+    return;
+  }
+  const formatted = new Date(val).toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short"
   });
+  const src = window.StockDB.getSourceLabel ? window.StockDB.getSourceLabel() : "";
+  el.textContent = src ? `${formatted} (${src})` : `Updated: ${formatted}`;
+}
+
+async function loadRecommendationsFromDB() {
+  const core = await window.StockDB.loadCore();
+  cachedPriceMap = core.prices || {};
+  cachedRecommendations = core.recommendations || [];
+  cachedPerfSummary = core.perfSummary || [];
+  cachedModelAudit = core.modelAudit || [];
+  cachedKiteMap = core.kiteTokens || {};
+  _renderLastUpdatedPill(core.lastUpdated);
   dbLoaded = true;
 
   renderRegimeBanner();
@@ -696,8 +711,8 @@ function quickAddFromDrawer(symbol, btn) {
   if (activeView === "portfolio") renderPortfolioView();
 }
 
-function generateStockReport(symbol) {
-  if (window.ensureFullSignalsLoaded) window.ensureFullSignalsLoaded();
+async function generateStockReport(symbol) {
+  if (window.ensureSignalsLoaded) await window.ensureSignalsLoaded();
   const rec = cachedRecommendations.find(r => r.Symbol === symbol);
   const allSigs = (window.getAllSignalsRows ? window.getAllSignalsRows() : []).filter(r => r.Symbol === symbol);
   const snap = window.PortfolioEngine
@@ -831,9 +846,29 @@ function generateStockReport(symbol) {
   win.document.close();
 }
 
+function _buildPastSignalsHtml(allSigs) {
+  if (!allSigs.length) return "";
+  const sum = _computeSignalSummary(allSigs);
+  const items = allSigs.slice(0, 5).map(s => `
+    <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px;">
+      <span><strong>${s["Signal Type"]}</strong> (${_fmtDate(s["Signal Date"])} @ ₹${s["Signal Price"] ?? "-"})</span>
+      <span>Now ${s["Current Return %"] ?? "-"} • 3M ${s["3M Best %"] ?? "-"}</span>
+    </div>
+  `).join("");
+  return `
+    <div class="drawer-section">
+      <h4>Past Signals (2025+)</h4>
+      <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:6px;">
+        <strong>${sum.count}</strong> signal(s)${sum.avg1M !== null ? ` • Avg 1M: <strong>${fmtPct(sum.avg1M, true)}</strong>` : ""}${sum.avg3M !== null ? ` • Avg 3M: <strong>${fmtPct(sum.avg3M, true)}</strong>` : ""}
+      </div>
+      ${items}
+    </div>
+  `;
+}
+
 function openStockDrawer(symbol) {
   drawerCurrentSymbol = symbol;
-  if (window.ensureFullSignalsLoaded) window.ensureFullSignalsLoaded();
+  const signalsReady = window.isSignalsLoaded ? window.isSignalsLoaded() : true;
   const rec = cachedRecommendations.find(r => r.Symbol === symbol);
   const allSigs = (window.getAllSignalsRows ? window.getAllSignalsRows() : []).filter(r => r.Symbol === symbol);
   const snap = window.PortfolioEngine
@@ -867,7 +902,6 @@ function openStockDrawer(symbol) {
   const p = rec ? projectRowForHorizon(rec, recState.horizon === "BEST" ? "BEST" : recState.horizon) : null;
   if (rec && p) {
     const dotPct = computeRangeDotPct(curPrice, p._StopLoss, p._Target1);
-    const reasonText = _buildRecReason(rec, p);
     const horizonsOpenAttr = snap && snap.active ? "" : " open";
 
     html += `
@@ -891,7 +925,6 @@ function openStockDrawer(symbol) {
         <div style="margin-top:4px;font-size:11.5px;color:var(--text-secondary)">
           Win Prob: <strong>${fmtPct(rec.Prob_Profit_Pct)}</strong> • Size: <strong>${rec.Position_Size_Hint || "-"}</strong>
         </div>
-        <div class="drawer-reason">${reasonText}</div>
         <details style="margin-top:8px;"${horizonsOpenAttr}>
           <summary style="cursor:pointer;font-size:11.5px;font-weight:600;color:var(--text-secondary);">Timeframe Comparison (2W / 1M / 3M)</summary>
           <table class="mini-table" style="margin-top:6px;">
@@ -981,24 +1014,20 @@ function openStockDrawer(symbol) {
     `;
   }
 
-  // SECTION 3: Past Signals
-  if (allSigs.length) {
-    const sum = _computeSignalSummary(allSigs);
-    const items = allSigs.slice(0, 5).map(s => `
-      <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px;">
-        <span><strong>${s["Signal Type"]}</strong> (${_fmtDate(s["Signal Date"])} @ ₹${s["Signal Price"] ?? "-"})</span>
-        <span>Now ${s["Current Return %"] ?? "-"} • 3M ${s["3M Best %"] ?? "-"}</span>
-      </div>
-    `).join("");
-    html += `
-      <div class="drawer-section">
-        <h4>Past Signals</h4>
-        <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:6px;">
-          <strong>${sum.count}</strong> signal(s)${sum.avg1M !== null ? ` • Avg 1M: <strong>${fmtPct(sum.avg1M, true)}</strong>` : ""}${sum.avg3M !== null ? ` • Avg 3M: <strong>${fmtPct(sum.avg3M, true)}</strong>` : ""}
-        </div>
-        ${items}
-      </div>
-    `;
+  // SECTION 3: Past Signals (lazy-loaded if signals haven't been fetched yet)
+  if (signalsReady) {
+    html += `<div id="drawerPastSignalsSlot">${_buildPastSignalsHtml(allSigs)}</div>`;
+  } else {
+    html += `<div id="drawerPastSignalsSlot"><div class="drawer-section"><h4>Past Signals (2025+)</h4><div style="font-size:12px;color:var(--text-secondary);">Loading past signals…</div></div></div>`;
+    if (window.ensureSignalsLoaded) {
+      window.ensureSignalsLoaded().then(rows => {
+        const slot = document.getElementById("drawerPastSignalsSlot");
+        const drawer = document.getElementById("stockDrawer");
+        if (!slot || drawerCurrentSymbol !== symbol || !drawer?.classList.contains("open")) return;
+        const symSigs = (rows || []).filter(r => r.Symbol === symbol);
+        slot.innerHTML = _buildPastSignalsHtml(symSigs);
+      }).catch(() => {});
+    }
   }
 
   // SECTION 4: Risk Calculator (collapsible)
@@ -1054,14 +1083,40 @@ function openStockDrawer(symbol) {
     </div>
   `;
 
+  const drawerEl = document.getElementById("stockDrawer");
+  const wasOpen = drawerEl?.classList.contains("open");
   body.innerHTML = html;
+  body.scrollTop = 0;
+  if (!wasOpen) {
+    drawerSavedScrollY = window.scrollY || window.pageYOffset || 0;
+    document.body.classList.add("drawer-open");
+    document.body.style.top = `-${drawerSavedScrollY}px`;
+    if (!drawerHistoryPushed && window.history && window.history.pushState) {
+      window.history.pushState({ stockDrawerOpen: true, symbol }, "");
+      drawerHistoryPushed = true;
+    }
+  }
   document.getElementById("drawerBackdrop").classList.add("open");
-  document.getElementById("stockDrawer").classList.add("open");
+  drawerEl?.classList.add("open");
 }
 
-function closeStockDrawer() {
-  document.getElementById("drawerBackdrop")?.classList.remove("open");
-  document.getElementById("stockDrawer")?.classList.remove("open");
+function closeStockDrawer(fromPopState = false) {
+  const backdrop = document.getElementById("drawerBackdrop");
+  const drawer = document.getElementById("stockDrawer");
+  const wasOpen = drawer?.classList.contains("open");
+  backdrop?.classList.remove("open");
+  drawer?.classList.remove("open");
+  if (document.body.classList.contains("drawer-open")) {
+    document.body.classList.remove("drawer-open");
+    document.body.style.top = "";
+    window.scrollTo(0, drawerSavedScrollY);
+  }
+  if (fromPopState) {
+    drawerHistoryPushed = false;
+  } else if (wasOpen && drawerHistoryPushed) {
+    drawerHistoryPushed = false;
+    window.history.back();
+  }
 }
 
 window.openStockDrawer = openStockDrawer;
@@ -1151,6 +1206,29 @@ document.addEventListener("DOMContentLoaded", () => {
     if (window.PortfolioEngine) {
       window.PortfolioEngine.setAction(val);
       renderPortfolioView();
+    }
+  });
+
+  bindPillGroup("portfolioViewToggle", "data-viewmode", val => {
+    if (window.PortfolioEngine) {
+      window.PortfolioEngine.setViewMode(val);
+      renderPortfolioView();
+    }
+  });
+
+  window.addEventListener("popstate", () => {
+    const d = document.getElementById("stockDrawer");
+    if (d && d.classList.contains("open")) {
+      closeStockDrawer(true);
+    } else {
+      drawerHistoryPushed = false;
+    }
+  });
+
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") {
+      const d = document.getElementById("stockDrawer");
+      if (d && d.classList.contains("open")) closeStockDrawer();
     }
   });
 

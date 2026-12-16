@@ -3,8 +3,8 @@
 let sigTable = null;
 let allSignalsRows = [];
 let sigMaxDate = null;
-let cachedSigDb = null;
-let fullHistoryLoaded = false;
+let signalsLoaded = false;
+let signalsLoadingPromise = null;
 
 const sigState = {
   search: "",
@@ -32,8 +32,7 @@ function parseSigPercent(val) {
   return parseFloat((val || "0").toString().replace(/[^\d.-]/g, "")) || 0;
 }
 
-function updateHeaderLastUpdated(db) {
-  const val = window.StockDB.getLastUpdated(db);
+function updateHeaderLastUpdated(val) {
   const el = document.getElementById("lastUpdated");
   if (!el) return;
   if (!val) {
@@ -48,39 +47,28 @@ function updateHeaderLastUpdated(db) {
   el.textContent = src ? `${formatted} (${src})` : `Updated: ${formatted}`;
 }
 
-async function initAllSignals() {
-  const db = await window.StockDB.load();
-  cachedSigDb = db;
-  updateHeaderLastUpdated(db);
-
-  const q = window.QUERY_SIGNAL_ACCUMULATION_12M || window.QUERY_SIGNAL_ACCUMULATION;
-  allSignalsRows = window.StockDB.queryObjects(db, q);
-  if (!allSignalsRows.length) {
-    allSignalsRows = window.StockDB.queryObjects(db, window.QUERY_SIGNAL_ACCUMULATION);
-    fullHistoryLoaded = true;
+async function ensureSignalsLoaded() {
+  if (signalsLoaded) return allSignalsRows;
+  if (!signalsLoadingPromise) {
+    signalsLoadingPromise = (async () => {
+      const rows = await window.StockDB.loadSignals();
+      allSignalsRows = Array.isArray(rows) ? rows : [];
+      const dates = allSignalsRows
+        .map(r => r["Signal Date"])
+        .filter(Boolean)
+        .sort();
+      sigMaxDate = dates.length ? new Date(dates[dates.length - 1]) : new Date();
+      signalsLoaded = true;
+      const lu = window.StockDB.getLastUpdatedValue && window.StockDB.getLastUpdatedValue();
+      if (lu) updateHeaderLastUpdated(lu);
+      return allSignalsRows;
+    })().catch(err => {
+      signalsLoadingPromise = null;
+      console.error("All Signals load failed:", err);
+      return [];
+    });
   }
-  if (!allSignalsRows.length) {
-    console.warn("No rows returned from QUERY_SIGNAL_ACCUMULATION");
-    return;
-  }
-
-  const dates = allSignalsRows
-    .map(r => r["Signal Date"])
-    .filter(Boolean)
-    .sort();
-  sigMaxDate = dates.length ? new Date(dates[dates.length - 1]) : new Date();
-
-  renderSignalsView();
-}
-
-function ensureFullSignalsLoaded() {
-  if (fullHistoryLoaded || !cachedSigDb) return allSignalsRows;
-  const full = window.StockDB.queryObjects(cachedSigDb, window.QUERY_SIGNAL_ACCUMULATION);
-  if (full && full.length) {
-    allSignalsRows = full;
-    fullHistoryLoaded = true;
-  }
-  return allSignalsRows;
+  return signalsLoadingPromise;
 }
 
 function getFilteredSignals() {
@@ -198,12 +186,29 @@ function renderSignalsCards(rows) {
 }
 
 function renderSignalsView() {
-  if (!allSignalsRows.length) return;
-  const filtered = getFilteredSignals();
   const useCards = sigState.viewMode === "CARDS" || (sigState.viewMode === "AUTO" && window.innerWidth < 768);
-
   const tableWrap = document.getElementById("tableContainer");
   const cardsWrap = document.getElementById("signalsCardsContainer");
+
+  if (!signalsLoaded) {
+    const sigView = document.getElementById("signalsView");
+    if (sigView && sigView.style.display === "none") return;
+    if (useCards && cardsWrap) {
+      if (tableWrap) tableWrap.style.display = "none";
+      cardsWrap.style.display = "grid";
+      cardsWrap.innerHTML = `<div class="empty-portfolio-card">Loading 2025+ signals…</div>`;
+    } else if (tableWrap) {
+      tableWrap.style.display = "block";
+      if (cardsWrap) cardsWrap.style.display = "none";
+    }
+    ensureSignalsLoaded().then(() => {
+      if (signalsLoaded) renderSignalsView();
+    });
+    return;
+  }
+
+  if (!allSignalsRows.length) return;
+  const filtered = getFilteredSignals();
 
   if (useCards) {
     if (tableWrap) tableWrap.style.display = "none";
@@ -241,13 +246,13 @@ function renderSignalsView() {
 }
 
 window.getAllSignalsRows = () => allSignalsRows;
-window.ensureFullSignalsLoaded = ensureFullSignalsLoaded;
+window.ensureSignalsLoaded = ensureSignalsLoaded;
+window.isSignalsLoaded = () => signalsLoaded;
+window.ensureFullSignalsLoaded = () => allSignalsRows;
 window.getSignalsTabulator = () => sigTable;
 window.refreshAllSignalsView = renderSignalsView;
 
 document.addEventListener("DOMContentLoaded", () => {
-  initAllSignals().catch(err => console.error("All Signals init failed:", err));
-
   const searchInput = document.getElementById("sigSearchInput");
   if (searchInput) {
     searchInput.addEventListener("input", e => {
@@ -275,7 +280,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
   bindGroup("sigRangeSelector", "data-range", v => {
     sigState.rangeDays = v;
-    if (v === "ALL") ensureFullSignalsLoaded();
     renderSignalsView();
   });
 
