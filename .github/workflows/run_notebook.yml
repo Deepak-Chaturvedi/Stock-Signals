@@ -46,6 +46,10 @@ jobs:
         mkdir -p output
         export PYTHONPATH="${PYTHONPATH}:${GITHUB_WORKSPACE}/src"
         papermill notebooks/Stock_signals_execution_daily.ipynb output/stock_signals_output_notebook.ipynb
+
+    - name: Export lightweight web JSON data
+      run: |
+        python src/export_web_data.py
 # papermill notebooks/Stock_signals_execution_daily.ipynb output/output_notebook.ipynb
     
     - name: Upload output notebook
@@ -80,7 +84,7 @@ jobs:
         git config --global user.email "github-actions@github.com"
 
         # Replace with your actual SQLite file path
-        git add data/stocks.db
+        git add data/stocks.db docs/data/web_core.json docs/data/web_signals.json
 
         # Only commit if there are changes
         if ! git diff --cached --quiet; then

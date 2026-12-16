@@ -4,7 +4,9 @@ venv/
 src/__pycache__/
 data/backups/
 data/transactions/
-docs/data/
+docs/data/*
+!docs/data/web_core.json
+!docs/data/web_signals.json
 test/
 src/__pycache__/*
 src/modules/__pycache__/*

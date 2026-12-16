@@ -1,0 +1,249 @@
+"""Export lightweight static JSON payloads for the GitHub Pages frontend.
+
+Reads ``data/stocks.db`` and writes:
+- ``docs/data/web_core.json``: Recommendations, prices, Kite tokens, and audit/perf summaries.
+- ``docs/data/web_signals.json``: All Signals (2025-01-01 onwards) for lazy loading.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DB_PATH = ROOT_DIR / "data" / "stocks.db"
+OUT_DIR = ROOT_DIR / "docs" / "data"
+SIGNALS_MIN_DATE = "2025-01-01"
+
+QUERY_RECOMMENDATIONS = """
+SELECT
+  Priority_Rank,
+  Symbol,
+  Company_Name AS 'Company Name',
+  Signal_Type AS 'Signal Type',
+  DATE(Signal_Date) AS 'Signal Date',
+  Days_Since_Signal,
+  Signal_Price AS 'Signal Price',
+  Entry_Zone_Low,
+  Entry_Zone_High,
+  Current_Price AS 'Current Price',
+  Return_Since_Signal_Pct AS 'Return %',
+  Best_Horizon,
+  Confidence_Score AS 'Score',
+  Action,
+  Trade_Status,
+  Target1_Price,
+  Expected_Profit_Pct,
+  Stop_Loss_Price,
+  Expected_Loss_Pct,
+  Trail_Stop_Pct,
+  RR_Ratio,
+  Max_Hold_Days,
+  Expected_Net_Return_Pct,
+  Prob_Profit_Pct,
+  Position_Size_Hint,
+  Score_2W,
+  Score_1M,
+  Score_3M,
+  Action_2W,
+  Action_1M,
+  Action_3M,
+  Status_2W,
+  Status_1M,
+  Status_3M,
+  Target1_2W,
+  Target1_1M,
+  Target1_3M,
+  SL_2W,
+  SL_1M,
+  SL_3M,
+  Exp_Net_2W,
+  Exp_Net_1M,
+  Exp_Net_3M,
+  Prior_Signals_Count,
+  Market_Breadth_Regime,
+  Breadth_WR_1M_Pct,
+  Hist_Win_Rate_1M_Pct AS 'Hist 1M Win %',
+  Rationale
+FROM SIGNAL_RECOMMENDATIONS
+ORDER BY Confidence_Score DESC, Signal_Date DESC
+"""
+
+QUERY_SIGNAL_PERFORMANCE_SUMMARY = """
+SELECT
+  Signal_Type,
+  Horizon,
+  Matured_Signals,
+  Win_Rate_Pct,
+  Avg_Return_Pct,
+  Median_Return_Pct,
+  Med_Max_Gain_Pct,
+  Win_P25_DD_Pct,
+  Med_Days_To_Peak,
+  Net_Expectancy_Pct,
+  Profit_Factor
+FROM SIGNAL_PERFORMANCE_SUMMARY
+ORDER BY Signal_Type, Horizon
+"""
+
+QUERY_MODEL_PERFORMANCE_LOG = """
+SELECT
+  Horizon,
+  Tier,
+  OOS_Signals,
+  Win_Rate_Pct,
+  Net_Expectancy_Pct,
+  Profit_Factor,
+  Avg_Win_Pct,
+  Avg_Loss_Pct
+FROM MODEL_PERFORMANCE_LOG
+ORDER BY Horizon, Tier
+"""
+
+QUERY_SIGNAL_ACCUMULATION_2025 = f"""
+SELECT DISTINCT
+  A.Symbol,
+  COALESCE(B.COMPANY_NAME, A.Symbol) AS 'Company Name',
+  A.Signal_Type AS 'Signal Type',
+  DATE(A.Signal_date) AS 'Signal Date',
+  CAST(ROUND(A.Updated_Signal_Price,0) AS INTEGER) AS 'Signal Price',
+  CAST(ROUND(A.current_price,0) AS INTEGER) AS 'Current Price',
+  CAST(ROUND(A.ret_sinceSignal,0) AS INTEGER) || '%' AS 'Current Return %',
+  CAST(ROUND(A.ret_1w_max,0) AS INTEGER) || '%' AS '1W Best %',
+  CAST(ROUND(A.ret_2w_max,0) AS INTEGER) || '%' AS '2W Best %',
+  CAST(ROUND(A.ret_1m_max,0) AS INTEGER) || '%' AS '1M Best %',
+  CAST(ROUND(A.ret_3m_max,0) AS INTEGER) || '%' AS '3M Best %',
+  CAST(ROUND(A.ret_sinceSignal_max,0) AS INTEGER) || '%' AS 'Max Return %',
+  CAST(ROUND(A.ret_sinceSignal_dd,0) AS INTEGER) || '%' AS 'Max Drawdown %',
+  coalesce(A.ret_1y_time_to_peak, A.ret_3m_time_to_peak, A.ret_1m_time_to_peak,
+  A.ret_2w_time_to_peak, A.ret_1w_time_to_peak) AS 'Days to Peak',
+  CAST(ROUND(coalesce(A.ret_1y_peak_to_end, A.ret_3m_peak_to_end, A.ret_1m_peak_to_end,
+  A.ret_2w_peak_to_end, A.ret_1w_peak_to_end),0) AS INTEGER) || '%' AS 'Change From Peak %'
+FROM SIGNAL_RETURNS AS A
+LEFT JOIN (
+  SELECT UPPER(TRIM(SYMBOL)) AS SYM_KEY, COMPANY_NAME
+  FROM (
+    SELECT SYMBOL, COMPANY_NAME,
+      ROW_NUMBER() OVER (
+        PARTITION BY UPPER(TRIM(SYMBOL))
+        ORDER BY UPDATE_DATE DESC,
+                 CASE UPPER(TRIM(EXCHANGE)) WHEN 'BOTH' THEN 0 WHEN 'NSE' THEN 1 ELSE 2 END ASC
+      ) AS rn
+    FROM STOCK_DETAILS
+  )
+  WHERE rn = 1
+) AS B
+  ON UPPER(TRIM(A.Symbol)) = B.SYM_KEY
+WHERE DATE(A.Signal_date) >= '{SIGNALS_MIN_DATE}'
+ORDER BY DATE(A.Signal_date) DESC, A.Signal_Rank ASC
+"""
+
+
+def _pack_query(cur: sqlite3.Cursor, sql: str) -> dict:
+    try:
+        cur.execute(sql)
+        cols = [d[0] for d in cur.description] if cur.description else []
+        rows = [list(r) for r in cur.fetchall()]
+        return {"cols": cols, "rows": rows}
+    except sqlite3.Error as exc:
+        print(f"Warning: query skipped ({exc})")
+        return {"cols": [], "rows": []}
+
+
+def _get_last_updated(cur: sqlite3.Cursor) -> str | None:
+    for sql in (
+        "SELECT MAX(DATE(Date)) FROM STOCK_PRICES",
+        "SELECT MAX(DATE(Signal_Date)) FROM SIGNAL_RECOMMENDATIONS",
+    ):
+        try:
+            row = cur.execute(sql).fetchone()
+            if row and row[0]:
+                return str(row[0])
+        except sqlite3.Error:
+            continue
+    return None
+
+
+def _write_compact_json(path: Path, payload: dict) -> tuple[int, int]:
+    raw_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    path.write_bytes(raw_bytes)
+    gz_bytes = gzip.compress(raw_bytes, compresslevel=9)
+    return len(raw_bytes), len(gz_bytes)
+
+
+def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
+    """Export web_core.json and web_signals.json from the SQLite database."""
+    if not db_path.exists():
+        raise FileNotFoundError(f"Database not found: {db_path}")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        cur = conn.cursor()
+        last_updated = _get_last_updated(cur)
+
+        prices: dict[str, float] = {}
+        try:
+            for sym, close in cur.execute(
+                "SELECT UPPER(SYMBOL), Close FROM STOCK_PRICES WHERE Close IS NOT NULL"
+            ).fetchall():
+                if sym:
+                    prices[str(sym)] = round(float(close), 2)
+        except sqlite3.Error as exc:
+            print(f"Warning: STOCK_PRICES skipped ({exc})")
+
+        kite_tokens: dict[str, str | int] = {}
+        try:
+            for sym, tok in cur.execute(
+                "SELECT UPPER(Symbol), Instrument_Token FROM KITE_TOKENS "
+                "WHERE Symbol IS NOT NULL AND Instrument_Token IS NOT NULL"
+            ).fetchall():
+                if sym:
+                    kite_tokens[str(sym)] = tok
+        except sqlite3.Error as exc:
+            print(f"Warning: KITE_TOKENS skipped ({exc})")
+
+        recs = _pack_query(cur, QUERY_RECOMMENDATIONS)
+        perf_summary = _pack_query(cur, QUERY_SIGNAL_PERFORMANCE_SUMMARY)
+        model_audit = _pack_query(cur, QUERY_MODEL_PERFORMANCE_LOG)
+        signals = _pack_query(cur, QUERY_SIGNAL_ACCUMULATION_2025)
+    finally:
+        conn.close()
+
+    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    core_payload = {
+        "version": 1,
+        "generatedAt": generated_at,
+        "lastUpdated": last_updated,
+        "prices": prices,
+        "kiteTokens": kite_tokens,
+        "recommendations": recs,
+        "perfSummary": perf_summary,
+        "modelAudit": model_audit,
+    }
+    signals_payload = {
+        "version": 1,
+        "minDate": SIGNALS_MIN_DATE,
+        "lastUpdated": last_updated,
+        "signals": signals,
+    }
+
+    core_raw, core_gz = _write_compact_json(out_dir / "web_core.json", core_payload)
+    sig_raw, sig_gz = _write_compact_json(out_dir / "web_signals.json", signals_payload)
+
+    print(
+        f"Exported web_core.json: {len(recs['rows'])} recs, {len(prices)} prices, "
+        f"{len(kite_tokens)} kite tokens | raw={core_raw / 1024:.1f} KB, gzip={core_gz / 1024:.1f} KB"
+    )
+    print(
+        f"Exported web_signals.json ({SIGNALS_MIN_DATE}+): {len(signals['rows'])} rows | "
+        f"raw={sig_raw / 1024:.1f} KB, gzip={sig_gz / 1024:.1f} KB"
+    )
+
+
+if __name__ == "__main__":
+    export_web_data()

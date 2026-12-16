@@ -112,7 +112,8 @@
   const pState = {
     scope: "ACTIVE",   // ACTIVE | SOLD | ALL
     action: "ALL",     // ALL | EXIT | BOOK PROFIT | REDUCE | PYRAMID | HOLD
-    search: ""
+    search: "",
+    viewMode: "AUTO"   // AUTO | TABLE | CARDS
   };
 
   function fmtInt(v) {
@@ -1106,7 +1107,7 @@
       if (closedRows.length) {
         forensicsEl.style.display = "block";
         forensicsEl.innerHTML = `
-          <summary>📊 Active vs. Sold-Off Forensics (${closedRows.length} closed trades)</summary>
+          <summary>📊 Sold-Off Performance (${closedRows.length} closed trades)</summary>
           <div class="forensics-grid">
             <div><span class="kpi-label">Avg Winner</span><br><strong class="positive">${fmtPct(f.avgWinPct, true)}</strong> (${f.avgWinDays}d avg hold)</div>
             <div><span class="kpi-label">Avg Loser</span><br><strong class="negative">${fmtPct(f.avgLossPct, true)}</strong> (${f.avgLossDays}d avg hold)</div>
@@ -1142,7 +1143,8 @@
     }
 
     // Render Mobile Cards or Desktop Table
-    if (typeof window !== "undefined" && window.innerWidth < 768) {
+    const useCards = pState.viewMode === "CARDS" || (pState.viewMode === "AUTO" && typeof window !== "undefined" && window.innerWidth < 768);
+    if (useCards) {
       if (tableWrap) tableWrap.style.display = "none";
       if (cardsWrap) {
         cardsWrap.style.display = "grid";
@@ -1468,6 +1470,7 @@
     setScope: s => { pState.scope = s; },
     setAction: a => { pState.action = a; },
     setSearch: q => { pState.search = q; },
+    setViewMode: v => { pState.viewMode = v || "AUTO"; },
     getTabulator: () => portfolioTableInstance
   };
 
