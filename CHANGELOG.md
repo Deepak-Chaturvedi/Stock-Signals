@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.2] - 2026-12-18
+
+### Added
+- **Browser-Local Portfolio-Aware Stock Drawer (`docs/recommendations.js`):** When you hold a stock in your browser's local portfolio, the Stock Detail Drawer's one-line Recommendation guidance and Risk Calculator automatically adapt to show your `Pyramid / Add`, `Hold`, `Reduce`, or `Exit` context instead of generic "pilot entry" text (100% browser-local; no personal holdings are ever published).
+
+### Changed
+- **Smarter Option C Pyramiding (`docs/portfolio.js`, `docs/index.html`):** Upgraded My Portfolio pyramiding to a 2-pyramid maximum (3 buys total): Pilot (`₹50K`) → Pyramid #1 (`+₹50K–₹1L`) at `+6%` → Pyramid #2 (`+₹50K–₹1L`) at `+14%`, or earlier at `≥ +2%` when a fresh `BUY` / `STRONG BUY` signal fires within `+6%` of 20 EMA (tightened stretch cap to `≤ +8%` vs 20 EMA; updated Glossary).
+
+### Fixed
+- **Past Signals & All Signals `Now %` Scaling (`src/signal_returns.py`, `docs/recommendations.js`, `docs/data/web_signals.json`):** Fixed a decimal-vs-percent scaling bug in `_upsert_signal_returns()` where refreshed/stub rows stored `0.61` instead of `60.87`, repaired existing `SIGNAL_RETURNS` rows in `data/stocks.db`, re-exported `web_signals.json`, and added regression test `test_upsert_signal_returns_percent_scale`.
+
 ## [1.4.1] - 2026-12-18
 
 ### Added
