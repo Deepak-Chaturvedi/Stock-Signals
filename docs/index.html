@@ -18,7 +18,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=18" />
+  <link rel="stylesheet" href="style.css?v=20" />
 </head>
 
 <body>
@@ -125,8 +125,9 @@
               <ul>
                 <li><strong>80–100 (STRONG BUY):</strong> Top-decile net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>1.0x Full Size</strong>.</li>
                 <li><strong>65–79 (BUY):</strong> Positive net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>0.5x–0.75x Size</strong>.</li>
-                <li><strong>45–64 (HOLD):</strong> Marginal edge or extended above Entry Zone → wait for pullback or trail if held.</li>
-                <li><strong>&lt; 45 or Stop/Time/Bearish (SELL):</strong> Weak edge, stop-loss hit, or bearish signal — skip or exit (see Live Status for exact reason).</li>
+                <li><strong>45–64 (HOLD):</strong> Marginal edge, extended, or below Entry Zone (<code>BELOW ENTRY — WEAK</code>) → wait for reclaim/pullback.</li>
+                <li><strong>&lt; 45 or Broken/Stop/Time/Bearish (SELL):</strong> Weak edge, broken 50/200 EMA trend (<code>BROKEN TREND</code>), stop-loss hit, or bearish signal — skip or exit.</li>
+                <li><strong>v1.4.1 Structural Archetype:</strong> Scores stocks by live Stage-2 EMA alignment, 52W High proximity, Volatility Contraction (VCR), Wilder RSI (21/50), A/D Line, CMF-60 &amp; Delivery % proxies, with smooth 1M/2M/3M/6M freshness decay.</li>
                 <li><strong>2-Stage Exit (BOOK PROFIT):</strong> Hard Stop-Loss cuts losers fast. At <strong>Target 1 (T1)</strong>, book 40% (<code>BOOK PROFIT</code>), move SL to entry, and trail the remaining 60% by Trail Stop %.</li>
               </ul>
             </div>
@@ -373,13 +374,76 @@
 
         <div id="infoGlossaryTab" style="display:none;">
           <div class="glossary-group">
-            <h4>Portfolio Actions</h4>
+            <h4>Recommendation Actions &amp; Scoring</h4>
             <dl class="glossary-list">
-              <dt>Exit</dt><dd>Sell 100% — stop-loss breached, trailing stop hit, Death Cross, or dead capital.</dd>
-              <dt>Book Profit</dt><dd>Target 1 hit — sell ~40% to lock gains and trail Stop-Loss on the rest.</dd>
-              <dt>Reduce</dt><dd>Trim 50% (or excess weight) — down &ge;6% without a bullish signal, or position &gt;15% of capital.</dd>
-              <dt>Pyramid / Add</dt><dd>Buy more — active Buy/Strong Buy signal in entry zone and below 12% position cap.</dd>
-              <dt>Hold</dt><dd>No action needed — keep GTT Stop-Loss active and let the trend work.</dd>
+              <dt>Strong Buy</dt><dd>Top 5% actionable setup: Score &ge; calibrated threshold (~80+), inside Entry Zone, R:R &ge; 1.5, and positive Exp Net &ge; +1.5% &rarr; <strong>Full Size</strong>.</dd>
+              <dt>Buy</dt><dd>Strong positive setup (Score &ge; 65), inside Entry Zone, R:R &ge; 1.5, and Exp Net &ge; +0.5% &rarr; <strong>Half Size</strong> (start with ₹50K pilot).</dd>
+              <dt>Book Profit</dt><dd>Target 1 reached &mdash; book ~40% to lock gains, move Stop-Loss to breakeven, and trail the remaining 60%.</dd>
+              <dt>Hold</dt><dd>Valid setup but not an ideal fresh buy right now (extended above entry, below entry zone, stretched &gt;6% above 20 EMA, or weak RS) &mdash; wait for a cleaner entry or trail if held.</dd>
+              <dt>Sell</dt><dd>Stop-loss hit, trailing stop hit, broken 50/200 EMA trend, time stop, bearish Death Cross, or weak edge &mdash; skip new buys or exit if held.</dd>
+              <dt>Best Fit / 1M / 3M / 6M</dt><dd>Holding horizons: 1-Month (Trail 6%), 3-Month (Trail 10%), and 6-Month (Trail 15%). <strong>Best Fit</strong> picks whichever horizon has the highest model score (tie-break 6M &gt; 3M &gt; 1M).</dd>
+              <dt>Score (0&ndash;98) &amp; Rank</dt><dd>Smooth ML confidence score combining expected net return, live structural health, freshness, breadth regime, and signal sequence. <strong>#1, #2&hellip;</strong> ranks actionable Entry Zone picks.</dd>
+              <dt>Exp Net % &amp; Win Prob %</dt><dd>Model-predicted win probability and expected net return after 0.40% NSE delivery costs and stop-loss rules.</dd>
+              <dt>Freshness Weighting</dt><dd>Smooth age curve (0&ndash;15d boost, gentle 1M/2M/3M/6M decay) instead of a hard cutoff, so older signals lose rank unless price action remains strong.</dd>
+            </dl>
+          </div>
+
+          <div class="glossary-group">
+            <h4>Live Trade Statuses &amp; Badges</h4>
+            <dl class="glossary-list">
+              <dt>IN ENTRY ZONE</dt><dd>Current price sits inside the optimal buy band (between <code>Entry_Zone_Low</code> and <code>Entry_Zone_High</code>) with live R:R &ge; 1.5.</dd>
+              <dt>BELOW ENTRY &mdash; WEAK</dt><dd>Price slipped below <code>Entry_Zone_Low</code> or &gt;2% under 20 EMA &mdash; wait for buyers to reclaim the zone before buying.</dd>
+              <dt>BROKEN TREND</dt><dd>Price fell below live 50 EMA and/or 200 EMA with negative return (&le; -4% or &lt; 0% below both) &mdash; downgraded to <strong>SELL</strong>.</dd>
+              <dt>WEAK RS &mdash; LAGGARD</dt><dd>Stock is more than 35% below its 52-week high &mdash; weak relative strength, avoid chasing laggards.</dd>
+              <dt>STRETCHED &mdash; WAIT BASE</dt><dd>Price is &gt;6% above its 20 EMA (or 2M momentum &gt;20%) &mdash; wait for a base/pullback rather than chasing.</dd>
+              <dt>EXTENDED &mdash; WAIT</dt><dd>Price moved above <code>Entry_Zone_High</code> &mdash; wait for a pullback into the Entry Zone.</dd>
+              <dt>TARGET 1 / BREAKEVEN / TRENDING</dt><dd><code>TARGET 1 HIT &mdash; TRAIL</code> (book 40%), <code>BREAKEVEN TRAIL</code> (touched T1, protect entry), <code>TRENDING &mdash; TRAIL</code> (past max hold but still &gt;+2%).</dd>
+              <dt>STOP / TRAIL / TIME / BEARISH</dt><dd><code>STOP HIT</code> (SL breached), <code>TRAIL STOP HIT</code> (pulled back Trail % from peak after T1), <code>TIME STOP</code> (flat &le;+2% past Max Hold), <code>BEARISH SIGNAL</code> (Death Cross).</dd>
+              <dt>&#127919; Big-Winner Archetype</dt><dd>Binary badge (on/off &mdash; no other values) shown when a stock matches all 4 historical big-winner traits live: <strong>Stage-2 &check;</strong>, within <strong>15% of 52W High</strong>, near <strong>20 EMA (-2% to +6%)</strong>, and signal &le; <strong>45d old</strong>.</dd>
+              <dt>&#128257; Sequence Tags</dt><dd><code>Early &rarr; Steady</code> (+boost), <code>Early &harr; Golden</code> (+boost), <code>Golden Repeat</code> (caution), or <code>Over-Clustered</code> (&ge;3 prior signals in 60d, penalty).</dd>
+              <dt>&#9888;&#65039; Climax Reversal</dt><dd>Warning when a +15% winner sees a &ge;2.5x volume spike, closes in the bottom 25% of the day&rsquo;s range, and finishes &ge;5% off the intraday high.</dd>
+            </dl>
+          </div>
+
+          <div class="glossary-group">
+            <h4>Technical Indicators &amp; Structural Health</h4>
+            <dl class="glossary-list">
+              <dt>Stage-2 &check; / &cross;</dt><dd>Minervini-style uptrend check: <code>Close &gt; 20 EMA &gt; 50 EMA &gt; 200 EMA</code> and a rising 200 EMA over the last 20 trading days.</dd>
+              <dt>EMA (20 / 50 / 100 / 200)</dt><dd>Exponential Moving Averages: 20 EMA tracks short-term swing support, 50 EMA medium-term trend, 200 EMA long-term trend.</dd>
+              <dt>vs 20EMA %</dt><dd>How far the current price sits above or below its live 20 EMA (ideal fresh buys are within -2% to +6%).</dd>
+              <dt>52WH %</dt><dd>Distance below the 52-week high (e.g., <code>-5%</code> means near highs; leaders within <code>-10%</code> historically show highest Profit Factor).</dd>
+              <dt>VCR (10/50)</dt><dd>Volatility Contraction Ratio (<code>ATR 10 / ATR 50</code>). Values &le; <code>0.85</code> show tight price coiling before a breakout.</dd>
+              <dt>A/D &uarr; / &darr;</dt><dd>Accumulation/Distribution Line trend over 20 days and vs. its 50 EMA &mdash; tracks whether volume is closing near daily highs (buying) or lows (selling).</dd>
+              <dt>RSI (14 / 21 / 50)</dt><dd>Wilder&rsquo;s Relative Strength Index (0&ndash;100). <code>RSI 21 &le; EMA 21</code> spots healthy pullbacks; <code>RSI 50 &ge; 50</code> confirms long-term bullish momentum.</dd>
+              <dt>CMF (14 / 60)</dt><dd>Chaikin Money Flow (-1 to +1) over 14 or 60 days; positive values indicate sustained buying pressure near candle closes.</dd>
+              <dt>Up/Down Vol &amp; Eff (20d)</dt><dd><code>UD_Vol_50</code> = up-day vs. down-day volume ratio (&ge;1.5 bullish). <code>Eff_20</code> = net 20d move &divide; total daily path (clean trend vs. chop).</dd>
+              <dt>Deliv %</dt><dd>NSE deliverable quantity % (from NSE MTO report when available; &ge;50% signals real investor delivery rather than intraday churn).</dd>
+            </dl>
+          </div>
+
+          <div class="glossary-group">
+            <h4>Signals, Market Mood &amp; Market Pulse</h4>
+            <dl class="glossary-list">
+              <dt>Steady / Early Accumulation</dt><dd>Sustained institutional buying (positive CMF, A/D consistency, Up/Down volume, tight range) &mdash; Early spots it as it starts, Steady confirms follow-through.</dd>
+              <dt>Golden / Death Cross</dt><dd>50 EMA crossing above (bullish) or below (bearish) 200 EMA with volume confirmation.</dd>
+              <dt>Market Mood</dt><dd><code>Strong</code> (&ge;45% 1M winners), <code>Mixed</code> (35&ndash;44%), or <code>Weak</code> (&lt;35%) across recent signals &mdash; guides cash vs. aggression.</dd>
+              <dt>Market Pulse</dt><dd>Tracks Nifty 50, Nifty 500, Midcap 100, Smallcap 100 &amp; 12 NSE sectors vs. Nifty 500 (<code>Lean In</code>, <code>Neutral</code>, or <code>Avoid</code>).</dd>
+              <dt>R:R / Trail %</dt><dd>Risk-to-Reward ratio (e.g., Buy ₹100, SL ₹90, T1 ₹120 = 2.0) and trailing stop-loss % from post-entry peak.</dd>
+              <dt>Profit Factor (PF)</dt><dd>Gross profits divided by gross losses across closed/OOS trades (&gt;1.5 is healthy, &gt;2.0 is strong).</dd>
+            </dl>
+          </div>
+
+          <div class="glossary-group">
+            <h4>Portfolio Actions, Sizing &amp; Outlook</h4>
+            <dl class="glossary-list">
+              <dt>Exit</dt><dd>Sell 100% &mdash; stop-loss breached, trailing stop hit, Death Cross, or dead capital.</dd>
+              <dt>Book Profit</dt><dd>Target 1 hit &mdash; sell ~40% to lock gains and trail Stop-Loss on the rest.</dd>
+              <dt>Reduce</dt><dd>Trim 50% (or excess weight) &mdash; down &ge;6% without a bullish signal, Climax Reversal, or position &gt;15% of capital.</dd>
+              <dt>Pyramid / Add</dt><dd>Staged add-on &mdash; buy ₹50K&ndash;₹1L more (up to 12% cap) only when your holding is in profit, in Entry Zone, and not overextended.</dd>
+              <dt>Hold</dt><dd>No action needed &mdash; keep GTT Stop-Loss active and let the trend work.</dd>
+              <dt>Pilot &amp; Pyramiding</dt><dd>Start with a ₹50K pilot (~0.1% / ₹5,000 max risk per trade at -10% SL), then add ₹50K&ndash;₹1L in 1&ndash;2 staged pyramids as the trade proves itself.</dd>
+              <dt>Portfolio Outlook (1M/3M/6M)</dt><dd>Projected Bear / Base / Bull portfolio range over 1M, 3M, and 6M using each holding&rsquo;s model score, expected net return, and Market Mood.</dd>
+              <dt>Survival Cushion</dt><dd>Number of consecutive full stop-losses your max-loss/trade rule absorbs before a -10% portfolio drawdown.</dd>
             </dl>
           </div>
 
@@ -388,28 +452,16 @@
             <dl class="glossary-list">
               <dt>LT Hold</dt><dd>Long-Term holding (&gt;180 days) with wider -15% SL / +30% T1 rules.</dd>
               <dt>d to LTCG</dt><dd>Days remaining until 365 days (1-year Long-Term Capital Gains tax threshold).</dd>
-              <dt>Check Split</dt><dd>Current price is &gt;65% below Avg Buy — likely an unadjusted split/bonus; click Edit to verify cost.</dd>
+              <dt>Check Split</dt><dd>Current price is &gt;65% below Avg Buy &mdash; likely an unadjusted split/bonus; click Edit to verify cost.</dd>
               <dt>Stop Hit</dt><dd>Price closed at or below your Stop-Loss level.</dd>
               <dt>Trail Stop Hit</dt><dd>Stock hit Target 1 and then pulled back by your trailing stop % from peak.</dd>
-              <dt>Time Stop</dt><dd>Swing trade (&le;90d) stayed flat (&le;+2%) past Max Hold — rotate dead capital.</dd>
-              <dt>Early Warning</dt><dd>Down &ge;6% with no bullish signal — trim 50% before hitting full -10% SL.</dd>
-              <dt>Overweight &gt;15%</dt><dd>Single stock exceeds 15% of total capital — trim back under cap.</dd>
+              <dt>Time Stop</dt><dd>Swing trade (&le;90d) stayed flat (&le;+2%) past Max Hold &mdash; rotate dead capital.</dd>
+              <dt>Early Warning</dt><dd>Down &ge;6% with no bullish signal &mdash; trim 50% before hitting full -10% SL.</dd>
+              <dt>Overweight &gt;15%</dt><dd>Single stock exceeds 15% of total capital &mdash; trim back under cap.</dd>
               <dt>LT Dead Capital</dt><dd>Held &ge;1 year and still negative with no bullish signal.</dd>
-              <dt>Stalling / Over-Invested</dt><dd>Swing holding (&gt;45d) with &lt;3% gain and no bullish signal while your portfolio is over-invested for the current market mood — trim 50% to raise cash.</dd>
-              <dt>No LTP</dt><dd>Latest price missing in DB and CSV — upload a Holdings CSV with LTP or run daily update.</dd>
+              <dt>Stalling / Over-Invested</dt><dd>Swing holding (&gt;45d) with &lt;3% gain and no bullish signal while your portfolio is over-invested for the current market mood &mdash; trim 50% to raise cash.</dd>
+              <dt>No LTP</dt><dd>Latest price missing in DB and CSV &mdash; upload a Holdings CSV with LTP or run daily update.</dd>
               <dt>Good Exit / Sold Early</dt><dd>Post-exit check on closed trades: price fell &gt;5% (Good Exit) or rose &gt;10% (Sold Early) after selling.</dd>
-            </dl>
-          </div>
-
-          <div class="glossary-group">
-            <h4>Signals &amp; Metrics</h4>
-            <dl class="glossary-list">
-              <dt>Steady / Early Accumulation</dt><dd>Sustained institutional buying (positive CMF, A/D consistency, Up/Down volume, tight range).</dd>
-              <dt>Golden / Death Cross</dt><dd>50 EMA crossing above (bullish) or below (bearish) 200 EMA with volume confirmation.</dd>
-              <dt>In Entry Zone / Extended</dt><dd>Price is within optimal buy range vs. already stretched above signal price.</dd>
-              <dt>R:R / Trail %</dt><dd>Risk-to-Reward ratio (e.g., Buy ₹100, SL ₹90 [risk ₹10], T1 ₹120 [reward ₹20] = 1:2 Risk-to-Reward, shown as 2.0 — higher means more reward per ₹1 risked), and trailing stop-loss % from post-entry peak.</dd>
-              <dt>Profit Factor (PF)</dt><dd>Gross profits divided by gross losses across closed trades (&gt;1.5 is healthy).</dd>
-              <dt>Survival Cushion</dt><dd>Number of consecutive full stop-losses your ₹5,000 max-loss/trade rule absorbs before a -10% drawdown.</dd>
             </dl>
           </div>
         </div>
@@ -462,11 +514,11 @@
   </div>
 
   <!-- Scripts -->
-  <script src="queries.js?v=9"></script>
+  <script src="queries.js?v=10"></script>
   <script src="db.js?v=3"></script>
   <script src="portfolio.js?v=15"></script>
   <script src="script.js?v=9"></script>
-  <script src="recommendations.js?v=32"></script>
+  <script src="recommendations.js?v=34"></script>
 
 </body>
 </html>

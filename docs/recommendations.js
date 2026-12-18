@@ -379,8 +379,8 @@ function statusPillFormatter(cell) {
   let cls = "status-neutral";
   if (v.includes("ENTRY ZONE")) cls = "status-entry";
   else if (v.includes("TARGET 1")) cls = "status-target";
-  else if (v.includes("STOP HIT") || v.includes("BEARISH")) cls = "status-stop";
-  else if (v.includes("EXTENDED") || v.includes("TIME STOP")) cls = "status-warn";
+  else if (v.includes("STOP HIT") || v.includes("BEARISH") || v.includes("BROKEN TREND")) cls = "status-stop";
+  else if (v.includes("EXTENDED") || v.includes("TIME STOP") || v.includes("BELOW ENTRY") || v.includes("STRETCHED") || v.includes("WEAK RS")) cls = "status-warn";
   return `<span class="status-pill ${cls}">${v}</span>`;
 }
 
@@ -456,6 +456,7 @@ function renderRecCards(rows, watchlist) {
     const star = isStarred ? "★" : "☆";
     const starCls = isStarred ? "starred" : "";
     const heldTag = r._IsHeld ? `<span class="held-tag">HELD</span>` : "";
+    const archTag = Number(r.Archetype_Match) === 1 ? `<span class="archetype-badge" title="Matches Historical Big-Winner Archetype">🎯 Archetype</span>` : "";
     const rankTag = r.Priority_Rank ? `<span class="card-score" style="color:var(--accent)">#${r.Priority_Rank}</span>` : "";
     const retCls = (r["Return %"] ?? 0) >= 0 ? "positive" : "negative";
     const expCls = (r._ExpNet ?? 0) >= 0 ? "positive" : "negative";
@@ -467,6 +468,7 @@ function renderRecCards(rows, watchlist) {
             ${rankTag}
             <span>${r.Symbol}</span>
             ${heldTag}
+            ${archTag}
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
             <span class="card-score">${r._Score}</span>
@@ -717,7 +719,123 @@ function _buildRecReason(rec, p) {
   return parts.join(" • ");
 }
 
-function updatePositionCalculator(entry, sl, t1, heldVal = 0) {
+function _getStatusGuidance(rec, p) {
+  const st = String(p._Status || "");
+  const act = String(p._Action || "");
+  const slStr = _fmtRs(p._StopLoss);
+  const entryLowStr = rec.Entry_Zone_Low ? _fmtRs(rec.Entry_Zone_Low) : _fmtRs(rec["Signal Price"]);
+  const entryHighStr = rec.Entry_Zone_High ? _fmtRs(rec.Entry_Zone_High) : _fmtRs(rec["Signal Price"]);
+  const ema20Str = rec.EMA20_Price ? _fmtRs(rec.EMA20_Price) : entryLowStr;
+  const vs20 = rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined ? fmtPct(rec.Pct_Above_EMA20, true) : "";
+  const trailStr = fmtPct(p._TrailPct);
+
+  if (st.includes("IN ENTRY ZONE")) {
+    if (act === "STRONG BUY" || act === "BUY") {
+      return { cls: "guide-good", text: `Inside the buy zone with valid R:R — eligible for a pilot entry (keep GTT stop at ${slStr}).` };
+    }
+    return { cls: "guide-warn", text: "Inside entry zone, but model edge is marginal — wait for a higher-conviction setup." };
+  }
+  if (st.includes("BELOW ENTRY")) {
+    return { cls: "guide-warn", text: `Slipped below entry support (${entryLowStr}) — wait for buyers to reclaim ${entryLowStr} before buying.` };
+  }
+  if (st.includes("BROKEN TREND")) {
+    return { cls: "guide-stop", text: "Below live 50/200 EMA trend — skip new buys; exit if held." };
+  }
+  if (st.includes("WEAK RS")) {
+    return { cls: "guide-warn", text: "More than 35% below its 52-week high — weak relative strength, avoid chasing laggards." };
+  }
+  if (st.includes("STRETCHED")) {
+    return { cls: "guide-warn", text: `Stretched above live 20 EMA${vs20 ? ` (${vs20})` : ""} — don't chase; wait for a tight base or pullback toward ${ema20Str}.` };
+  }
+  if (st.includes("EXTENDED")) {
+    return { cls: "guide-warn", text: `Price moved above Entry Zone High (${entryHighStr}) — wait for a pullback into ₹${p._EntryZone}.` };
+  }
+  if (st.includes("TARGET 1 HIT")) {
+    return { cls: "guide-good", text: `Target 1 reached — book ~40% to lock gains, move stop to breakeven, and trail 60% by ${trailStr}.` };
+  }
+  if (st.includes("BREAKEVEN TRAIL")) {
+    return { cls: "guide-good", text: `Previously hit Target 1 — protect entry at breakeven and trail by ${trailStr}.` };
+  }
+  if (st.includes("TRENDING")) {
+    return { cls: "guide-good", text: `Past Max Hold (${p._MaxHold}d) but still trending in profit — keep trailing your stop by ${trailStr}.` };
+  }
+  if (st.includes("TRAIL STOP HIT")) {
+    return { cls: "guide-stop", text: `Pulled back ${trailStr} from post-T1 peak — trailing stop triggered; exit remaining shares.` };
+  }
+  if (st.includes("STOP HIT")) {
+    return { cls: "guide-stop", text: `Stop-loss breached (${slStr}) — skip new buys or exit to protect capital.` };
+  }
+  if (st.includes("TIME STOP")) {
+    return { cls: "guide-stop", text: `Stayed flat past Max Hold (${p._MaxHold}d) — rotate dead capital into fresher setups.` };
+  }
+  if (st.includes("BEARISH")) {
+    return { cls: "guide-stop", text: "Bearish Death Cross signal — avoid new buys or exit." };
+  }
+  return { cls: "guide-stop", text: "Weak historical edge — skip this setup." };
+}
+
+function _buildTechnicalHealthHtml(rec) {
+  const cells = [];
+
+  if (rec.Stage2_Trend !== null && rec.Stage2_Trend !== undefined) {
+    const ok = Number(rec.Stage2_Trend) === 1;
+    cells.push(`<div class="tech-cell"><div class="tech-cell-label">Stage-2 Trend</div><div class="tech-cell-val ${ok ? "positive" : "negative"}">${ok ? "Uptrend ✓" : "Not Stage-2 ✗"}</div></div>`);
+  }
+  if (rec.Pct_From_52WH !== null && rec.Pct_From_52WH !== undefined) {
+    const v = Number(rec.Pct_From_52WH);
+    const cls = v >= -10 ? "positive" : (v < -25 ? "negative" : "");
+    const tag = v >= -10 ? "Leader" : (v < -25 ? "Laggard" : "Mid");
+    cells.push(`<div class="tech-cell"><div class="tech-cell-label">vs 52W High</div><div class="tech-cell-val ${cls}">${fmtPct(v, true)} · ${tag}</div></div>`);
+  }
+  if (rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined) {
+    const e = Number(rec.Pct_Above_EMA20);
+    const cls = e >= -2 && e <= 6 ? "positive" : (e > 6 ? "amber-txt" : "negative");
+    const tag = e > 6 ? "Stretched" : (e < -2 ? "Below" : "Tight");
+    cells.push(`<div class="tech-cell"><div class="tech-cell-label">vs 20 EMA</div><div class="tech-cell-val ${cls}">${fmtPct(e, true)} · ${tag}</div></div>`);
+  }
+  if (rec.AD_Trend_Up !== null && rec.AD_Trend_Up !== undefined) {
+    const up = Number(rec.AD_Trend_Up) === 1;
+    cells.push(`<div class="tech-cell"><div class="tech-cell-label">A/D Flow</div><div class="tech-cell-val ${up ? "positive" : "negative"}">${up ? "Accumulating ↑" : "Distributing ↓"}</div></div>`);
+  }
+  if (rec.Live_RSI50 !== null && rec.Live_RSI50 !== undefined) {
+    const r50 = Number(rec.Live_RSI50);
+    const bull = r50 >= 50;
+    cells.push(`<div class="tech-cell"><div class="tech-cell-label">Wilder RSI 50</div><div class="tech-cell-val ${bull ? "positive" : "negative"}">${r50.toFixed(1)} · ${bull ? "Bullish" : "Weak"}</div></div>`);
+  }
+  if (rec.VCR_10_50 !== null && rec.VCR_10_50 !== undefined) {
+    const vcr = Number(rec.VCR_10_50);
+    const cls = vcr <= 0.85 ? "positive" : (vcr > 1.1 ? "amber-txt" : "");
+    const tag = vcr <= 0.85 ? "Tight" : (vcr > 1.1 ? "Loose" : "Normal");
+    const delivStr = rec.Delivery_Pct !== null && rec.Delivery_Pct !== undefined ? ` · Deliv ${Number(rec.Delivery_Pct).toFixed(0)}%` : "";
+    cells.push(`<div class="tech-cell"><div class="tech-cell-label">Base VCR (10/50)</div><div class="tech-cell-val ${cls}">${vcr.toFixed(2)} · ${tag}${delivStr}</div></div>`);
+  }
+
+  if (!cells.length) return "";
+
+  const s2Ok = Number(rec.Stage2_Trend) === 1;
+  const whOk = rec.Pct_From_52WH !== null && rec.Pct_From_52WH !== undefined && Number(rec.Pct_From_52WH) >= -15;
+  const e20Ok = rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined && Number(rec.Pct_Above_EMA20) >= -2 && Number(rec.Pct_Above_EMA20) <= 6;
+  const ageOk = rec.Days_Since_Signal !== null && rec.Days_Since_Signal !== undefined && Number(rec.Days_Since_Signal) <= 45;
+  const passCnt = [s2Ok, whOk, e20Ok, ageOk].filter(Boolean).length;
+  const missing = [];
+  if (!s2Ok) missing.push("Stage-2 ✓");
+  if (!whOk) missing.push("within 15% of 52WH");
+  if (!e20Ok) missing.push("-2%..+6% vs 20EMA");
+  if (!ageOk) missing.push("signal ≤45d");
+
+  const archRow = Number(rec.Archetype_Match) === 1
+    ? `<div class="arch-check-row"><span class="archetype-badge">🎯 Big-Winner Archetype (4/4 criteria met)</span></div>`
+    : `<div class="arch-check-row" style="color:var(--text-secondary);">Archetype check: <strong>${passCnt}/4</strong> — needs: ${missing.join(", ")}</div>`;
+
+  return `
+    <div class="tech-health-box">
+      <div class="tech-health-grid">${cells.join("")}</div>
+      ${archRow}
+    </div>
+  `;
+}
+
+function updatePositionCalculator(entry, sl, t1, heldVal = 0, trailPct = 15) {
   const capRaw = String(document.getElementById("calcCapital")?.value || "5000000").replace(/[^0-9.]/g, "");
   const lossRaw = String(document.getElementById("calcMaxLoss")?.value || "5000").replace(/[^0-9.]/g, "");
   const cap = Math.max(10000, parseFloat(capRaw) || 5000000);
@@ -743,6 +861,7 @@ function updatePositionCalculator(entry, sl, t1, heldVal = 0) {
     <div>Buy <strong>${qty} shares</strong> (<strong>${_fmtRs(invested)}</strong> · ${allocPct.toFixed(1)}% of cap${capped ? ", capped at 12%" : ""})</div>
     <div style="margin-top:3px;">Max Loss: <span class="negative">-${_fmtRs(actualLoss)}</span> (${riskPctCap.toFixed(2)}% of cap) • At T1: <span class="positive">+${_fmtRs(t1Profit)}</span></div>
     <div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Survival cushion: <strong>${survivalTrades} consecutive full SLs</strong> before -10% portfolio drawdown</div>
+    ${entry > 0 && t1 > entry ? `<div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Plan: Pilot now (<strong>${_fmtRs(invested)}</strong>) &rarr; Add ₹50K–₹1L near <strong>${_fmtRs(entry * 1.08)}</strong> (+8%) if trending &rarr; Book 40% at T1 (<strong>${_fmtRs(t1)}</strong>) &amp; Trail ${fmtPct(trailPct)}.</div>` : ""}
   `;
   out.dataset.qty = String(qty);
   out.dataset.entry = String(entry);
@@ -796,7 +915,7 @@ async function generateStockReport(symbol) {
         <tr><th>Entry Zone</th><td>₹${p._EntryZone}</td><th>Current Price</th><td>${curPrice ? _fmtRs(curPrice) : "-"} (${fmtPct(rec["Return %"], true)})</td></tr>
         <tr><th>Target 1 (GTT)</th><td>₹${fmtInt(p._Target1)} (${fmtPct(p._ExpProfitPct, true)})</td><th>Stop-Loss (GTT)</th><td>₹${fmtInt(p._StopLoss)} (${fmtPct(p._ExpLossPct)})</td></tr>
         <tr><th>Trailing Stop</th><td>${fmtPct(p._TrailPct)}</td><th>Risk : Reward</th><td>${p._RR}</td></tr>
-        <tr><th>Exp Net Return</th><td>${fmtPct(p._ExpNet, true)}</td><th>Reasoning</th><td>${_buildRecReason(rec, p)}</td></tr>
+        <tr><th>Exp Net Return</th><td>${fmtPct(p._ExpNet, true)}</td><th>Action Guidance</th><td>${_getStatusGuidance(rec, p).text}</td></tr>
       </table>
     `;
 
@@ -959,12 +1078,20 @@ function openStockDrawer(symbol) {
   if (rec && p) {
     const dotPct = computeRangeDotPct(curPrice, p._StopLoss, p._Target1);
     const horizonsOpenAttr = snap && snap.active ? "" : " open";
+    const guidance = _getStatusGuidance(rec, p);
+    const sigPrice = Number(rec["Signal Price"] || 0);
+    const retCls = (rec["Return %"] ?? 0) >= 0 ? "positive" : "negative";
+    const bestH = rec.Best_Horizon || "6M";
 
     html += `
       <div class="drawer-section">
         <h4>Recommendation (${p._ViewHorizon} • ${rec["Signal Type"]}${rec.Days_Since_Signal !== undefined ? ` • ${rec.Days_Since_Signal}d ago` : ""})</h4>
         <div class="card-metrics">
-          <div><div class="card-metric-label">Current ₹</div><strong>${curPrice ? _fmtRs(curPrice) : "-"}</strong></div>
+          <div>
+            <div class="card-metric-label">Current ₹</div>
+            <strong>${curPrice ? _fmtRs(curPrice) : "-"}</strong>
+            ${sigPrice > 0 ? `<div style="font-size:10.5px;color:var(--text-secondary);">Sig ₹${fmtInt(sigPrice)} · <span class="${retCls}">${fmtPct(rec["Return %"], true)}</span></div>` : ""}
+          </div>
           <div><div class="card-metric-label">Entry Zone</div><strong>₹${p._EntryZone}</strong></div>
           <div><div class="card-metric-label">Exp Net</div><strong class="${p._ExpNet >= 0 ? "positive" : "negative"}">${fmtPct(p._ExpNet, true)}</strong></div>
         </div>
@@ -978,9 +1105,9 @@ function openStockDrawer(symbol) {
         <div style="margin-top:8px;font-size:12px;color:var(--text-secondary)">
           ${statusPillFormatter(p._Status)} • Trail <strong>${fmtPct(p._TrailPct)}</strong> • R:R <strong>${p._RR}</strong> • Max Hold <strong>${p._MaxHold}d</strong>
         </div>
-        <div style="margin-top:4px;font-size:11.5px;color:var(--text-secondary)">
-          Win Prob: <strong>${fmtPct(rec.Prob_Profit_Pct)}</strong> • Size: <strong>${rec.Position_Size_Hint || "-"}</strong>
-          ${rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined ? ` • vs 20EMA: <strong class="${Number(rec.Pct_Above_EMA20) > 6 ? "negative" : "positive"}">${fmtPct(rec.Pct_Above_EMA20, true)}</strong>` : ""}
+        <div class="drawer-guide-line ${guidance.cls}">${guidance.text}</div>
+        <div style="margin-top:6px;font-size:11.5px;color:var(--text-secondary)">
+          Score: <strong>${p._Score}</strong> • Win Prob: <strong>${fmtPct(rec.Prob_Profit_Pct)}</strong> • Size: <strong>${rec.Position_Size_Hint || "-"}</strong>
         </div>
         ${(rec.Sequence_Tag || Number(rec.Climax_Warning) === 1) ? `
           <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;">
@@ -988,14 +1115,16 @@ function openStockDrawer(symbol) {
             ${Number(rec.Climax_Warning) === 1 ? `<span class="climax-badge">⚠️ Climax Reversal Warning</span>` : ""}
           </div>
         ` : ""}
+        ${_buildTechnicalHealthHtml(rec)}
         <details style="margin-top:8px;"${horizonsOpenAttr}>
           <summary style="cursor:pointer;font-size:11.5px;font-weight:600;color:var(--text-secondary);">Timeframe Comparison (1M / 3M / 6M)</summary>
           <table class="mini-table" style="margin-top:6px;">
-            <thead><tr><th>Horizon</th><th>Score</th><th>Action</th><th>T1 ₹</th><th>SL ₹</th></tr></thead>
+            <thead><tr><th>Horizon</th><th>Score</th><th>Action</th><th>Exp Net</th><th>T1 ₹</th><th>SL ₹</th></tr></thead>
             <tbody>
               ${["1M", "3M", "6M"].map(hk => {
                 const ph = projectRowForHorizon(rec, hk);
-                return `<tr><td><strong>${hk}</strong></td><td>${ph._Score}</td><td>${ph._Action}</td><td>₹${fmtInt(ph._Target1)}</td><td>₹${fmtInt(ph._StopLoss)}</td></tr>`;
+                const isBestRow = hk === bestH ? ' class="best-row"' : "";
+                return `<tr${isBestRow}><td><strong>${hk}${hk === bestH ? " ★" : ""}</strong></td><td>${ph._Score}</td><td>${ph._Action}</td><td class="${ph._ExpNet >= 0 ? "positive" : "negative"}">${fmtPct(ph._ExpNet, true)}</td><td>₹${fmtInt(ph._Target1)}</td><td>₹${fmtInt(ph._StopLoss)}</td></tr>`;
               }).join("")}
             </tbody>
           </table>
@@ -1115,10 +1244,11 @@ function openStockDrawer(symbol) {
       </details>
     `;
 
+    const calcTrail = p ? p._TrailPct : 15;
     setTimeout(() => {
-      updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal);
-      document.getElementById("calcCapital")?.addEventListener("input", () => updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal));
-      document.getElementById("calcMaxLoss")?.addEventListener("input", () => updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal));
+      updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal, calcTrail);
+      document.getElementById("calcCapital")?.addEventListener("input", () => updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal, calcTrail));
+      document.getElementById("calcMaxLoss")?.addEventListener("input", () => updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal, calcTrail));
     }, 0);
   }
 

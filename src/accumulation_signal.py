@@ -14,13 +14,18 @@ def calculate_ad_line(df):
 
 
 def calculate_rsi(close, period=14):
-    """Calculate RSI (Relative Strength Index)."""
-    delta = close.diff()
-    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
-    rs = gain / loss.replace(0, np.nan)
-    rsi = 100 - (100 / (1 + rs))
-    return rsi.fillna(50.0)
+    """Calculate TradingView-compatible Wilder's RSI (RMA smoothing)."""
+    delta = pd.to_numeric(close, errors="coerce").diff()
+    gain = delta.clip(lower=0.0)
+    loss = (-delta).clip(lower=0.0)
+    avg_gain = gain.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
+    rs = avg_gain / avg_loss.replace(0.0, np.nan)
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+    # Handle flat/all-up edge cases cleanly: avg_loss==0 & avg_gain>0 -> 100.0; both 0 -> 50.0
+    rsi = np.where((avg_loss == 0.0) & (avg_gain > 0.0), 100.0, rsi)
+    rsi = np.where((avg_loss == 0.0) & (avg_gain == 0.0), 50.0, rsi)
+    return pd.Series(rsi, index=close.index).fillna(50.0)
 
 
 def _rolling_slope_normalized(series, window):

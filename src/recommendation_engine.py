@@ -92,6 +92,16 @@ FEATURE_COLS = [
     "rsi_opt",
     "ad_slope_z",
     "avg_vol_spike_z",
+    # v1.4.1 Big-Winner Structural Archetype + Delivery Proxies
+    "stage2_trend",
+    "pct_from_52wh_z",
+    "vcr_tight",
+    "prior_12m_z",
+    "ad_ok",
+    "cmf60_z",
+    "ud50_z",
+    "eff20_z",
+    "rsi21_cool",
 ]
 
 
@@ -446,8 +456,8 @@ def _extract_feature_matrix(df, sym_lookup, breadth_series, horizon_key):
         hist = get_symbol_matured_history(sym_lookup, sym, sdt, st, h_days)
         prior_edge = 0.0
         if use_sym_hist and hist["prior_n"] > 0:
-            # Bayesian shrinkage k=3 toward 0
-            prior_edge = np.clip((hist["prior_n"] / (hist["prior_n"] + 3.0)) * hist["prior_avg_ret"], -15.0, 25.0)
+            # Very low capped weight for same-stock history (shrinkage k=5)
+            prior_edge = float(np.clip((hist["prior_n"] / (hist["prior_n"] + 5.0)) * hist["prior_avg_ret"], -4.0, 4.0) * 0.25)
 
         rank = pd.to_numeric(r.get("Signal_Rank"), errors="coerce")
         rank_inv = 1.0 / (1.0 + max(1.0, float(rank))) if pd.notna(rank) else 0.1
@@ -457,6 +467,16 @@ def _extract_feature_matrix(df, sym_lookup, breadth_series, horizon_key):
         rsi = pd.to_numeric(r.get("RSI"), errors="coerce")
         ad_slope = pd.to_numeric(r.get("AD_Slope"), errors="coerce")
         avg_spike = pd.to_numeric(r.get("Avg_Volume_Spike"), errors="coerce")
+
+        s2_v = pd.to_numeric(r.get("Stage2_Trend"), errors="coerce")
+        wh_v = pd.to_numeric(r.get("Pct_From_52WH"), errors="coerce")
+        vcr_v = pd.to_numeric(r.get("VCR_10_50"), errors="coerce")
+        p12_v = pd.to_numeric(r.get("Prior_12M_Ret"), errors="coerce")
+        ad_ok_v = pd.to_numeric(r.get("AD_OK"), errors="coerce")
+        cmf60_v = pd.to_numeric(r.get("CMF_60"), errors="coerce")
+        ud50_v = pd.to_numeric(r.get("UD_Vol_50"), errors="coerce")
+        eff20_v = pd.to_numeric(r.get("Eff_20"), errors="coerce")
+        rsi21_c_v = pd.to_numeric(r.get("RSI21_Cool"), errors="coerce")
 
         rows.append({
             "is_golden_cross": 1.0 if "Golden cross" in st else 0.0,
@@ -475,6 +495,15 @@ def _extract_feature_matrix(df, sym_lookup, breadth_series, horizon_key):
             "rsi_opt": float(np.clip(1.0 - abs(rsi - 60.0) / 20.0, 0.0, 1.0)) if pd.notna(rsi) else 0.5,
             "ad_slope_z": float(np.clip(ad_slope / 0.15, -2.0, 3.0)) if pd.notna(ad_slope) else 0.0,
             "avg_vol_spike_z": float(np.clip((avg_spike - 1.2) / 1.0, -2.0, 2.0)) if pd.notna(avg_spike) else 0.0,
+            "stage2_trend": float(s2_v) if pd.notna(s2_v) else 0.5,
+            "pct_from_52wh_z": float(np.clip((wh_v + 15.0) / 15.0, -2.5, 1.5)) if pd.notna(wh_v) else 0.0,
+            "vcr_tight": float(np.clip((1.0 - vcr_v) / 0.35, -1.5, 1.5)) if pd.notna(vcr_v) else 0.0,
+            "prior_12m_z": float(np.clip((p12_v - 20.0) / 40.0, -2.0, 2.5)) if pd.notna(p12_v) else 0.0,
+            "ad_ok": float(ad_ok_v) if pd.notna(ad_ok_v) else 0.5,
+            "cmf60_z": float(np.clip(cmf60_v / 0.15, -2.0, 2.0)) if pd.notna(cmf60_v) else 0.0,
+            "ud50_z": float(np.clip((ud50_v - 1.1) / 0.5, -2.0, 2.5)) if pd.notna(ud50_v) else 0.0,
+            "eff20_z": float(np.clip((eff20_v - 0.30) / 0.20, -1.5, 2.0)) if pd.notna(eff20_v) else 0.0,
+            "rsi21_cool": float(rsi21_c_v) if pd.notna(rsi21_c_v) else 0.5,
         })
 
     return pd.DataFrame(rows, index=df.index)[FEATURE_COLS]
@@ -701,6 +730,22 @@ def _calibrate_stock_levels(signal_price, h_key, hist_stats_st, sym_hist):
     }
 
 
+def _compute_freshness_adj(age_days, h_key):
+    """Smooth multi-horizon freshness weighting (no hard 30d cutoff)."""
+    is_6m = h_key == "6M"
+    if age_days <= 15:
+        return 6.0
+    if age_days <= 30:
+        return 2.0
+    if age_days <= 60:
+        return -1.5 if is_6m else -3.0
+    if age_days <= 90:
+        return -5.0 if is_6m else -8.0
+    if age_days <= 180:
+        return -11.0 if is_6m else -15.0
+    return -18.0 if is_6m else -22.0
+
+
 def evaluate_live_status_and_action(
     signal_type,
     score,
@@ -717,10 +762,15 @@ def evaluate_live_status_and_action(
     post_max_price=None,
     strong_buy_thresh=80.0,
     is_stretched=False,
+    entry_zone_low=None,
+    live_broken_trend=False,
+    pct_from_52wh=None,
+    pct_above_ema20=None,
 ):
     """
     Determine live Trade_Status and dynamic Action by tracking Signal_Price,
-    Current_Price, Target 1, Stop-Loss, Trailing Stop, Overextension, and Max Hold Days.
+    Current_Price, Target 1, Stop-Loss, Trailing Stop, Live Trend/Entry Gates,
+    Overextension, and Max Hold Days.
     """
     st_lower = str(signal_type).lower()
     if "death" in st_lower or "sell" in st_lower:
@@ -743,6 +793,17 @@ def evaluate_live_status_and_action(
         if ret_pct <= 2.0:
             return "TIME STOP", "SELL", "Exit / Skip"
         return "TRENDING — TRAIL", "HOLD", "Trail Stop"
+
+    if live_broken_trend or (days_since_signal > 15 and ret_pct <= -6.0):
+        return "BROKEN TREND", "SELL", "Exit / Skip"
+
+    if (entry_zone_low is not None and pd.notna(entry_zone_low) and current_price < float(entry_zone_low)) or (
+        pct_above_ema20 is not None and pd.notna(pct_above_ema20) and float(pct_above_ema20) < -2.0
+    ):
+        return "BELOW ENTRY — WEAK", "HOLD", "Wait Reclaim"
+
+    if pct_from_52wh is not None and pd.notna(pct_from_52wh) and float(pct_from_52wh) < -35.0:
+        return "WEAK RS — LAGGARD", "HOLD", "Avoid Laggard"
 
     if is_stretched:
         return "STRETCHED — WAIT BASE", "HOLD", "Wait Base"
@@ -830,17 +891,35 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
         if not audit_df.empty:
             audit_df.to_sql("MODEL_PERFORMANCE_LOG", conn, if_exists="replace", index=False)
 
-        # Price & Volume lookup with fallback chain: STOCK_PRICES -> SIGNAL_RETURNS.current_price -> Signal_Price
-        has_vol_col = _has_column(conn, "STOCK_PRICES", "Volume")
-        has_high_col = _has_column(conn, "STOCK_PRICES", "High")
-        has_low_col = _has_column(conn, "STOCK_PRICES", "Low")
+        # Price, Volume & Live Technical snapshot lookup from STOCK_PRICES
+        live_col_map = [
+            ("Volume", "Current_Volume"),
+            ("High", "Current_High"),
+            ("Low", "Current_Low"),
+            ("20ema", "Live_EMA20"),
+            ("50ema", "Live_EMA50"),
+            ("200ema", "Live_EMA200"),
+            ("30dv", "Live_30dv"),
+            ("Stage2_Trend", "Live_Stage2"),
+            ("High_52W", "Live_High_52W"),
+            ("Pct_From_52WH", "Live_Pct_From_52WH"),
+            ("VCR_10_50", "Live_VCR"),
+            ("Prior_12M_Ret", "Live_Prior_12M"),
+            ("RSI_21", "Live_RSI21"),
+            ("RSI_50", "Live_RSI50"),
+            ("RSI21_Cool", "Live_RSI21_Cool"),
+            ("AD_Above_EMA50", "Live_AD_Above_EMA50"),
+            ("AD_Rising_20d", "Live_AD_Rising_20d"),
+            ("AD_OK", "Live_AD_OK"),
+            ("CMF_60", "Live_CMF_60"),
+            ("UD_Vol_50", "Live_UD_Vol_50"),
+            ("Eff_20", "Live_Eff_20"),
+            ("Delivery_Pct", "Delivery_Pct"),
+        ]
         extra_p_cols = []
-        if has_vol_col:
-            extra_p_cols.append("Volume AS Current_Volume")
-        if has_high_col:
-            extra_p_cols.append("High AS Current_High")
-        if has_low_col:
-            extra_p_cols.append("Low AS Current_Low")
+        for db_c, alias_c in live_col_map:
+            if _has_column(conn, "STOCK_PRICES", db_c):
+                extra_p_cols.append(f'"{db_c}" AS {alias_c}')
         extra_p_sql = (", " + ", ".join(extra_p_cols)) if extra_p_cols else ""
         prices_df = pd.read_sql_query(
             f"SELECT UPPER(SYMBOL) AS Symbol, Close AS Current_Price{extra_p_sql}, DATE(Date) AS Price_Date FROM STOCK_PRICES",
@@ -943,6 +1022,39 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
         all_sig = all_sig.merge(prices_df, on="Symbol", how="left")
         all_sig = all_sig.merge(details_df, on="Symbol", how="left")
 
+        # Attach signal-day structural features from SIGNAL_RETURNS if available (fallback to live snapshot)
+        struct_sr_cols = [
+            "Stage2_Trend", "Pct_From_52WH", "VCR_10_50", "Prior_12M_Ret",
+            "AD_OK", "CMF_60", "UD_Vol_50", "Eff_20", "RSI21_Cool",
+        ]
+        if not sr_df.empty:
+            avail_sr_s = [c for c in struct_sr_cols if c in sr_df.columns]
+            if avail_sr_s:
+                sr_feat = sr_df[["Symbol", "Signal_date", "Signal_Type"] + avail_sr_s].copy()
+                sr_feat["Signal_Date"] = sr_feat["Signal_date"].astype(str).str[:10]
+                sr_feat = sr_feat.drop_duplicates(subset=["Symbol", "Signal_Date", "Signal_Type"])
+                all_sig = all_sig.merge(
+                    sr_feat.drop(columns=["Signal_date"]),
+                    on=["Symbol", "Signal_Type", "Signal_Date"],
+                    how="left",
+                )
+        live_to_sr_fallback = {
+            "Stage2_Trend": "Live_Stage2",
+            "Pct_From_52WH": "Live_Pct_From_52WH",
+            "VCR_10_50": "Live_VCR",
+            "Prior_12M_Ret": "Live_Prior_12M",
+            "AD_OK": "Live_AD_OK",
+            "CMF_60": "Live_CMF_60",
+            "UD_Vol_50": "Live_UD_Vol_50",
+            "Eff_20": "Live_Eff_20",
+            "RSI21_Cool": "Live_RSI21_Cool",
+        }
+        for scol, lcol in live_to_sr_fallback.items():
+            if scol not in all_sig.columns:
+                all_sig[scol] = all_sig[lcol] if lcol in all_sig.columns else np.nan
+            elif lcol in all_sig.columns:
+                all_sig[scol] = all_sig[scol].fillna(all_sig[lcol])
+
         # Current signal-breadth regime
         regime, breadth_wr = compute_signal_breadth_regime(sr_df, max_dt)
         breadth_series = pd.Series(breadth_wr, index=all_sig.index)
@@ -989,6 +1101,8 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             # Liquidity check: penalize illiquid stocks (< ₹25 Lakh daily traded value)
             dv = pd.to_numeric(r.get("Avg_Daily_Vol"), errors="coerce")
             if pd.isna(dv):
+                dv = pd.to_numeric(r.get("Live_30dv"), errors="coerce")
+            if pd.isna(dv):
                 dv = pd.to_numeric(r.get("Current_Volume"), errors="coerce")
             dv_value = float(dv) * cur_p if pd.notna(dv) and dv > 0 else np.nan
             is_low_liq = bool(pd.notna(dv_value) and dv_value < 2.5e6)
@@ -1000,7 +1114,9 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             flow_pen = 12.0 if has_neg_flow else 0.0
 
             ret_pct = round(((cur_p / sig_p) - 1.0) * 100.0, 2)
-            ema20_val = pd.to_numeric(r.get("Signal_EMA20"), errors="coerce")
+            ema20_val = pd.to_numeric(r.get("Live_EMA20"), errors="coerce")
+            if pd.isna(ema20_val) or float(ema20_val) <= 0:
+                ema20_val = pd.to_numeric(r.get("Signal_EMA20"), errors="coerce")
             pct_above_ema20 = (
                 round(((cur_p / float(ema20_val)) - 1.0) * 100.0, 2)
                 if pd.notna(ema20_val) and float(ema20_val) > 0
@@ -1013,6 +1129,65 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             else:
                 entry_low = round(sig_p * 0.98, 2)
                 entry_high = round(sig_p * 1.03, 2)
+
+            # Live structural & trend health checks (v1.4.1)
+            live_ema50 = pd.to_numeric(r.get("Live_EMA50"), errors="coerce")
+            live_ema200 = pd.to_numeric(r.get("Live_EMA200"), errors="coerce")
+            below_50 = pd.notna(live_ema50) and float(live_ema50) > 0 and cur_p < float(live_ema50)
+            below_200 = pd.notna(live_ema200) and float(live_ema200) > 0 and cur_p < float(live_ema200)
+            live_broken_trend = bool(
+                (below_50 and below_200 and ret_pct < 0.0)
+                or ((below_50 or below_200) and ret_pct <= -4.0)
+            )
+
+            live_high52 = pd.to_numeric(r.get("Live_High_52W"), errors="coerce")
+            if pd.notna(live_high52) and float(live_high52) > 0:
+                pct_from_52wh = round(((cur_p / float(live_high52)) - 1.0) * 100.0, 2)
+            else:
+                pct_from_52wh = pd.to_numeric(r.get("Live_Pct_From_52WH"), errors="coerce")
+                pct_from_52wh = round(float(pct_from_52wh), 2) if pd.notna(pct_from_52wh) else np.nan
+
+            live_stage2 = pd.to_numeric(r.get("Live_Stage2"), errors="coerce")
+            if pd.isna(live_stage2):
+                live_stage2 = pd.to_numeric(r.get("Stage2_Trend"), errors="coerce")
+            live_vcr = pd.to_numeric(r.get("Live_VCR"), errors="coerce")
+            if pd.isna(live_vcr):
+                live_vcr = pd.to_numeric(r.get("VCR_10_50"), errors="coerce")
+            live_rsi50 = pd.to_numeric(r.get("Live_RSI50"), errors="coerce")
+            live_ad_ok = pd.to_numeric(r.get("Live_AD_OK"), errors="coerce")
+            live_ad_rising = pd.to_numeric(r.get("Live_AD_Rising_20d"), errors="coerce")
+            deliv_pct = pd.to_numeric(r.get("Delivery_Pct"), errors="coerce")
+
+            live_struct_adj = 0.0
+            if pd.notna(live_stage2):
+                live_struct_adj += 3.0 if int(live_stage2) == 1 else -3.0
+            if pd.notna(pct_from_52wh):
+                if float(pct_from_52wh) >= -10.0:
+                    live_struct_adj += 2.5
+                elif float(pct_from_52wh) < -25.0:
+                    live_struct_adj -= 2.5
+            if pd.notna(live_vcr) and float(live_vcr) <= 0.80:
+                live_struct_adj += 2.0
+            if pd.notna(live_ad_ok) and int(live_ad_ok) == 1:
+                live_struct_adj += 2.0
+            elif pd.notna(live_ad_rising) and int(live_ad_rising) == 0:
+                live_struct_adj -= 2.5
+            if pd.notna(live_rsi50) and float(live_rsi50) < 48.0:
+                live_struct_adj -= 3.0
+            if pd.notna(deliv_pct):
+                if float(deliv_pct) >= 50.0:
+                    live_struct_adj += 2.0
+                elif float(deliv_pct) < 25.0:
+                    live_struct_adj -= 2.0
+
+            dd_pen = min(25.0, abs(ret_pct + 2.0) * 1.5) if ret_pct < -2.0 else 0.0
+
+            archetype_match = int(
+                pd.notna(live_stage2) and int(live_stage2) == 1
+                and pd.notna(pct_from_52wh) and float(pct_from_52wh) >= -15.0
+                and pd.notna(pct_above_ema20) and -2.0 <= float(pct_above_ema20) <= 6.0
+                and age_days <= 45
+            )
 
             mom2_val = pd.to_numeric(r.get("Mom2"), errors="coerce")
             is_stretched = bool(
@@ -1075,9 +1250,8 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                     vol2 = pd.to_numeric(r.get("Vol2"), errors="coerce")
                     qual_adj = float(np.clip((vol2 - 1.5) * 4.0, -4.0, 8.0)) if pd.notna(vol2) else 0.0
 
-                # Freshness bonus/decay for entry timing
-                fresh_ratio = max(0.0, 1.0 - age_days / cfg["fresh_window"])
-                fresh_adj = (fresh_ratio - 0.35) * 18.0  # +11.7 at 0d, -6.3 once stale
+                # Smooth multi-horizon freshness weighting (1M / 2M / 3M / 6M)
+                fresh_adj = _compute_freshness_adj(age_days, h_key)
 
                 # Regime guard: protect capital on 1M when breadth is COLD
                 regime_adj = 0.0
@@ -1093,12 +1267,14 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
 
                 # Smooth asymptotic S-curve scoring (eliminates 100.0 clumping)
                 raw_z = (
-                    (exp_net * 0.42)
-                    + (qual_adj * 0.10)
-                    + (fresh_adj * 0.05)
+                    (exp_net * 0.40)
+                    + (qual_adj * 0.08)
+                    + (fresh_adj * 0.09)
+                    + (live_struct_adj * 0.08)
                     + (regime_adj * 0.08)
-                    + (seq_adj * 0.08)
+                    + (seq_adj * 0.07)
                     - (ext_pen * 0.06)
+                    - (dd_pen * 0.10)
                     - (liq_pen * 0.06)
                     - (flow_pen * 0.08)
                 )
@@ -1124,6 +1300,10 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                     post_max_price=post_max_p,
                     strong_buy_thresh=sb_thresh,
                     is_stretched=is_stretched,
+                    entry_zone_low=entry_low,
+                    live_broken_trend=live_broken_trend,
+                    pct_from_52wh=None if pd.isna(pct_from_52wh) else float(pct_from_52wh),
+                    pct_above_ema20=None if pd.isna(pct_above_ema20) else float(pct_above_ema20),
                 )
                 if is_low_liq and action_h == "STRONG BUY":
                     action_h = "BUY"
@@ -1204,6 +1384,13 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 "Prior_Signals_Count": sym_hist_1m["prior_n"],
                 "Market_Breadth_Regime": regime,
                 "Breadth_WR_1M_Pct": breadth_wr,
+                "Stage2_Trend": None if pd.isna(live_stage2) else int(live_stage2),
+                "Pct_From_52WH": None if pd.isna(pct_from_52wh) else float(pct_from_52wh),
+                "VCR_10_50": None if pd.isna(live_vcr) else round(float(live_vcr), 2),
+                "Live_RSI50": None if pd.isna(live_rsi50) else round(float(live_rsi50), 1),
+                "AD_Trend_Up": None if pd.isna(live_ad_rising) else int(live_ad_rising),
+                "Delivery_Pct": None if pd.isna(deliv_pct) else round(float(deliv_pct), 1),
+                "Archetype_Match": archetype_match,
                 # Backwards-compatible summary fields
                 "Hist_Win_Rate_1M_Pct": h_stats_st["win_rate_1m"],
                 "Hist_Avg_1M_Pct": h_stats_st["avg_ret_1m"],

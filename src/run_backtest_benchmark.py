@@ -1,0 +1,343 @@
+"""Read-only versioned backtest benchmark runner.
+
+Records OOS walk-forward audit metrics and Full 4Y + Choppy 2Y MTM portfolio
+simulation metrics against the current git tag/commit into ``tests/backtests/``
+(untracked by git).
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime
+import glob
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+SRC_DIR = ROOT_DIR / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from recommendation_engine import (
+    BULLISH_TYPES,
+    COST_PCT,
+    HALF_LIFE_DAYS,
+    HORIZON_CONFIG,
+    _build_symbol_history_lookup,
+    _compute_breadth_series_for_df,
+    _extract_feature_matrix,
+    _load_leak_free_signal_features,
+    fit_logistic_model,
+    predict_proba_model,
+)
+
+DB_PATH = ROOT_DIR / "data" / "stocks.db"
+OUT_DIR = ROOT_DIR / "tests" / "backtests"
+CACHE_GLOB = str(ROOT_DIR / "data" / "backups" / "backfill_cache" / "batch_*.pkl")
+
+V140_FEATURES = [
+    "is_golden_cross",
+    "is_accumulation",
+    "signal_rank_inv",
+    "breadth_wr_1m",
+    "is_cluster_30d",
+    "has_confluence_14d",
+    "is_early_to_steady_30d",
+    "is_early_golden_30d",
+    "is_golden_repeat_30d",
+    "is_over_cluster_60d",
+    "prior_sym_edge",
+    "vol2_z",
+    "mom2_z",
+    "rsi_opt",
+    "ad_slope_z",
+    "avg_vol_spike_z",
+]
+
+
+def _git_info() -> tuple:
+    try:
+        tag = subprocess.check_output(
+            ["git", "describe", "--tags", "--always"], cwd=str(ROOT_DIR), stderr=subprocess.DEVNULL
+        ).decode().strip()
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=str(ROOT_DIR), stderr=subprocess.DEVNULL
+        ).decode().strip()
+        return tag or commit, commit
+    except Exception:
+        return "untagged", "unknown"
+
+
+def _load_daily_close_panel() -> dict:
+    panel = {}
+    for bf in sorted(glob.glob(CACHE_GLOB)):
+        raw = pd.read_pickle(bf)
+        if raw is None or raw.empty:
+            continue
+        df = raw[["Date", "Ticker", "Close"]].dropna().copy()
+        df["Symbol"] = df["Ticker"].astype(str).str.replace(".NS", "", regex=False).str.strip().str.upper()
+        df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
+        df = df.dropna(subset=["Date"])
+        for sym, g in df.groupby("Symbol"):
+            g = g.sort_values("Date").drop_duplicates(subset=["Date"])
+            panel[sym] = (g["Date"].values, pd.to_numeric(g["Close"], errors="coerce").values)
+    return panel
+
+
+def _run_oos_and_mtm(
+    bull_df: pd.DataFrame,
+    sym_lookup: dict,
+    breadth_s: pd.Series,
+    close_panel: dict,
+    feature_subset: list | None = None,
+    apply_v141_gates: bool = True,
+) -> dict:
+    cfg = HORIZON_CONFIG["6M"]
+    sub = bull_df.dropna(subset=["ret_6m"]).sort_values("Signal_date_dt").copy()
+    dd = pd.to_numeric(sub["ret_6m_dd"], errors="coerce")
+    ret = pd.to_numeric(sub["ret_6m"], errors="coerce")
+    pnls = np.where(dd.notna() & (dd <= -cfg["sl_pct"]), -cfg["sl_pct"], ret) - COST_PCT
+    y = (pnls > 0).astype(float)
+
+    X_all = _extract_feature_matrix(sub, sym_lookup, breadth_s.loc[sub.index], "6M")
+    if feature_subset is not None:
+        X_all = X_all[feature_subset]
+
+    max_dt = sub["Signal_date_dt"].max()
+    age_days = np.maximum(0.0, (max_dt - sub["Signal_date_dt"]).dt.days.values.astype(float))
+    weights = np.power(0.5, age_days / HALF_LIFE_DAYS)
+
+    split_idx = int(len(sub) * 0.60)
+    wf_model = fit_logistic_model(X_all.iloc[:split_idx], y[:split_idx], weights[:split_idx], l2_reg=3.0)
+    oos_df = sub.iloc[split_idx:].copy()
+    oos_pnls = pnls[split_idx:]
+    oos_probs = predict_proba_model(wf_model, X_all.iloc[split_idx:])
+    oos_df["prob"] = oos_probs
+    oos_df["pnl"] = oos_pnls
+
+    if apply_v141_gates and "Stage2_Trend" in oos_df.columns:
+        gate_mask = (
+            (pd.to_numeric(oos_df["Stage2_Trend"], errors="coerce").fillna(0) == 1)
+            & (pd.to_numeric(oos_df["Pct_From_52WH"], errors="coerce").fillna(-99) >= -20.0)
+        )
+        gated = oos_df[gate_mask]
+    else:
+        gated = oos_df
+
+    top_n = max(1, int(len(gated) * 0.20))
+    top_df = gated.sort_values("prob", ascending=False).head(top_n)
+    tp = top_df["pnl"].values
+    tw = tp[tp > 0]
+    tl = tp[tp <= 0]
+    oos_wr = round(float(np.mean(tp > 0) * 100.0), 1)
+    oos_exp = round(float(np.mean(tp)), 2)
+    oos_pf = round(float(tw.sum() / abs(tl.sum())) if len(tl) and tl.sum() != 0 else 2.0, 2)
+
+    # Full-sample probability ranking for MTM simulation (2022-2026 & 2025-2026)
+    full_probs = predict_proba_model(wf_model, X_all)
+    sub["prob"] = full_probs
+    if apply_v141_gates and "Stage2_Trend" in sub.columns:
+        sub["eligible"] = (
+            (pd.to_numeric(sub["Stage2_Trend"], errors="coerce").fillna(0) == 1)
+            & (pd.to_numeric(sub["Pct_From_52WH"], errors="coerce").fillna(-99) >= -25.0)
+        )
+    else:
+        sub["eligible"] = True
+
+    def _sim_mtm(start_date: str) -> dict:
+        cand = sub[(sub["Signal_date_dt"] >= pd.Timestamp(start_date)) & sub["eligible"]].copy()
+        if cand.empty:
+            return {"tot_ret": 0.0, "cagr": 0.0, "max_dd": 0.0, "trades": 0, "win_rate": 0.0, "pf": 0.0}
+
+        # Top 20% probability threshold from training split
+        p_cut = float(np.quantile(oos_probs, 0.80))
+        cand = cand[cand["prob"] >= p_cut].sort_values(["Signal_date_dt", "prob"], ascending=[True, False])
+
+        # Weekly rebalance MTM over 2022-2026 / 2025-2026
+        all_dates = sorted({d for d in cand["Signal_date_dt"].dt.normalize().unique()})
+        if not all_dates:
+            return {"tot_ret": 0.0, "cagr": 0.0, "max_dd": 0.0, "trades": 0, "win_rate": 0.0, "pf": 0.0}
+
+        capital = 5000000.0
+        cash = capital
+        positions = {}
+        closed_pnls = []
+        eq_curve = [capital]
+
+        cand_by_dt = {dt: g for dt, g in cand.groupby(cand["Signal_date_dt"].dt.normalize())}
+        min_d, max_d = all_dates[0], sub["Signal_date_dt"].max()
+        cal_days = pd.date_range(min_d, max_d, freq="B")
+
+        for cur_d in cal_days:
+            c64 = np.datetime64(cur_d)
+            # Mark-to-market & Trail15 exit checks
+            to_close = []
+            for sym, pos in positions.items():
+                if sym not in close_panel:
+                    continue
+                dts, cls = close_panel[sym]
+                idx = np.searchsorted(dts, c64, side="right") - 1
+                if idx < 0:
+                    continue
+                px = float(cls[idx])
+                pos["cur"] = px
+                pos["peak"] = max(pos["peak"], px)
+                stop = max(pos["entry"] * 0.85, pos["peak"] * 0.85)
+                if px <= stop or (cur_d - pos["dt"]).days >= 180:
+                    to_close.append((sym, px))
+            for sym, px in to_close:
+                pos = positions.pop(sym)
+                gross = pos["qty"] * px
+                net = gross * (1.0 - COST_PCT / 100.0)
+                pnl_pct = ((px / pos["entry"]) - 1.0) * 100.0 - COST_PCT
+                closed_pnls.append(pnl_pct)
+                cash += net
+
+            # Enter new ₹50K pilot positions (max 25 open)
+            if cur_d in cand_by_dt:
+                for _, row in cand_by_dt[cur_d].iterrows():
+                    sym = row["Symbol"]
+                    if sym in positions or len(positions) >= 25 or sym not in close_panel:
+                        continue
+                    dts, cls = close_panel[sym]
+                    idx = np.searchsorted(dts, c64, side="right") - 1
+                    if idx < 0:
+                        continue
+                    px = float(cls[idx])
+                    if px <= 10.0:
+                        continue
+                    alloc = min(50000.0, cash * 0.98)
+                    if alloc < 10000.0:
+                        continue
+                    qty = int(alloc / px)
+                    if qty <= 0:
+                        continue
+                    cash -= qty * px
+                    positions[sym] = {"qty": qty, "entry": px, "cur": px, "peak": px, "dt": cur_d}
+
+            mtm = cash + sum(p["qty"] * p["cur"] for p in positions.values())
+            eq_curve.append(mtm)
+
+        eq = np.array(eq_curve, dtype=float)
+        peaks = np.maximum.accumulate(eq)
+        dds = (eq / peaks - 1.0) * 100.0
+        years = max(0.25, (cal_days[-1] - cal_days[0]).days / 365.25)
+        tot_ret = (eq[-1] / capital - 1.0) * 100.0
+        cagr = ((eq[-1] / capital) ** (1.0 / years) - 1.0) * 100.0
+        cp = np.array(closed_pnls, dtype=float) if closed_pnls else np.array([0.0])
+        cw, cl = cp[cp > 0], cp[cp <= 0]
+        pf = float(cw.sum() / abs(cl.sum())) if len(cl) and cl.sum() != 0 else 2.0
+        return {
+            "tot_ret": round(tot_ret, 1),
+            "cagr": round(cagr, 1),
+            "max_dd": round(float(np.min(dds)), 1),
+            "trades": len(closed_pnls),
+            "win_rate": round(float(np.mean(cp > 0) * 100.0), 1) if closed_pnls else 0.0,
+            "pf": round(pf, 2),
+        }
+
+    return {
+        "oos_top20_n": len(top_df),
+        "oos_wr": oos_wr,
+        "oos_exp": oos_exp,
+        "oos_pf": oos_pf,
+        "mtm_4y": _sim_mtm("2022-01-01"),
+        "mtm_2y": _sim_mtm("2025-01-01"),
+    }
+
+
+def run_benchmark(label: str = "", compare_v140: bool = True) -> Path:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    tag, commit = _git_info()
+    run_label = label or tag
+    today = datetime.date.today().strftime("%Y-%m-%d")
+
+    conn = sqlite3.connect(str(DB_PATH))
+    try:
+        sr_df = pd.read_sql_query("SELECT * FROM SIGNAL_RETURNS WHERE Signal_date >= '2022-01-01'", conn)
+        sr_df["Signal_date_dt"] = pd.to_datetime(sr_df["Signal_date"], errors="coerce")
+        sr_df["Symbol"] = sr_df["Symbol"].astype(str).str.upper().str.strip()
+        acc_f, ema_f = _load_leak_free_signal_features(conn)
+        try:
+            audit_df = pd.read_sql_query("SELECT * FROM MODEL_PERFORMANCE_LOG", conn)
+        except Exception:
+            audit_df = pd.DataFrame()
+    finally:
+        conn.close()
+
+    sym_lookup = _build_symbol_history_lookup(sr_df)
+    bull = sr_df[sr_df["Signal_Type"].isin(BULLISH_TYPES)].copy()
+    bull["Signal_date_str"] = bull["Signal_date_dt"].dt.strftime("%Y-%m-%d")
+    if not acc_f.empty:
+        bull = bull.merge(acc_f, left_on=["Symbol", "Signal_date_str"], right_on=["Symbol", "Signal_date"], how="left", suffixes=("", "_acc"))
+    if not ema_f.empty:
+        bull = bull.merge(ema_f, left_on=["Symbol", "Signal_date_str"], right_on=["Symbol", "Signal_date"], how="left", suffixes=("", "_ema"))
+    breadth_s = _compute_breadth_series_for_df(bull)
+
+    close_panel = _load_daily_close_panel()
+
+    results = []
+    if compare_v140:
+        r140 = _run_oos_and_mtm(bull, sym_lookup, breadth_s, close_panel, feature_subset=V140_FEATURES, apply_v141_gates=False)
+        results.append(("v1.4.0-baseline", r140))
+
+    r141 = _run_oos_and_mtm(bull, sym_lookup, breadth_s, close_panel, feature_subset=None, apply_v141_gates=True)
+    results.append((run_label, r141))
+
+    md_path = OUT_DIR / f"backtest_{run_label}_{today}.md"
+    lines = [
+        f"# Backtest Benchmark — {run_label} ({today})",
+        f"- Git Tag/Ref: `{tag}` (`{commit}`)",
+        "",
+        "## Model Comparison (6M Top-20% OOS & MTM Portfolio Simulation)",
+        "| Version | OOS Top20 n | OOS Win % | OOS Net Exp % | OOS PF | 4Y Ret % | 4Y CAGR % | 4Y MaxDD % | 2Y (2025-26) Ret % | 2Y CAGR % | 2Y PF | 2Y MaxDD % |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    csv_path = OUT_DIR / "history.csv"
+    write_header = not csv_path.exists()
+    with open(csv_path, "a", newline="", encoding="utf-8") as cf:
+        writer = csv.writer(cf)
+        if write_header:
+            writer.writerow([
+                "Date", "Label", "Git_Tag", "Commit",
+                "OOS_Top20_n", "OOS_WR_Pct", "OOS_Exp_Pct", "OOS_PF",
+                "MTM_4Y_Ret_Pct", "MTM_4Y_CAGR_Pct", "MTM_4Y_MaxDD_Pct",
+                "MTM_2Y_Ret_Pct", "MTM_2Y_CAGR_Pct", "MTM_2Y_PF", "MTM_2Y_MaxDD_Pct",
+            ])
+        for ver, res in results:
+            m4, m2 = res["mtm_4y"], res["mtm_2y"]
+            lines.append(
+                f"| {ver} | {res['oos_top20_n']} | {res['oos_wr']}% | {res['oos_exp']:+.2f}% | {res['oos_pf']} | "
+                f"{m4['tot_ret']:+.1f}% | {m4['cagr']:+.1f}% | {m4['max_dd']:.1f}% | "
+                f"{m2['tot_ret']:+.1f}% | {m2['cagr']:+.1f}% | {m2['pf']} | {m2['max_dd']:.1f}% |"
+            )
+            writer.writerow([
+                today, ver, tag, commit,
+                res["oos_top20_n"], res["oos_wr"], res["oos_exp"], res["oos_pf"],
+                m4["tot_ret"], m4["cagr"], m4["max_dd"],
+                m2["tot_ret"], m2["cagr"], m2["pf"], m2["max_dd"],
+            ])
+
+    if not audit_df.empty:
+        lines += ["", "## Production DB Walk-Forward Audit (`MODEL_PERFORMANCE_LOG`)", "| Horizon | Tier | OOS n | Win % | Net Exp % | PF |", "|---|---|---:|---:|---:|---:|"]
+        for _, r in audit_df.iterrows():
+            lines.append(f"| {r['Horizon']} | {r['Tier']} | {r['OOS_Signals']} | {r['Win_Rate_Pct']}% | {r['Net_Expectancy_Pct']:+.2f}% | {r['Profit_Factor']} |")
+
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"Saved benchmark report: {md_path}")
+    print("\n".join(lines))
+    return md_path
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--label", default="v1.4.1", help="Version label for report filename")
+    parser.add_argument("--no-compare-v140", action="store_true", help="Skip v1.4.0 baseline comparison")
+    args = parser.parse_args()
+    run_benchmark(label=args.label, compare_v140=not args.no_compare_v140)
