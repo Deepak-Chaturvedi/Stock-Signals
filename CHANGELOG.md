@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.1] - 2026-12-18
+
+### Added
+- **Big-Winner Structural Archetype & Live Health Diagnostics (`src/get_stocks_data.py`, `src/backfill_archetype_features.py`, `src/recommendation_engine.py`):** Scores stocks using Stage-2 EMA alignment (`Close > 20 > 50 > 200 EMA` & rising 200 EMA), proximity to 52-week high, Volatility Contraction Ratio (`VCR 10/50`), Wilder RSI (21/50), A/D line trend, 60-day Money Flow (`CMF 60`), Up/Down volume ratio, price efficiency, and optional NSE MTO Delivery %, and flags setups matching all 4 big-winner criteria with a `🎯 Big-Winner Archetype` badge.
+- **One-Line Action Guidance & Enriched Stock Drawer (`docs/recommendations.js`, `docs/style.css`):** Added plain-English one-line guidance under every status badge, a 2×3 Live Technical Health grid + 4-check Archetype breakdown, `Exp Net` + Best Fit highlight in the 1M/3M/6M table, and a staged Pilot → Pyramid (+8%) → Book 40% & Trail plan in the Risk Calculator.
+- **Comprehensive In-App Glossary (`docs/index.html`):** Expanded the Glossary modal to explain all recommendation actions, live statuses, badges, technical indicators, Market Mood/Pulse, and Portfolio rules.
+- **Untracked Backtest Benchmark History (`src/run_backtest_benchmark.py`, `.gitignore`):** Added a read-only benchmark script that logs OOS and MTM portfolio comparisons into `tests/backtests/` (ignored by git).
+
+### Changed
+- **Smooth Freshness & Low-Weight Same-Stock History (`src/recommendation_engine.py`):** Replaced the hard 30-day freshness cutoff with smooth `1M / 2M / 3M / 6M` age weighting, capped same-stock history (`prior_sym_edge`) to a very low weight, and added a live drawdown penalty for falling stocks.
+- **Strict Live Entry & Trend Gates (`src/recommendation_engine.py`):** Added `BROKEN TREND` (`SELL` when below live 50/200 EMA with negative return), `BELOW ENTRY — WEAK` (`HOLD` when below `Entry_Zone_Low`), and `WEAK RS — LAGGARD` (`HOLD` when >35% off 52-week high).
+- **Test Folder Cleanup (`tests/`):** Moved `test/US stocks test.ipynb` into `tests/` and removed the empty `test/` folder.
+
+### Fixed
+- **TradingView-Compatible Wilder's RSI (`src/accumulation_signal.py`):** Switched `calculate_rsi()` from SMA to Wilder's RMA smoothing and fixed the all-up (`loss == 0`) edge case to return `100.0` instead of `50.0`.
+- **Stale / Falling Stock Recommendations (`src/recommendation_engine.py`):** Prevented stocks trading below Entry Zone or in broken downtrends (such as `PARIN`) from receiving `BUY` or `STRONG BUY` ratings.
+
 ## [1.4.0] - 2026-12-18
 
 ### Added
