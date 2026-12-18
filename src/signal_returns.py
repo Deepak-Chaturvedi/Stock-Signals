@@ -14,6 +14,18 @@ HORIZONS = {
     "ret_1y": 365,
 }
 
+STRUCTURAL_COLS = (
+    "Stage2_Trend",
+    "Pct_From_52WH",
+    "VCR_10_50",
+    "Prior_12M_Ret",
+    "AD_OK",
+    "CMF_60",
+    "UD_Vol_50",
+    "Eff_20",
+    "RSI21_Cool",
+)
+
 # ============================================================
 # HELPER FUNCTIONS
 # ============================================================
@@ -568,6 +580,18 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
 
     horizon_prefixes = ("ret_1w", "ret_2w", "ret_1m", "ret_3m", "ret_6m", "ret_1y", "sim_")
 
+    # Optional signal-day structural feature lookup from stock_df (indexed by (SYM_UPPER, YYYY-MM-DD))
+    struct_lookup = {}
+    if stock_df is not None and not stock_df.empty and "Date" in stock_df.columns and "Symbol" in stock_df.columns:
+        present_scols = [c for c in STRUCTURAL_COLS if c in stock_df.columns]
+        if present_scols:
+            sdf_s = stock_df[["Symbol", "Date"] + present_scols].copy()
+            sdf_s["_sym"] = sdf_s["Symbol"].astype(str).str.strip().str.upper()
+            sdf_s["_dt"] = pd.to_datetime(sdf_s["Date"], errors="coerce").dt.strftime("%Y-%m-%d")
+            sdf_s = sdf_s.dropna(subset=["_dt"]).drop_duplicates(subset=["_sym", "_dt"], keep="last")
+            for _, sr in sdf_s.iterrows():
+                struct_lookup[(sr["_sym"], sr["_dt"])] = {c: sr[c] for c in present_scols if pd.notna(sr[c])}
+
     existing_by_key = {}
     if not existing_df.empty:
         existing_df = existing_df.copy()
@@ -591,11 +615,20 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
 
     # 1. Refresh or insert all rows computed from stock_df
     for key, new_row in new_by_key.items():
-        if key in existing_by_key and stock_df_min_date and key[2] and key[2] < stock_df_min_date:
+        if key in existing_by_key:
             old_row = existing_by_key[key]
-            for col, old_val in old_row.items():
-                if col.startswith(horizon_prefixes) and pd.notna(old_val):
-                    new_row[col] = old_val
+            if stock_df_min_date and key[2] and key[2] < stock_df_min_date:
+                for col, old_val in old_row.items():
+                    if col.startswith(horizon_prefixes) and pd.notna(old_val):
+                        new_row[col] = old_val
+            for scol in STRUCTURAL_COLS:
+                if (scol not in new_row or pd.isna(new_row.get(scol))) and pd.notna(old_row.get(scol)):
+                    new_row[scol] = old_row[scol]
+        s_feats = struct_lookup.get((key[0], key[2]))
+        if s_feats:
+            for scol, sval in s_feats.items():
+                if scol not in new_row or pd.isna(new_row.get(scol)):
+                    new_row[scol] = sval
         merged_rows.append(new_row)
         refreshed_cnt += 1
 

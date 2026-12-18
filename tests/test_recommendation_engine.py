@@ -6,10 +6,12 @@ from src.recommendation_engine import (
     compute_historical_signal_stats,
     compute_signal_breadth_regime,
     _build_symbol_history_lookup,
+    _compute_freshness_adj,
     get_symbol_matured_history,
     evaluate_live_status_and_action,
     generate_recommendations,
 )
+from src.accumulation_signal import calculate_rsi
 from src.signal_returns import simulate_daily_exits
 
 
@@ -235,3 +237,50 @@ def test_simulate_daily_exits():
     assert res2["sim_trail10_ret"] == 25.60
     assert res2["sim_2stage_ret"] == 23.20  # 0.4*20 + 0.6*26 - 0.40 = 23.20
     assert res2["sim_ema20_ret"] == 23.60   # Day 4 close 124 < ema 126 -> 24 - 0.40 = 23.60
+
+
+def test_wilder_rsi_correctness():
+    # Strictly rising series -> avg_loss == 0 & avg_gain > 0 -> 100.0 (not 50.0!)
+    up = pd.Series(np.linspace(100.0, 140.0, 30))
+    rsi_up = calculate_rsi(up, period=14)
+    assert round(float(rsi_up.iloc[-1]), 2) == 100.0
+
+    # Strictly falling series -> 0.0
+    dn = pd.Series(np.linspace(140.0, 100.0, 30))
+    rsi_dn = calculate_rsi(dn, period=14)
+    assert round(float(rsi_dn.iloc[-1]), 2) == 0.0
+
+    # Flat series -> 50.0
+    flat = pd.Series([100.0] * 30)
+    rsi_flat = calculate_rsi(flat, period=14)
+    assert round(float(rsi_flat.iloc[-1]), 2) == 50.0
+
+
+def test_parin_broken_trend_and_below_entry_gates():
+    # 1. Broken trend (below live 50/200 EMA & negative return) -> BROKEN TREND / SELL
+    st, act, _ = evaluate_live_status_and_action(
+        "Steady Accumulation", 85.0, 4.0, 723.4, 646.35, 759.57, 976.59, 614.89,
+        15.0, 2.33, 139, 180, entry_zone_low=706.68, live_broken_trend=True,
+        pct_from_52wh=-18.0, pct_above_ema20=-1.5,
+    )
+    assert st == "BROKEN TREND" and act == "SELL"
+
+    # 2. Below entry zone low (not broken trend yet) -> BELOW ENTRY — WEAK / HOLD
+    st, act, _ = evaluate_live_status_and_action(
+        "Steady Accumulation", 85.0, 4.0, 723.4, 690.0, 759.57, 976.59, 614.89,
+        15.0, 2.33, 10, 180, entry_zone_low=706.68, live_broken_trend=False,
+        pct_from_52wh=-12.0, pct_above_ema20=-1.0,
+    )
+    assert st == "BELOW ENTRY — WEAK" and act == "HOLD"
+
+    # 3. Weak RS (>35% off 52W High) -> WEAK RS — LAGGARD / HOLD
+    st, act, _ = evaluate_live_status_and_action(
+        "Steady Accumulation", 85.0, 4.0, 100.0, 101.0, 103.0, 135.0, 85.0,
+        15.0, 2.33, 5, 180, entry_zone_low=98.0, live_broken_trend=False,
+        pct_from_52wh=-40.0, pct_above_ema20=1.0,
+    )
+    assert st == "WEAK RS — LAGGARD" and act == "HOLD"
+
+    # 4. Smooth freshness decay penalizes 139d vs 5d without hard-dropping
+    assert _compute_freshness_adj(5, "6M") > _compute_freshness_adj(139, "6M")
+    assert _compute_freshness_adj(139, "6M") > _compute_freshness_adj(139, "1M")

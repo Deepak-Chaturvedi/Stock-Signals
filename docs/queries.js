@@ -117,6 +117,13 @@ window.QUERY_RECOMMENDATIONS = `
     Prior_Signals_Count,
     Market_Breadth_Regime,
     Breadth_WR_1M_Pct,
+    Stage2_Trend,
+    Pct_From_52WH,
+    VCR_10_50,
+    Live_RSI50,
+    AD_Trend_Up,
+    Delivery_Pct,
+    Archetype_Match,
     Hist_Win_Rate_1M_Pct AS 'Hist 1M Win %',
     Rationale
   FROM SIGNAL_RECOMMENDATIONS
