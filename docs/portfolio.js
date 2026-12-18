@@ -664,17 +664,17 @@
     };
   }
 
-  function evaluateActivePosition(pos, curPrice, rec, alloc, meta) {
+  function evaluateActivePosition(pos, curPrice, rec, alloc, meta, marketPulse = []) {
     const ov = (meta.overrides || {})[pos.symbol] || {};
     const mode = ov.mode || (pos.daysHeld > 180 ? "LT" : "SWING");
     const isLT = mode === "LT";
     const hasLtp = curPrice !== null && curPrice !== undefined && !isNaN(Number(curPrice)) && Number(curPrice) > 0;
     const sl = rec && rec.Stop_Loss_Price
       ? Number(rec.Stop_Loss_Price)
-      : pos.avgBuy * (isLT ? 0.85 : 0.90);
+      : pos.avgBuy * (isLT ? 0.85 : 0.88);
     const t1 = rec && rec.Target1_Price
       ? Number(rec.Target1_Price)
-      : pos.avgBuy * (isLT ? 1.30 : 1.20);
+      : pos.avgBuy * (isLT ? 1.30 : 1.25);
 
     if (!hasLtp) {
       return {
@@ -717,9 +717,9 @@
     // Split / Bonus sanity check (price < 35% of recorded avgBuy)
     const possibleSplit = curPrice && pos.avgBuy > 0 && curPrice < pos.avgBuy * 0.35;
 
-    // Targets & Stop-Losses (signal-backed or scientific defaults)
-    const trailPct = isLT ? 15 : (rec && rec.Trail_Stop_Pct ? Number(rec.Trail_Stop_Pct) : 10);
-    const maxHold = isLT ? 365 : (rec && rec.Max_Hold_Days ? Number(rec.Max_Hold_Days) : 90);
+    // Targets & Stop-Losses (Trail15 default for 6M / LT / Accumulation)
+    const trailPct = isLT ? 15 : (rec && rec.Trail_Stop_Pct ? Number(rec.Trail_Stop_Pct) : 15);
+    const maxHold = isLT ? 365 : (rec && rec.Max_Hold_Days ? Number(rec.Max_Hold_Days) : 180);
 
     // Hold Period Remaining label
     let holdRemaining = "";
@@ -736,8 +736,15 @@
       else holdRemaining = `Overdue (+${Math.abs(rem)}d)`;
     }
 
-    const hasBullSignal = rec && (rec.Action === "STRONG BUY" || rec.Action === "BUY");
+    const hasBullSignal = rec && (rec.Action === "STRONG BUY" || rec.Action === "BUY" || Number(rec.Score || 0) >= 65);
     const hasDeathSignal = rec && (rec.Trade_Status === "BEARISH SIGNAL" || (rec["Signal Type"] || "").toLowerCase().includes("death"));
+    const hasClimaxWarning = rec && Number(rec.Climax_Warning) === 1 && pnlPct >= 15;
+    const trailStopPrice = Math.max(sl, peakPrice * (1 - trailPct / 100));
+    const n500Pulse = (marketPulse || []).find(m => m.Index_Name === "Nifty 500") || (marketPulse || [])[0];
+    const pulseLeanIn = !n500Pulse || n500Pulse.Verdict === "Lean In";
+    const pulseAvoid = n500Pulse && n500Pulse.Verdict === "Avoid";
+    const pctAboveEma20 = rec && rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined ? Number(rec.Pct_Above_EMA20) : null;
+    const notStretchedForPyramid = pctAboveEma20 === null || pctAboveEma20 <= 12;
 
     let action = "HOLD";
     let status = isLT ? "LT Hold" : "Active";
@@ -763,11 +770,16 @@
       action = "EXIT";
       status = "Time Stop";
       execHint = `Sell 100% (${fmtInt(pos.qty)} sh) — flat past ${maxHold}d; rotate dead capital.`;
+    } else if (hasClimaxWarning) {
+      const trimSh = Math.max(1, Math.round(pos.qty * 0.4));
+      action = "REDUCE";
+      status = "Climax Reversal";
+      execHint = `⚠️ Climax reversal on heavy vol — trim 40% (${trimSh} sh) & trail rest at ₹${fmtInt(trailStopPrice)}.`;
     } else if (price >= t1) {
       const bookSh = Math.max(1, Math.round(pos.qty * 0.4));
       action = "BOOK PROFIT";
       status = "Target 1 Hit";
-      execHint = `Sell 40% (${bookSh} sh, ~₹${fmtInt(bookSh * price)}); move GTT SL to ₹${fmtInt(pos.avgBuy)} + ${trailPct}% trail.`;
+      execHint = `Sell 40% (${bookSh} sh, ~₹${fmtInt(bookSh * price)}); trail rest at ₹${fmtInt(trailStopPrice)} (${trailPct}%).`;
     } else if (weightPct > 15) {
       const excessVal = currentVal - alloc.capital * 0.15;
       const trimSh = Math.max(1, Math.floor(excessVal / price));
@@ -789,14 +801,29 @@
       action = "REDUCE";
       status = "Stalling / Over-Invested";
       execHint = `Trim 50% (${trimSh} sh) to raise cash for ${alloc.moodLabel} market.`;
-    } else if (hasBullSignal && pnlPct >= -5 && pnlPct <= 15 && weightPct < 12 && alloc.deployableCash > price) {
-      const roomRs = Math.min(alloc.deployableCash, alloc.capital * 0.12 - currentVal);
-      const addSh = Math.floor(roomRs / price);
-      if (addSh >= 1) {
-        const isPyramid = pnlPct >= 4;
-        action = isPyramid ? "PYRAMID" : "ADD";
-        status = isPyramid ? "Pyramid Winner" : "Add In Zone";
-        execHint = `Buy +${addSh} sh (~₹${fmtInt(addSh * price)}) up to 12% cap; raise SL to ₹${fmtInt(sl)}.`;
+    } else if (pnlPct >= 8 && weightPct < 12 && alloc.deployableCash >= 50000 && notStretchedForPyramid && !pulseAvoid && (hasBullSignal || pnlPct >= 12)) {
+      // Staged Rs 50K Pilot -> Dynamic Rs 50K-1L Pyramid (never average down)
+      let stageLabel = "";
+      let targetAddRs = 0;
+      if (currentVal < 95000 && pnlPct >= 8) {
+        stageLabel = "Pyramid #1";
+        targetAddRs = (pnlPct >= 12 && pulseLeanIn) ? 100000 : (pnlPct >= 10 ? 75000 : 50000);
+      } else if (currentVal >= 95000 && currentVal < 210000 && pnlPct >= 18) {
+        stageLabel = "Pyramid #2";
+        targetAddRs = (pnlPct >= 22 && pulseLeanIn) ? 100000 : 75000;
+      } else if (currentVal >= 210000 && currentVal < 320000 && pnlPct >= 35) {
+        stageLabel = "Pyramid #3";
+        targetAddRs = pulseLeanIn ? 100000 : 75000;
+      }
+      if (targetAddRs > 0) {
+        const roomRs = Math.min(targetAddRs, alloc.deployableCash, alloc.capital * 0.12 - currentVal);
+        const addSh = Math.floor(roomRs / price);
+        if (addSh >= 1 && addSh * price >= 25000) {
+          const buyZoneTxt = rec && rec.EMA20_Price ? `near ₹${fmtInt(price)} (20EMA ₹${fmtInt(rec.EMA20_Price)})` : `at ₹${fmtInt(price)}`;
+          action = "PYRAMID";
+          status = stageLabel;
+          execHint = `Add +${addSh} sh (~₹${fmtInt(addSh * price)}) ${buyZoneTxt}; keep Trail${trailPct} SL at ₹${fmtInt(trailStopPrice)}.`;
+        }
       }
     }
 
@@ -860,7 +887,7 @@
     return `<span class="status-pill ${cls}">${v}</span>`;
   }
 
-  function renderPortfolioView(cachedRecommendations = [], cachedPriceMap = {}) {
+  function renderPortfolioView(cachedRecommendations = [], cachedPriceMap = {}, cachedMarketPulse = [], cachedPerfSummary = []) {
     let trades = getTrades();
     let dividends = getDividends();
     const meta = getMeta();
@@ -899,6 +926,7 @@
     const tableWrap = document.getElementById("portfolioTableContainer");
     const cardsWrap = document.getElementById("portfolioCardsContainer");
     const kpiEl = document.getElementById("portfolioKpis");
+    const outlookEl = document.getElementById("portfolioOutlookPanel");
     const capBarEl = document.getElementById("portfolioCapitalBar");
     const urgentEl = document.getElementById("portfolioUrgentStrip");
     const forensicsEl = document.getElementById("portfolioForensicsPanel");
@@ -916,6 +944,7 @@
       if (tableWrap) tableWrap.style.display = "none";
       if (cardsWrap) cardsWrap.style.display = "none";
       if (kpiEl) kpiEl.style.display = "none";
+      if (outlookEl) outlookEl.style.display = "none";
       if (capBarEl) capBarEl.style.display = "none";
       if (urgentEl) urgentEl.style.display = "none";
       if (forensicsEl) forensicsEl.style.display = "none";
@@ -974,7 +1003,7 @@
     if (peaksDirty) saveMeta(meta);
 
     const alloc = computeCapitalAllocation(meta.capital, totalInvested, regime);
-    const activeRows = fifo.active.map(pos => evaluateActivePosition(pos, resolvedPriceMap[pos.symbol], recMap[pos.symbol], alloc, meta));
+    const activeRows = fifo.active.map(pos => evaluateActivePosition(pos, resolvedPriceMap[pos.symbol], recMap[pos.symbol], alloc, meta, cachedMarketPulse));
 
     const closedRows = fifo.closed.map(c => {
       const cp = priceFor(c.symbol);
@@ -1099,6 +1128,80 @@
           <div class="kpi-card"><div class="kpi-label">All-Time Invested</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">Active + Sold</div></div>
           ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div></div>` : ""}
         `;
+      }
+    }
+
+    // Expected Portfolio Performance Forecast (1M / 3M / 6M Prediction)
+    if (outlookEl) {
+      if (activeRows.length && pricedCurrent > 0) {
+        const n500 = (cachedMarketPulse || []).find(m => m.Index_Name === "Nifty 500") || (cachedMarketPulse || [])[0];
+        const regimeMult = (n500 && n500.Verdict === "Avoid") || regime === "COLD"
+          ? 0.55
+          : ((n500 && n500.Verdict === "Lean In") || regime === "HOT" ? 1.15 : 0.90);
+
+        const baseByH = { "1M": 1.2, "3M": 3.8, "6M": 8.5 };
+        ["1M", "3M", "6M"].forEach(hk => {
+          const match = (cachedPerfSummary || []).find(s => s.Signal_Type === "Steady Accumulation" && s.Horizon === hk);
+          if (match && match.Net_Expectancy_Pct !== null && match.Net_Expectancy_Pct !== undefined) {
+            baseByH[hk] = Number(match.Net_Expectancy_Pct);
+          }
+        });
+
+        let sigBackedVal = 0;
+        activeRows.forEach(r => {
+          if (r.HasLtp && recMap[r.Symbol]) sigBackedVal += r.CurrentValue;
+        });
+        const coveragePct = pricedCurrent > 0 ? Math.round((sigBackedVal / pricedCurrent) * 100) : 0;
+
+        const cardsHtml = ["1M", "3M", "6M"].map(hk => {
+          let baseRs = 0;
+          let bullRs = 0;
+          let bearRs = 0;
+          activeRows.forEach(r => {
+            if (!r.HasLtp || r.CurrentValue <= 0) return;
+            const rec = recMap[r.Symbol];
+            const val = r.CurrentValue;
+            const p = r.CurrentPrice;
+            const expPctRaw = rec && rec[`Exp_Net_${hk}`] !== null && rec[`Exp_Net_${hk}`] !== undefined
+              ? Number(rec[`Exp_Net_${hk}`])
+              : baseByH[hk];
+            const expPct = Math.max(-15, Math.min(35, expPctRaw * regimeMult));
+            baseRs += val * (expPct / 100);
+
+            const t1H = rec && rec[`Target1_${hk}`] ? Number(rec[`Target1_${hk}`]) : r.Target1;
+            const slH = rec && rec[`SL_${hk}`] ? Number(rec[`SL_${hk}`]) : r.StopLoss;
+            const bullPct = p > 0 && t1H > p ? Math.min(45, ((t1H / p) - 1) * 100) : (hk === "1M" ? 12 : (hk === "3M" ? 20 : 35));
+            const bearPct = p > 0 && slH < p ? Math.max(-20, ((slH / p) - 1) * 100) : (hk === "1M" ? -7 : (hk === "3M" ? -11 : -15));
+            bullRs += val * (bullPct / 100);
+            bearRs += val * (bearPct / 100);
+          });
+          const basePct = (baseRs / pricedCurrent) * 100;
+          const bullPctTot = (bullRs / pricedCurrent) * 100;
+          const bearPctTot = (bearRs / pricedCurrent) * 100;
+          return `
+            <div class="outlook-card">
+              <div class="outlook-card-title">
+                <span>${hk} Forecast</span>
+                <span>${regimeMult < 0.8 ? "Caution Adj." : (regimeMult > 1 ? "Bull Adj." : "Neutral Adj.")}</span>
+              </div>
+              <div class="outlook-card-val ${baseRs >= 0 ? "positive" : "negative"}">
+                ${fmtSignedRs(baseRs)} (${fmtPct(basePct, true)})
+              </div>
+              <div style="font-size:11px;color:var(--text-secondary);">
+                Bear <strong class="negative">${fmtSignedRs(bearRs)} (${fmtPct(bearPctTot, true)})</strong> ·
+                Bull <strong class="positive">${fmtSignedRs(bullRs)} (${fmtPct(bullPctTot, true)})</strong>
+              </div>
+            </div>
+          `;
+        }).join("");
+
+        outlookEl.style.display = "block";
+        outlookEl.innerHTML = `
+          <summary>🔮 Expected Portfolio Outlook (1M / 3M / 6M) — <span style="font-weight:500;color:var(--text-secondary);">${coveragePct}% value signal-backed · statistical estimate</span></summary>
+          <div class="outlook-grid">${cardsHtml}</div>
+        `;
+      } else {
+        outlookEl.style.display = "none";
       }
     }
 
