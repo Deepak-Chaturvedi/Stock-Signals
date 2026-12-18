@@ -27,19 +27,6 @@ HALF_LIFE_DAYS = 180.0
 BULLISH_TYPES = {"Golden cross", "Accumulation", "Early Accumulation", "Steady Accumulation"}
 
 HORIZON_CONFIG = {
-    "2W": {
-        "col": "ret_2w",
-        "days": 14,
-        "fresh_window": 10,
-        "sl_pct": 5.0,
-        "sl_min": 4.0,
-        "sl_max": 6.0,
-        "t1_pct": 8.0,
-        "t1_min": 7.0,
-        "t1_max": 10.0,
-        "trail_pct": 4.0,
-        "use_sym_hist": False,  # Backtest: 2W prior signal corr = -0.051 (noise)
-    },
     "1M": {
         "col": "ret_1m",
         "days": 30,
@@ -66,10 +53,22 @@ HORIZON_CONFIG = {
         "trail_pct": 10.0,
         "use_sym_hist": True,
     },
+    "6M": {
+        "col": "ret_6m",
+        "days": 180,
+        "fresh_window": 60,
+        "sl_pct": 15.0,
+        "sl_min": 12.0,
+        "sl_max": 18.0,
+        "t1_pct": 35.0,
+        "t1_min": 25.0,
+        "t1_max": 45.0,
+        "trail_pct": 15.0,
+        "use_sym_hist": True,
+    },
 }
 
 ALL_SUMMARY_HORIZONS = [
-    ("2W", "ret_2w", 5.0),
     ("1M", "ret_1m", 7.0),
     ("3M", "ret_3m", 11.0),
     ("6M", "ret_6m", 15.0),
@@ -83,6 +82,10 @@ FEATURE_COLS = [
     "breadth_wr_1m",
     "is_cluster_30d",
     "has_confluence_14d",
+    "is_early_to_steady_30d",
+    "is_early_golden_30d",
+    "is_golden_repeat_30d",
+    "is_over_cluster_60d",
     "prior_sym_edge",
     "vol2_z",
     "mom2_z",
@@ -292,16 +295,22 @@ def _build_symbol_history_lookup(sr_df):
     bull = bull.dropna(subset=["Symbol", "Signal_date_dt"]).sort_values("Signal_date_dt")
 
     lookup = {}
+    def _col_arr(g_df, col_name):
+        return pd.to_numeric(g_df[col_name], errors="coerce").values if col_name in g_df.columns else np.full(len(g_df), np.nan)
+
     for sym, g in bull.groupby("Symbol"):
         lookup[sym] = {
             "dates": g["Signal_date_dt"].values,
             "types": g["Signal_Type"].values,
-            "ret_1m": pd.to_numeric(g["ret_1m"], errors="coerce").values,
-            "ret_3m": pd.to_numeric(g["ret_3m"], errors="coerce").values,
-            "ret_1m_max": pd.to_numeric(g.get("ret_1m_max", np.nan), errors="coerce").values,
-            "ret_3m_max": pd.to_numeric(g.get("ret_3m_max", np.nan), errors="coerce").values,
-            "ret_1m_dd": pd.to_numeric(g.get("ret_1m_dd", np.nan), errors="coerce").values,
-            "ret_3m_dd": pd.to_numeric(g.get("ret_3m_dd", np.nan), errors="coerce").values,
+            "ret_1m": _col_arr(g, "ret_1m"),
+            "ret_3m": _col_arr(g, "ret_3m"),
+            "ret_6m": _col_arr(g, "ret_6m"),
+            "ret_1m_max": _col_arr(g, "ret_1m_max"),
+            "ret_3m_max": _col_arr(g, "ret_3m_max"),
+            "ret_6m_max": _col_arr(g, "ret_6m_max"),
+            "ret_1m_dd": _col_arr(g, "ret_1m_dd"),
+            "ret_3m_dd": _col_arr(g, "ret_3m_dd"),
+            "ret_6m_dd": _col_arr(g, "ret_6m_dd"),
         }
     return lookup
 
@@ -311,39 +320,58 @@ def get_symbol_matured_history(lookup, symbol, signal_date, signal_type, horizon
     Return strictly matured prior signal stats for (symbol, signal_date).
     Only includes prior signals where prev_date + horizon_days <= signal_date.
     """
+    default_out = {
+        "prior_n": 0, "prior_avg_ret": 0.0, "prior_wr": np.nan,
+        "prior_med_dd": np.nan, "prior_med_max": np.nan,
+        "is_cluster_30d": 0, "has_confluence_14d": 0,
+        "is_early_to_steady_30d": 0, "is_early_golden_30d": 0,
+        "is_golden_repeat_30d": 0, "is_over_cluster_60d": 0,
+    }
     entry = lookup.get(str(symbol).upper().strip())
     if not entry:
-        return {"prior_n": 0, "prior_avg_ret": 0.0, "prior_wr": np.nan, "prior_med_dd": np.nan, "prior_med_max": np.nan, "is_cluster_30d": 0, "has_confluence_14d": 0}
+        return default_out
 
     cur_dt = np.datetime64(pd.to_datetime(signal_date))
     dates = entry["dates"]
     types = entry["types"]
+    cur_st = str(signal_type).strip()
 
     # Prior signals strictly before cur_dt
     prior_mask = dates < cur_dt
-    is_cluster_30d = int(np.any(prior_mask & (dates >= cur_dt - np.timedelta64(30, "D"))))
+    prior30_mask = prior_mask & (dates >= cur_dt - np.timedelta64(30, "D"))
+    prior60_mask = prior_mask & (dates >= cur_dt - np.timedelta64(60, "D"))
+    is_cluster_30d = int(np.any(prior30_mask))
+    prior30_types = set(str(t).strip() for t in types[prior30_mask])
+
+    is_early_to_steady_30d = int(cur_st == "Steady Accumulation" and "Early Accumulation" in prior30_types)
+    is_early_golden_30d = int(
+        (cur_st == "Golden cross" and "Early Accumulation" in prior30_types)
+        or (cur_st == "Early Accumulation" and "Golden cross" in prior30_types)
+    )
+    is_golden_repeat_30d = int(cur_st == "Golden cross" and "Golden cross" in prior30_types)
+    is_over_cluster_60d = int(np.sum(prior60_mask) >= 3)
 
     # Confluence: both Golden cross and Accumulation within +/-14d (not in future beyond cur_dt)
     win14_mask = (dates >= cur_dt - np.timedelta64(14, "D")) & (dates <= cur_dt)
     recent_types = set(types[win14_mask])
-    is_cur_ema = "Golden cross" in str(signal_type)
+    is_cur_ema = "Golden cross" in cur_st
     has_other = any("Accumulation" in t for t in recent_types) if is_cur_ema else ("Golden cross" in recent_types)
     has_confluence_14d = int(has_other)
 
-    col_key = "ret_3m" if horizon_days >= 60 else "ret_1m"
+    col_key = "ret_6m" if horizon_days >= 150 else ("ret_3m" if horizon_days >= 60 else "ret_1m")
     rets = entry[col_key]
     cutoff = cur_dt - np.timedelta64(horizon_days, "D")
     matured_mask = (dates <= cutoff) & (~np.isnan(rets))
 
     if not np.any(matured_mask):
         return {
-            "prior_n": 0,
-            "prior_avg_ret": 0.0,
-            "prior_wr": np.nan,
-            "prior_med_dd": np.nan,
-            "prior_med_max": np.nan,
+            **default_out,
             "is_cluster_30d": is_cluster_30d,
             "has_confluence_14d": has_confluence_14d,
+            "is_early_to_steady_30d": is_early_to_steady_30d,
+            "is_early_golden_30d": is_early_golden_30d,
+            "is_golden_repeat_30d": is_golden_repeat_30d,
+            "is_over_cluster_60d": is_over_cluster_60d,
         }
 
     m_rets = rets[matured_mask]
@@ -360,6 +388,10 @@ def get_symbol_matured_history(lookup, symbol, signal_date, signal_type, horizon
         "prior_med_max": float(np.median(m_maxs)) if len(m_maxs) else np.nan,
         "is_cluster_30d": is_cluster_30d,
         "has_confluence_14d": has_confluence_14d,
+        "is_early_to_steady_30d": is_early_to_steady_30d,
+        "is_early_golden_30d": is_early_golden_30d,
+        "is_golden_repeat_30d": is_golden_repeat_30d,
+        "is_over_cluster_60d": is_over_cluster_60d,
     }
 
 
@@ -433,6 +465,10 @@ def _extract_feature_matrix(df, sym_lookup, breadth_series, horizon_key):
             "breadth_wr_1m": float(breadth_series.loc[idx]) if idx in breadth_series.index else 40.0,
             "is_cluster_30d": float(hist["is_cluster_30d"]),
             "has_confluence_14d": float(hist["has_confluence_14d"]),
+            "is_early_to_steady_30d": float(hist["is_early_to_steady_30d"]),
+            "is_early_golden_30d": float(hist["is_early_golden_30d"]),
+            "is_golden_repeat_30d": float(hist["is_golden_repeat_30d"]),
+            "is_over_cluster_60d": float(hist["is_over_cluster_60d"]),
             "prior_sym_edge": float(prior_edge),
             "vol2_z": float(np.clip((vol2 - 1.8) / 1.5, -2.0, 3.0)) if pd.notna(vol2) else 0.0,
             "mom2_z": float(np.clip(mom2 / 25.0, -2.0, 3.0)) if pd.notna(mom2) else 0.0,
@@ -548,8 +584,8 @@ def _train_and_audit_horizons(sr_df, acc_f, ema_f, sym_lookup):
             models[h_key] = None
             continue
 
-        # Prefer true day-by-day simulated P&L when populated in SIGNAL_RETURNS
-        sim_col = "sim_2stage_ret" if h_key == "3M" else ("sim_trail10_ret" if h_key == "1M" else None)
+        # Prefer true day-by-day simulated P&L (Trail10) for 1M/3M; SL-cut for 6M
+        sim_col = "sim_trail10_ret" if h_key in ("1M", "3M") else None
         if sim_col and sim_col in sub.columns and sub[sim_col].notna().sum() >= 40:
             sim_vals = pd.to_numeric(sub[sim_col], errors="coerce")
             fallback_vals = pd.Series(_compute_sl_pnl(sub, h_col, sl_pct), index=sub.index)
@@ -680,10 +716,11 @@ def evaluate_live_status_and_action(
     max_hold_days,
     post_max_price=None,
     strong_buy_thresh=80.0,
+    is_stretched=False,
 ):
     """
     Determine live Trade_Status and dynamic Action by tracking Signal_Price,
-    Current_Price, Target 1, Stop-Loss, Trailing Stop, and Max Hold Days.
+    Current_Price, Target 1, Stop-Loss, Trailing Stop, Overextension, and Max Hold Days.
     """
     st_lower = str(signal_type).lower()
     if "death" in st_lower or "sell" in st_lower:
@@ -707,13 +744,23 @@ def evaluate_live_status_and_action(
             return "TIME STOP", "SELL", "Exit / Skip"
         return "TRENDING — TRAIL", "HOLD", "Trail Stop"
 
+    if is_stretched:
+        return "STRETCHED — WAIT BASE", "HOLD", "Wait Base"
+
     if current_price > entry_zone_high:
         return "EXTENDED — WAIT", "HOLD", "Wait Pullback"
 
+    # Live Risk:Reward from Current_Price (never chase if upside to T1 is used up)
+    if current_price > sl_price and t1_price > current_price:
+        live_rr = (t1_price - current_price) / (current_price - sl_price)
+        eff_rr = min(float(rr_ratio), float(live_rr))
+    else:
+        eff_rr = float(rr_ratio)
+
     # Inside Entry Zone
-    if score >= strong_buy_thresh and rr_ratio >= 1.5 and exp_net_ret >= 1.5:
+    if score >= strong_buy_thresh and eff_rr >= 1.5 and exp_net_ret >= 1.5:
         return "IN ENTRY ZONE", "STRONG BUY", "Full Size"
-    if score >= 65.0 and rr_ratio >= 1.5 and exp_net_ret >= 0.5:
+    if score >= 65.0 and eff_rr >= 1.5 and exp_net_ret >= 0.5:
         return "IN ENTRY ZONE", "BUY", "Half Size"
     if score >= 45.0:
         return "IN ENTRY ZONE", "HOLD", "Wait / Small"
@@ -785,8 +832,18 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
 
         # Price & Volume lookup with fallback chain: STOCK_PRICES -> SIGNAL_RETURNS.current_price -> Signal_Price
         has_vol_col = _has_column(conn, "STOCK_PRICES", "Volume")
+        has_high_col = _has_column(conn, "STOCK_PRICES", "High")
+        has_low_col = _has_column(conn, "STOCK_PRICES", "Low")
+        extra_p_cols = []
+        if has_vol_col:
+            extra_p_cols.append("Volume AS Current_Volume")
+        if has_high_col:
+            extra_p_cols.append("High AS Current_High")
+        if has_low_col:
+            extra_p_cols.append("Low AS Current_Low")
+        extra_p_sql = (", " + ", ".join(extra_p_cols)) if extra_p_cols else ""
         prices_df = pd.read_sql_query(
-            f"SELECT UPPER(SYMBOL) AS Symbol, Close AS Current_Price, {'Volume AS Current_Volume,' if has_vol_col else ''} DATE(Date) AS Price_Date FROM STOCK_PRICES",
+            f"SELECT UPPER(SYMBOL) AS Symbol, Close AS Current_Price{extra_p_sql}, DATE(Date) AS Price_Date FROM STOCK_PRICES",
             conn,
         ).drop_duplicates(subset=["Symbol"])
 
@@ -815,9 +872,11 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
         has_30dv = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "30dv")
         has_cmf14 = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "CMF_14")
         has_ad_cons = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "AD_Consistency")
+        has_20ema = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "20ema")
         dv_col_sql = ', "30dv" AS Avg_Daily_Vol' if has_30dv else ""
         cmf14_sql = ", CMF_14" if has_cmf14 else ""
         ad_cons_sql = ", AD_Consistency" if has_ad_cons else ""
+        ema20_sql = ', "20ema" AS Signal_EMA20' if has_20ema else ""
         acc_df = pd.read_sql_query(
             f"""
             SELECT UPPER(Symbol) AS Symbol,
@@ -831,6 +890,7 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                    {dv_col_sql}
                    {cmf14_sql}
                    {ad_cons_sql}
+                   {ema20_sql}
             FROM SIGNAL_ACCUMULATION_STEADY
             WHERE DATE(Date) >= DATE('now', '-{int(lookback_days)} days')
                OR DATE(Date) >= (SELECT DATE(MAX(Date), '-{int(lookback_days)} days') FROM SIGNAL_ACCUMULATION_STEADY)
@@ -860,10 +920,20 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             empty_df.to_sql(table_name, conn, if_exists="replace", index=False)
             return empty_df
 
+        sig_priority = {
+            "Steady Accumulation": 0,
+            "Early Accumulation": 1,
+            "Golden cross": 2,
+            "Accumulation": 3,
+            "Death cross": 4,
+        }
         all_sig = pd.concat(frames, ignore_index=True)
         all_sig["Signal_date_dt"] = pd.to_datetime(all_sig["Signal_Date"], errors="coerce")
-        all_sig = all_sig.dropna(subset=["Symbol", "Signal_date_dt"]).sort_values("Signal_date_dt", ascending=False)
-        all_sig = all_sig.drop_duplicates(subset=["Symbol", "Signal_Type"], keep="first")
+        all_sig["_st_prio"] = all_sig["Signal_Type"].map(lambda s: sig_priority.get(str(s).strip(), 5))
+        all_sig = all_sig.dropna(subset=["Symbol", "Signal_date_dt"]).sort_values(
+            ["Signal_date_dt", "_st_prio"], ascending=[False, True]
+        )
+        all_sig = all_sig.drop_duplicates(subset=["Symbol"], keep="first").drop(columns=["_st_prio"])
 
         # Strict cutoff relative to max signal date in DB
         max_dt = all_sig["Signal_date_dt"].max()
@@ -930,12 +1000,64 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             flow_pen = 12.0 if has_neg_flow else 0.0
 
             ret_pct = round(((cur_p / sig_p) - 1.0) * 100.0, 2)
-            entry_low = round(sig_p * 0.98, 2)
-            entry_high = round(sig_p * 1.03, 2)
+            ema20_val = pd.to_numeric(r.get("Signal_EMA20"), errors="coerce")
+            pct_above_ema20 = (
+                round(((cur_p / float(ema20_val)) - 1.0) * 100.0, 2)
+                if pd.notna(ema20_val) and float(ema20_val) > 0
+                else np.nan
+            )
+            if pd.notna(ema20_val) and float(ema20_val) > 0:
+                e20 = float(ema20_val)
+                entry_low = round(min(sig_p * 0.98, e20 * 0.98) if sig_p < e20 else max(e20 * 0.98, sig_p * 0.96), 2)
+                entry_high = round(max(entry_low, min(e20 * 1.06, sig_p * 1.05)), 2)
+            else:
+                entry_low = round(sig_p * 0.98, 2)
+                entry_high = round(sig_p * 1.03, 2)
+
+            mom2_val = pd.to_numeric(r.get("Mom2"), errors="coerce")
+            is_stretched = bool(
+                (pd.notna(pct_above_ema20) and pct_above_ema20 > 6.0)
+                or (pd.notna(mom2_val) and float(mom2_val) > 20.0)
+            )
+
+            # Climax Reversal Danger Flag: extended winner + heavy vol + weak intraday close
+            cur_high = pd.to_numeric(r.get("Current_High"), errors="coerce")
+            cur_low = pd.to_numeric(r.get("Current_Low"), errors="coerce")
+            cur_vol = pd.to_numeric(r.get("Current_Volume"), errors="coerce")
+            climax_warn = 0
+            if (
+                ret_pct >= 15.0
+                and pd.notna(cur_high) and pd.notna(cur_low) and cur_high > cur_low > 0
+                and pd.notna(dv) and float(dv) > 0 and pd.notna(cur_vol) and float(cur_vol) >= 2.5 * float(dv)
+            ):
+                off_high = (1.0 - cur_p / float(cur_high)) * 100.0
+                close_pos = (cur_p - float(cur_low)) / (float(cur_high) - float(cur_low))
+                if off_high >= 5.0 and close_pos <= 0.25:
+                    climax_warn = 1
+
             post_max_p = sr_peak_map.get((sym, str(r["Signal_Date"])[:10], st), np.nan)
 
             h_stats_st = hist_stats.get(st, hist_stats.get("Accumulation", default_hist) if "Accumulation" in st else default_hist)
             sym_hist_1m = get_symbol_matured_history(sym_lookup, sym, sdt, st, 30)
+
+            if sym_hist_1m["is_early_to_steady_30d"]:
+                seq_tag = "Early → Steady"
+                seq_adj = 4.0
+            elif sym_hist_1m["is_early_golden_30d"]:
+                seq_tag = "Early ↔ Golden"
+                seq_adj = 4.0
+            elif sym_hist_1m["is_golden_repeat_30d"]:
+                seq_tag = "Golden Repeat"
+                seq_adj = -8.0
+            elif sym_hist_1m["is_over_cluster_60d"]:
+                seq_tag = "Over-Clustered"
+                seq_adj = -5.0
+            elif st == "Golden cross":
+                seq_tag = ""
+                seq_adj = -3.0
+            else:
+                seq_tag = ""
+                seq_adj = 0.0
 
             per_h = {}
             for h_key, cfg in HORIZON_CONFIG.items():
@@ -957,12 +1079,12 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 fresh_ratio = max(0.0, 1.0 - age_days / cfg["fresh_window"])
                 fresh_adj = (fresh_ratio - 0.35) * 18.0  # +11.7 at 0d, -6.3 once stale
 
-                # Regime guard: protect capital on 2W/1M when breadth is NEUTRAL/COLD
+                # Regime guard: protect capital on 1M when breadth is COLD
                 regime_adj = 0.0
-                if regime == "COLD" and h_key in ("2W", "1M"):
+                if regime == "COLD" and h_key == "1M":
                     regime_adj = -6.0
-                elif regime == "NEUTRAL" and h_key == "2W":
-                    regime_adj = -3.0
+                elif regime == "NEUTRAL" and h_key == "1M":
+                    regime_adj = -2.0
 
                 # Extension penalty for chasing
                 ext_pen = 0.0
@@ -975,6 +1097,7 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                     + (qual_adj * 0.10)
                     + (fresh_adj * 0.05)
                     + (regime_adj * 0.08)
+                    + (seq_adj * 0.08)
                     - (ext_pen * 0.06)
                     - (liq_pen * 0.06)
                     - (flow_pen * 0.08)
@@ -1000,6 +1123,7 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                     max_hold_days=levels["max_hold_days"],
                     post_max_price=post_max_p,
                     strong_buy_thresh=sb_thresh,
+                    is_stretched=is_stretched,
                 )
                 if is_low_liq and action_h == "STRONG BUY":
                     action_h = "BUY"
@@ -1018,12 +1142,12 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                     **levels,
                 }
 
-            # Pick Best_Horizon (highest score, tie-break 3M > 1M > 2W)
-            best_h = max(["3M", "1M", "2W"], key=lambda k: per_h[k]["score"])
+            # Pick Best_Horizon (highest score, tie-break 6M > 3M > 1M)
+            best_h = max(["6M", "3M", "1M"], key=lambda k: per_h[k]["score"])
             best = per_h[best_h]
 
             prior_str = f", {sym_hist_1m['prior_n']} prior sigs" if sym_hist_1m["prior_n"] > 0 else ""
-            conf_str = ", Confluence" if sym_hist_1m["has_confluence_14d"] else ""
+            conf_str = f", {seq_tag}" if seq_tag else (", Confluence" if sym_hist_1m["has_confluence_14d"] else "")
             rationale = (
                 f"{st} | Best {best_h} (Exp {best['exp_net']:+.1f}%, {best['status']}, "
                 f"{age_days}d ago{prior_str}{conf_str})"
@@ -1038,6 +1162,10 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 "Signal_Price": round(sig_p, 2),
                 "Entry_Zone_Low": entry_low,
                 "Entry_Zone_High": entry_high,
+                "EMA20_Price": round(float(ema20_val), 2) if pd.notna(ema20_val) and float(ema20_val) > 0 else None,
+                "Pct_Above_EMA20": None if pd.isna(pct_above_ema20) else float(pct_above_ema20),
+                "Climax_Warning": climax_warn,
+                "Sequence_Tag": seq_tag,
                 "Current_Price": round(cur_p, 2),
                 "Return_Since_Signal_Pct": ret_pct,
                 "Best_Horizon": best_h,
@@ -1054,25 +1182,25 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 "Expected_Net_Return_Pct": best["exp_net"],
                 "Prob_Profit_Pct": best["prob"],
                 "Position_Size_Hint": best["size"],
-                # Per-horizon fields for dynamic UI switching
-                "Score_2W": per_h["2W"]["score"],
+                # Per-horizon fields in strict 1M / 3M / 6M order
                 "Score_1M": per_h["1M"]["score"],
                 "Score_3M": per_h["3M"]["score"],
-                "Action_2W": per_h["2W"]["action"],
+                "Score_6M": per_h["6M"]["score"],
                 "Action_1M": per_h["1M"]["action"],
                 "Action_3M": per_h["3M"]["action"],
-                "Status_2W": per_h["2W"]["status"],
+                "Action_6M": per_h["6M"]["action"],
                 "Status_1M": per_h["1M"]["status"],
                 "Status_3M": per_h["3M"]["status"],
-                "Target1_2W": per_h["2W"]["t1_price"],
+                "Status_6M": per_h["6M"]["status"],
                 "Target1_1M": per_h["1M"]["t1_price"],
                 "Target1_3M": per_h["3M"]["t1_price"],
-                "SL_2W": per_h["2W"]["sl_price"],
+                "Target1_6M": per_h["6M"]["t1_price"],
                 "SL_1M": per_h["1M"]["sl_price"],
                 "SL_3M": per_h["3M"]["sl_price"],
-                "Exp_Net_2W": per_h["2W"]["exp_net"],
+                "SL_6M": per_h["6M"]["sl_price"],
                 "Exp_Net_1M": per_h["1M"]["exp_net"],
                 "Exp_Net_3M": per_h["3M"]["exp_net"],
+                "Exp_Net_6M": per_h["6M"]["exp_net"],
                 "Prior_Signals_Count": sym_hist_1m["prior_n"],
                 "Market_Breadth_Regime": regime,
                 "Breadth_WR_1M_Pct": breadth_wr,

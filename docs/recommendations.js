@@ -12,6 +12,7 @@ let dbLoaded = false;
 let cachedRecommendations = [];
 let cachedPerfSummary = [];
 let cachedModelAudit = [];
+let cachedMarketPulse = [];
 let cachedPriceMap = {};
 let cachedKiteMap = {};
 let drawerCurrentSymbol = null;
@@ -19,7 +20,7 @@ let drawerSavedScrollY = 0;
 let drawerHistoryPushed = false;
 
 const recState = {
-  horizon: "BEST",    // BEST | 2W | 1M | 3M
+  horizon: "BEST",    // BEST | 1M | 3M | 6M
   days: 30,           // 30 | 90 | 180 | 365
   pfilter: "ALL",     // ALL | WATCHLIST | HELD | NEW
   action: "ALL",      // ALL | STRONG BUY | BUY | BOOK PARTIAL | HOLD | EXIT | AVOID | SELL
@@ -169,14 +170,69 @@ async function loadRecommendationsFromDB() {
   cachedRecommendations = core.recommendations || [];
   cachedPerfSummary = core.perfSummary || [];
   cachedModelAudit = core.modelAudit || [];
+  cachedMarketPulse = core.marketPulse || [];
   cachedKiteMap = core.kiteTokens || {};
   _renderLastUpdatedPill(core.lastUpdated);
   dbLoaded = true;
 
   renderRegimeBanner();
+  renderMarketPulsePanel();
   renderGuideTables();
   renderRecommendations();
   if (activeView === "portfolio") renderPortfolioView();
+}
+
+function renderMarketPulsePanel() {
+  const panel = document.getElementById("marketPulsePanel");
+  if (!panel) return;
+  if (!cachedMarketPulse || !cachedMarketPulse.length) {
+    panel.style.display = "none";
+    return;
+  }
+
+  const caps = cachedMarketPulse.filter(m => m.Category === "BROAD" || m.Category === "CAP_TIER");
+  const sectors = cachedMarketPulse.filter(m => m.Category === "SECTOR");
+  const leanSectors = sectors.filter(s => s.Verdict === "Lean In");
+  const avoidSectors = sectors.filter(s => s.Verdict === "Avoid");
+
+  const n500 = caps.find(c => c.Index_Name === "Nifty 500") || caps[0];
+  const n500Summary = n500 ? `Nifty 500: ${n500.Trend || "-"} (${fmtPct(n500.Ret_1M_Pct, true)} 1M)` : "Market Pulse";
+  const leanStr = leanSectors.length ? leanSectors.slice(0, 3).map(s => s.Index_Name.replace("Nifty ", "")).join(", ") : "None";
+
+  const vCls = v => (v === "Lean In" ? "pulse-lean" : (v === "Avoid" ? "pulse-avoid" : "pulse-neutral"));
+
+  panel.style.display = "block";
+  panel.innerHTML = `
+    <summary>📡 Market Pulse — <strong>${n500Summary}</strong> · Lean In: <span class="positive">${leanStr}</span></summary>
+    <div class="market-pulse-caps">
+      ${caps.map(c => `
+        <div class="pulse-cap-card">
+          <div class="pulse-cap-top">
+            <strong>${c.Index_Name}</strong>
+            <span class="pulse-chip ${vCls(c.Verdict)}">${c.Verdict || c.Trend}</span>
+          </div>
+          <div style="color:var(--text-secondary);font-size:11.5px;">
+            ${c.Trend || "-"} · 1M <strong class="${(c.Ret_1M_Pct ?? 0) >= 0 ? "positive" : "negative"}">${fmtPct(c.Ret_1M_Pct, true)}</strong>
+            ${c.Ret_3M_Pct !== null && c.Ret_3M_Pct !== undefined ? `· 3M <strong class="${c.Ret_3M_Pct >= 0 ? "positive" : "negative"}">${fmtPct(c.Ret_3M_Pct, true)}</strong>` : ""}
+          </div>
+        </div>
+      `).join("")}
+    </div>
+    ${sectors.length ? `
+      <div class="pulse-sectors-row">
+        <span class="control-label">Lean Into:</span>
+        ${leanSectors.length
+          ? leanSectors.map(s => `<span class="pulse-chip pulse-lean">${s.Index_Name.replace("Nifty ", "")} (${fmtPct(s.RS_1M_Vs_Nifty500, true)} RS)</span>`).join("")
+          : `<span style="font-size:11.5px;color:var(--text-secondary);">No strong leading sectors</span>`}
+      </div>
+      <div class="pulse-sectors-row">
+        <span class="control-label">Avoid / Caution:</span>
+        ${avoidSectors.length
+          ? avoidSectors.map(s => `<span class="pulse-chip pulse-avoid">${s.Index_Name.replace("Nifty ", "")} (${fmtPct(s.RS_1M_Vs_Nifty500, true)} RS)</span>`).join("")
+          : `<span style="font-size:11.5px;color:var(--text-secondary);">No lagging sectors flagged</span>`}
+      </div>
+    ` : ""}
+  `;
 }
 
 function renderRegimeBanner() {
@@ -192,10 +248,10 @@ function renderRegimeBanner() {
   const cls = regime === "HOT" ? "regime-hot" : (regime === "COLD" ? "regime-cold" : "regime-neutral");
   const moodWord = regime === "HOT" ? "Strong" : (regime === "COLD" ? "Weak" : "Mixed");
   const desc = regime === "HOT"
-    ? `${wr} of last month's signals are in profit. Favorable environment for 2W, 1M, and 3M trades.`
+    ? `${wr} of last month's signals are in profit. Favorable environment for 1M, 3M, and 6M trades.`
     : (regime === "COLD"
-      ? `Only ${wr} of last month's signals are in profit. Short-term trades (2W / 1M) are risky right now; stick to top 3-month setups or hold cash.`
-      : `${wr} of last month's signals are in profit. Be selective, buy only inside the Entry Zone, and follow Stop-Losses.`);
+      ? `Only ${wr} of last month's signals are in profit. Short-term trades (1M) are risky right now; focus on 6-month Accumulation setups or hold cash.`
+      : `${wr} of last month's signals are in profit. Be selective, buy ≤6% above 20 EMA, and follow Trailing Stops.`);
 
   if (banner) {
     banner.className = `regime-banner ${cls}`;
@@ -262,17 +318,17 @@ function normalizeAction(a) {
 
 function projectRowForHorizon(r, horizon) {
   const isBest = horizon === "BEST";
-  const h = isBest ? (r.Best_Horizon || "3M") : horizon;
+  const h = isBest ? (r.Best_Horizon || "6M") : horizon;
   const sigP = Number(r["Signal Price"] || 0);
-  const score = isBest ? r.Score : (h === "2W" ? r.Score_2W : (h === "1M" ? r.Score_1M : r.Score_3M));
-  const rawAction = isBest ? r.Action : (h === "2W" ? r.Action_2W : (h === "1M" ? r.Action_1M : r.Action_3M));
+  const score = isBest ? r.Score : (h === "1M" ? r.Score_1M : (h === "3M" ? r.Score_3M : r.Score_6M));
+  const rawAction = isBest ? r.Action : (h === "1M" ? r.Action_1M : (h === "3M" ? r.Action_3M : r.Action_6M));
   const action = normalizeAction(rawAction);
-  const status = isBest ? r.Trade_Status : (h === "2W" ? r.Status_2W : (h === "1M" ? r.Status_1M : r.Status_3M));
-  const t1 = isBest ? r.Target1_Price : (h === "2W" ? r.Target1_2W : (h === "1M" ? r.Target1_1M : r.Target1_3M));
-  const sl = isBest ? r.Stop_Loss_Price : (h === "2W" ? r.SL_2W : (h === "1M" ? r.SL_1M : r.SL_3M));
-  const expNet = isBest ? r.Expected_Net_Return_Pct : (h === "2W" ? r.Exp_Net_2W : (h === "1M" ? r.Exp_Net_1M : r.Exp_Net_3M));
-  const maxHold = h === "2W" ? 14 : (h === "1M" ? 30 : 90);
-  const trailPct = h === "2W" ? 4.0 : (h === "1M" ? 6.0 : 10.0);
+  const status = isBest ? r.Trade_Status : (h === "1M" ? r.Status_1M : (h === "3M" ? r.Status_3M : r.Status_6M));
+  const t1 = isBest ? r.Target1_Price : (h === "1M" ? r.Target1_1M : (h === "3M" ? r.Target1_3M : r.Target1_6M));
+  const sl = isBest ? r.Stop_Loss_Price : (h === "1M" ? r.SL_1M : (h === "3M" ? r.SL_3M : r.SL_6M));
+  const expNet = isBest ? r.Expected_Net_Return_Pct : (h === "1M" ? r.Exp_Net_1M : (h === "3M" ? r.Exp_Net_3M : r.Exp_Net_6M));
+  const maxHold = h === "1M" ? 30 : (h === "3M" ? 90 : 180);
+  const trailPct = h === "1M" ? 6.0 : (h === "3M" ? 10.0 : 15.0);
 
   const expProfitPct = sigP > 0 && t1 ? ((t1 / sigP) - 1) * 100 : r.Expected_Profit_Pct;
   const expLossPct = sigP > 0 && sl ? ((sl / sigP) - 1) * 100 : r.Expected_Loss_Pct;
@@ -602,7 +658,7 @@ function renderRecommendations() {
 
 function renderPortfolioView() {
   if (window.PortfolioEngine) {
-    window.PortfolioEngine.renderPortfolioView(cachedRecommendations, cachedPriceMap);
+    window.PortfolioEngine.renderPortfolioView(cachedRecommendations, cachedPriceMap, cachedMarketPulse, cachedPerfSummary);
   }
 }
 
@@ -749,7 +805,7 @@ async function generateStockReport(symbol) {
       <table>
         <thead><tr><th>Horizon</th><th>Score</th><th>Action</th><th>Status</th><th>Target 1 ₹</th><th>Stop-Loss ₹</th><th>Exp Net %</th></tr></thead>
         <tbody>
-          ${["2W", "1M", "3M"].map(hk => {
+          ${["1M", "3M", "6M"].map(hk => {
             const ph = projectRowForHorizon(rec, hk);
             return `<tr><td>${hk}</td><td>${ph._Score}</td><td>${ph._Action}</td><td>${ph._Status}</td><td>₹${fmtInt(ph._Target1)}</td><td>₹${fmtInt(ph._StopLoss)}</td><td>${fmtPct(ph._ExpNet, true)}</td></tr>`;
           }).join("")}
@@ -924,13 +980,20 @@ function openStockDrawer(symbol) {
         </div>
         <div style="margin-top:4px;font-size:11.5px;color:var(--text-secondary)">
           Win Prob: <strong>${fmtPct(rec.Prob_Profit_Pct)}</strong> • Size: <strong>${rec.Position_Size_Hint || "-"}</strong>
+          ${rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined ? ` • vs 20EMA: <strong class="${Number(rec.Pct_Above_EMA20) > 6 ? "negative" : "positive"}">${fmtPct(rec.Pct_Above_EMA20, true)}</strong>` : ""}
         </div>
+        ${(rec.Sequence_Tag || Number(rec.Climax_Warning) === 1) ? `
+          <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;">
+            ${rec.Sequence_Tag ? `<span class="seq-badge">🔁 ${rec.Sequence_Tag}</span>` : ""}
+            ${Number(rec.Climax_Warning) === 1 ? `<span class="climax-badge">⚠️ Climax Reversal Warning</span>` : ""}
+          </div>
+        ` : ""}
         <details style="margin-top:8px;"${horizonsOpenAttr}>
-          <summary style="cursor:pointer;font-size:11.5px;font-weight:600;color:var(--text-secondary);">Timeframe Comparison (2W / 1M / 3M)</summary>
+          <summary style="cursor:pointer;font-size:11.5px;font-weight:600;color:var(--text-secondary);">Timeframe Comparison (1M / 3M / 6M)</summary>
           <table class="mini-table" style="margin-top:6px;">
             <thead><tr><th>Horizon</th><th>Score</th><th>Action</th><th>T1 ₹</th><th>SL ₹</th></tr></thead>
             <tbody>
-              ${["2W", "1M", "3M"].map(hk => {
+              ${["1M", "3M", "6M"].map(hk => {
                 const ph = projectRowForHorizon(rec, hk);
                 return `<tr><td><strong>${hk}</strong></td><td>${ph._Score}</td><td>${ph._Action}</td><td>₹${fmtInt(ph._Target1)}</td><td>₹${fmtInt(ph._StopLoss)}</td></tr>`;
               }).join("")}

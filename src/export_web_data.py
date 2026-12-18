@@ -29,6 +29,10 @@ SELECT
   Signal_Price AS 'Signal Price',
   Entry_Zone_Low,
   Entry_Zone_High,
+  EMA20_Price,
+  Pct_Above_EMA20,
+  Climax_Warning,
+  Sequence_Tag,
   Current_Price AS 'Current Price',
   Return_Since_Signal_Pct AS 'Return %',
   Best_Horizon,
@@ -45,24 +49,24 @@ SELECT
   Expected_Net_Return_Pct,
   Prob_Profit_Pct,
   Position_Size_Hint,
-  Score_2W,
   Score_1M,
   Score_3M,
-  Action_2W,
+  Score_6M,
   Action_1M,
   Action_3M,
-  Status_2W,
+  Action_6M,
   Status_1M,
   Status_3M,
-  Target1_2W,
+  Status_6M,
   Target1_1M,
   Target1_3M,
-  SL_2W,
+  Target1_6M,
   SL_1M,
   SL_3M,
-  Exp_Net_2W,
+  SL_6M,
   Exp_Net_1M,
   Exp_Net_3M,
+  Exp_Net_6M,
   Prior_Signals_Count,
   Market_Breadth_Regime,
   Breadth_WR_1M_Pct,
@@ -103,6 +107,27 @@ FROM MODEL_PERFORMANCE_LOG
 ORDER BY Horizon, Tier
 """
 
+QUERY_MARKET_PULSE = """
+SELECT
+  Index_Name,
+  Ticker,
+  Category,
+  As_Of_Date,
+  Close,
+  Ret_1W_Pct,
+  Ret_1M_Pct,
+  Ret_3M_Pct,
+  Ret_6M_Pct,
+  Pct_Vs_EMA50,
+  Pct_Vs_EMA200,
+  Trend,
+  RS_1M_Vs_Nifty500,
+  RS_3M_Vs_Nifty500,
+  Verdict
+FROM MARKET_PULSE
+ORDER BY CASE Category WHEN 'BROAD' THEN 0 WHEN 'CAP_TIER' THEN 1 ELSE 2 END, RS_3M_Vs_Nifty500 DESC
+"""
+
 QUERY_SIGNAL_ACCUMULATION_2025 = f"""
 SELECT DISTINCT
   A.Symbol,
@@ -113,9 +138,9 @@ SELECT DISTINCT
   CAST(ROUND(A.current_price,0) AS INTEGER) AS 'Current Price',
   CAST(ROUND(A.ret_sinceSignal,0) AS INTEGER) || '%' AS 'Current Return %',
   CAST(ROUND(A.ret_1w_max,0) AS INTEGER) || '%' AS '1W Best %',
-  CAST(ROUND(A.ret_2w_max,0) AS INTEGER) || '%' AS '2W Best %',
   CAST(ROUND(A.ret_1m_max,0) AS INTEGER) || '%' AS '1M Best %',
   CAST(ROUND(A.ret_3m_max,0) AS INTEGER) || '%' AS '3M Best %',
+  CAST(ROUND(A.ret_6m_max,0) AS INTEGER) || '%' AS '6M Best %',
   CAST(ROUND(A.ret_sinceSignal_max,0) AS INTEGER) || '%' AS 'Max Return %',
   CAST(ROUND(A.ret_sinceSignal_dd,0) AS INTEGER) || '%' AS 'Max Drawdown %',
   coalesce(A.ret_1y_time_to_peak, A.ret_3m_time_to_peak, A.ret_1m_time_to_peak,
@@ -209,6 +234,7 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         recs = _pack_query(cur, QUERY_RECOMMENDATIONS)
         perf_summary = _pack_query(cur, QUERY_SIGNAL_PERFORMANCE_SUMMARY)
         model_audit = _pack_query(cur, QUERY_MODEL_PERFORMANCE_LOG)
+        market_pulse = _pack_query(cur, QUERY_MARKET_PULSE)
         signals = _pack_query(cur, QUERY_SIGNAL_ACCUMULATION_2025)
     finally:
         conn.close()
@@ -224,6 +250,7 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         "recommendations": recs,
         "perfSummary": perf_summary,
         "modelAudit": model_audit,
+        "marketPulse": market_pulse,
     }
     signals_payload = {
         "version": 1,

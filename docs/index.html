@@ -18,7 +18,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=17" />
+  <link rel="stylesheet" href="style.css?v=18" />
 </head>
 
 <body>
@@ -63,14 +63,16 @@
         Loading market breadth regime…
       </div>
 
+      <details id="marketPulsePanel" class="guide-panel market-pulse-panel" style="display:none;"></details>
+
       <div class="toolbar-panel">
         <div class="control-group">
           <span class="control-label">Timeframe</span>
           <div id="horizonSelector" class="pill-group">
             <button data-horizon="BEST" class="active">Best Fit</button>
-            <button data-horizon="2W">2W</button>
             <button data-horizon="1M">1M</button>
             <button data-horizon="3M">3M</button>
+            <button data-horizon="6M">6M</button>
           </div>
         </div>
 
@@ -250,6 +252,7 @@
       <div id="portfolioCapitalBar" class="capital-bar-panel" style="display:none;"></div>
       <details id="portfolioUrgentStrip" class="urgent-strip guide-panel" style="display:none;"></details>
       <div id="portfolioKpis" class="kpi-grid" style="display:none;"></div>
+      <details id="portfolioOutlookPanel" class="guide-panel" style="display:none;" open></details>
 
       <div class="toolbar-panel">
         <div class="control-group">
@@ -459,11 +462,11 @@
   </div>
 
   <!-- Scripts -->
-  <script src="queries.js?v=8"></script>
-  <script src="db.js?v=2"></script>
-  <script src="portfolio.js?v=14"></script>
-  <script src="script.js?v=8"></script>
-  <script src="recommendations.js?v=31"></script>
+  <script src="queries.js?v=9"></script>
+  <script src="db.js?v=3"></script>
+  <script src="portfolio.js?v=15"></script>
+  <script src="script.js?v=9"></script>
+  <script src="recommendations.js?v=32"></script>
 
 </body>
 </html>

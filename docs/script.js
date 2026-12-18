@@ -25,6 +25,7 @@ const OVERVIEW_FIELDS = new Set([
   "Current Return %",
   "1M Best %",
   "3M Best %",
+  "6M Best %",
   "Max Drawdown %"
 ]);
 
@@ -174,7 +175,7 @@ function renderSignalsCards(rows) {
         <div class="card-metrics">
           <div><div class="card-metric-label">Sig / Now ₹</div><strong>${d["Signal Price"] ?? "-"} → ${d["Current Price"] ?? "-"}</strong></div>
           <div><div class="card-metric-label">Current</div><strong class="${retCls}">${d["Current Return %"] ?? "-"}</strong></div>
-          <div><div class="card-metric-label">1M / 3M Best</div><strong>${d["1M Best %"] ?? "-"} / ${d["3M Best %"] ?? "-"}</strong></div>
+          <div><div class="card-metric-label">1M / 3M / 6M Best</div><strong>${d["1M Best %"] ?? "-"} / ${d["3M Best %"] ?? "-"} / ${d["6M Best %"] ?? "-"}</strong></div>
         </div>
         <div class="card-bottom">
           <span>Max DD: <strong class="negative">${d["Max Drawdown %"] ?? "-"}</strong></span>

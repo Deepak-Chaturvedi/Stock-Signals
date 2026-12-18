@@ -259,6 +259,7 @@
             recommendations: unpackTable(json.recommendations),
             perfSummary: unpackTable(json.perfSummary),
             modelAudit: unpackTable(json.modelAudit),
+            marketPulse: unpackTable(json.marketPulse),
           };
           return cachedCore;
         } catch (err) {
@@ -276,6 +277,7 @@
             recommendations: queryObjects(db, global.QUERY_RECOMMENDATIONS),
             perfSummary: queryObjects(db, global.QUERY_SIGNAL_PERFORMANCE_SUMMARY),
             modelAudit: queryObjects(db, global.QUERY_MODEL_PERFORMANCE_LOG),
+            marketPulse: global.QUERY_MARKET_PULSE ? queryObjects(db, global.QUERY_MARKET_PULSE) : [],
           };
           return cachedCore;
         }

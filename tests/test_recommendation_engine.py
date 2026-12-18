@@ -39,9 +39,10 @@ def _create_mock_db(tmp_path):
         {"Symbol": "OLD", "Date": "2025-01-05", "Close": 50.0, "RSI": 55.0, "AD_Slope": 0.05, "Avg_Volume_Spike": 1.1, "Accum_Score": 60.0, "Signal_Stage": "Accumulation"},
     ]).to_sql("SIGNAL_ACCUMULATION_STEADY", conn, index=False)
 
-    # SIGNAL_EMA_CROSS
+    # SIGNAL_EMA_CROSS (includes an older Death cross for AAA to verify 1-row-per-Symbol dedup)
     pd.DataFrame([
         {"Symbol": "CCC", "Date_2": "2026-12-08", "signal_2": "Golden cross", "Price_2": 100.0, "Vol2": 2.1, "Mom2": 15.0},
+        {"Symbol": "AAA", "Date_2": "2026-06-01", "signal_2": "Death cross", "Price_2": 90.0, "Vol2": 1.5, "Mom2": -5.0},
     ]).to_sql("SIGNAL_EMA_CROSS", conn, index=False)
 
     # SIGNAL_RETURNS: mix of matured 2024/2025/2026 rows + immature NULL rows
@@ -174,6 +175,25 @@ def test_live_status_and_action_transitions():
     st, act, _ = evaluate_live_status_and_action("Golden cross", 70.0, 1.0, 100.0, 100.5, 103.0, 120.0, 89.0, 10.0, 2.0, 95, 90)
     assert st == "TIME STOP" and act == "SELL"
 
+    # 6. Stretched above 20 EMA -> STRETCHED — WAIT BASE
+    st, act, _ = evaluate_live_status_and_action("Steady Accumulation", 88.0, 4.0, 100.0, 101.0, 103.0, 135.0, 85.0, 15.0, 2.3, 1, 180, is_stretched=True)
+    assert st == "STRETCHED — WAIT BASE" and act == "HOLD"
+
+
+def test_ordered_sequence_features():
+    sr_df = pd.DataFrame([
+        {"Symbol": "SEQ1", "Signal_Type": "Early Accumulation", "Signal_date": "2026-01-01", "ret_1m": 5.0, "ret_3m": 12.0, "ret_6m": 25.0},
+        {"Symbol": "SEQ1", "Signal_Type": "Steady Accumulation", "Signal_date": "2026-01-15", "ret_1m": None, "ret_3m": None, "ret_6m": None},
+        {"Symbol": "SEQ2", "Signal_Type": "Golden cross", "Signal_date": "2026-01-01", "ret_1m": 2.0, "ret_3m": 4.0, "ret_6m": 8.0},
+        {"Symbol": "SEQ2", "Signal_Type": "Golden cross", "Signal_date": "2026-01-15", "ret_1m": None, "ret_3m": None, "ret_6m": None},
+    ])
+    lookup = _build_symbol_history_lookup(sr_df)
+    h1 = get_symbol_matured_history(lookup, "SEQ1", "2026-01-15", "Steady Accumulation", 30)
+    assert h1["is_early_to_steady_30d"] == 1
+    assert h1["is_golden_repeat_30d"] == 0
+    h2 = get_symbol_matured_history(lookup, "SEQ2", "2026-01-15", "Golden cross", 30)
+    assert h2["is_golden_repeat_30d"] == 1
+
 
 def test_generate_recommendations_12m_and_fallback(tmp_path):
     db_path = _create_mock_db(tmp_path)
@@ -183,6 +203,8 @@ def test_generate_recommendations_12m_and_fallback(tmp_path):
     assert "OLD" not in set(rec_df["Symbol"])
     assert "PENNY" not in set(rec_df["Symbol"])
     assert set(rec_df["Symbol"]) == {"AAA", "BBB", "CCC"}
+    assert rec_df["Symbol"].is_unique
+    assert rec_df[rec_df["Symbol"] == "AAA"].iloc[0]["Signal_Type"] == "Steady Accumulation"
     assert rec_df["Confidence_Score"].max() <= 98.0
 
     # BBB had no STOCK_PRICES row -> should fall back to SIGNAL_RETURNS.current_price (203.0)
@@ -192,7 +214,8 @@ def test_generate_recommendations_12m_and_fallback(tmp_path):
     # CCC is at 125 vs Signal_Price 100 -> Target 1 Hit or Extended
     ccc = rec_df[rec_df["Symbol"] == "CCC"].iloc[0]
     assert ccc["Target1_Price"] > ccc["Signal_Price"] > ccc["Stop_Loss_Price"]
-    assert ccc["Best_Horizon"] in {"2W", "1M", "3M"}
+    assert ccc["Best_Horizon"] in {"1M", "3M", "6M"}
+    assert "Score_6M" in rec_df.columns and "Score_2W" not in rec_df.columns
 
 
 def test_simulate_daily_exits():

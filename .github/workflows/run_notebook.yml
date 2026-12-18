@@ -41,6 +41,11 @@ jobs:
       run: |
         python -m ipykernel install --user --name=python3 
 
+    - name: Update Market Pulse (7-day incremental index merge)
+      run: |
+        export PYTHONPATH="${PYTHONPATH}:${GITHUB_WORKSPACE}/src"
+        python src/market_pulse.py || echo "Market pulse fetch skipped (rate limit)"
+
     - name: Run notebook
       run: |
         mkdir -p output
