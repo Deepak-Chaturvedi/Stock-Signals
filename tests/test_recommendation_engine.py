@@ -12,7 +12,7 @@ from src.recommendation_engine import (
     generate_recommendations,
 )
 from src.accumulation_signal import calculate_rsi
-from src.signal_returns import simulate_daily_exits
+from src.signal_returns import simulate_daily_exits, _upsert_signal_returns
 
 
 def _create_mock_db(tmp_path):
@@ -284,3 +284,31 @@ def test_parin_broken_trend_and_below_entry_gates():
     # 4. Smooth freshness decay penalizes 139d vs 5d without hard-dropping
     assert _compute_freshness_adj(5, "6M") > _compute_freshness_adj(139, "6M")
     assert _compute_freshness_adj(139, "6M") > _compute_freshness_adj(139, "1M")
+
+
+def test_upsert_signal_returns_percent_scale(tmp_path):
+    db_path = str(tmp_path / "upsert_pct.db")
+    conn = sqlite3.connect(db_path)
+    pd.DataFrame([
+        {
+            "Symbol": "ETERNAL",
+            "Signal_Type": "Death cross",
+            "Signal_date": "2026-02-24",
+            "Signal_Price": 254.0,
+            "Updated_Signal_Price": 254.0,
+            "Signal_Rank": 1,
+            "current_price": 300.0,
+            "current_date": "2026-06-01",
+            "ret_sinceSignal": 18.11,
+            "ret_sinceSignal_perc": "18%",
+        }
+    ]).to_sql("SIGNAL_RETURNS", conn, index=False)
+    pd.DataFrame([
+        {"SYMBOL": "ETERNAL", "Close": 408.60, "Date": "2026-12-15"}
+    ]).to_sql("STOCK_PRICES", conn, index=False)
+
+    out = _upsert_signal_returns(conn, pd.DataFrame(), pd.DataFrame(), pd.DataFrame())
+    conn.close()
+    assert len(out) == 1
+    assert round(float(out.iloc[0]["ret_sinceSignal"]), 2) == 60.87
+    assert out.iloc[0]["ret_sinceSignal_perc"] == "61%"

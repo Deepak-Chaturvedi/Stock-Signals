@@ -744,7 +744,14 @@
     const pulseLeanIn = !n500Pulse || n500Pulse.Verdict === "Lean In";
     const pulseAvoid = n500Pulse && n500Pulse.Verdict === "Avoid";
     const pctAboveEma20 = rec && rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined ? Number(rec.Pct_Above_EMA20) : null;
-    const notStretchedForPyramid = pctAboveEma20 === null || pctAboveEma20 <= 12;
+    const notStretchedForPyramid = pctAboveEma20 === null || pctAboveEma20 <= 8;
+    const isFreshActionableSignal = Boolean(
+      rec
+      && (rec.Action === "STRONG BUY" || rec.Action === "BUY")
+      && String(rec.Trade_Status || "").includes("ENTRY ZONE")
+      && (pctAboveEma20 === null || pctAboveEma20 <= 6)
+    );
+    const isArchetype = Boolean(rec && Number(rec.Archetype_Match) === 1);
 
     let action = "HOLD";
     let status = isLT ? "LT Hold" : "Active";
@@ -801,19 +808,16 @@
       action = "REDUCE";
       status = "Stalling / Over-Invested";
       execHint = `Trim 50% (${trimSh} sh) to raise cash for ${alloc.moodLabel} market.`;
-    } else if (pnlPct >= 8 && weightPct < 12 && alloc.deployableCash >= 50000 && notStretchedForPyramid && !pulseAvoid && (hasBullSignal || pnlPct >= 12)) {
-      // Staged Rs 50K Pilot -> Dynamic Rs 50K-1L Pyramid (never average down)
+    } else if (pnlPct >= 2 && weightPct < 12 && alloc.deployableCash >= 50000 && notStretchedForPyramid && !pulseAvoid && currentVal < 210000) {
+      // Option C (max 2 pyramids / 3 buys total): Pilot ₹50K -> Add ₹50K-₹1L at +6%/+14% OR >=+2% on fresh Buy/Archetype signal
       let stageLabel = "";
       let targetAddRs = 0;
-      if (currentVal < 95000 && pnlPct >= 8) {
+      if (currentVal < 95000 && ((pnlPct >= 6 && (hasBullSignal || pnlPct >= 10)) || (isFreshActionableSignal && pnlPct >= 2))) {
         stageLabel = "Pyramid #1";
-        targetAddRs = (pnlPct >= 12 && pulseLeanIn) ? 100000 : (pnlPct >= 10 ? 75000 : 50000);
-      } else if (currentVal >= 95000 && currentVal < 210000 && pnlPct >= 18) {
+        targetAddRs = (pnlPct >= 10 && pulseLeanIn) ? 100000 : ((pnlPct >= 8 || isArchetype) ? 75000 : 50000);
+      } else if (currentVal >= 95000 && currentVal < 210000 && ((pnlPct >= 14 && (hasBullSignal || pnlPct >= 16)) || (isFreshActionableSignal && pnlPct >= 2))) {
         stageLabel = "Pyramid #2";
-        targetAddRs = (pnlPct >= 22 && pulseLeanIn) ? 100000 : 75000;
-      } else if (currentVal >= 210000 && currentVal < 320000 && pnlPct >= 35) {
-        stageLabel = "Pyramid #3";
-        targetAddRs = pulseLeanIn ? 100000 : 75000;
+        targetAddRs = (pnlPct >= 18 && pulseLeanIn) ? 100000 : ((pnlPct >= 14 || isArchetype) ? 75000 : 50000);
       }
       if (targetAddRs > 0) {
         const roomRs = Math.min(targetAddRs, alloc.deployableCash, alloc.capital * 0.12 - currentVal);
