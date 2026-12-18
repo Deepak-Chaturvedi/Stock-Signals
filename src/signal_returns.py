@@ -655,9 +655,9 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
                     row["current_date"] = sp_dt
                 usp = row.get("Updated_Signal_Price") or row.get("Signal_Price")
                 if usp is not None and pd.notna(usp) and float(usp) > 0:
-                    ret = (sp_close - float(usp)) / float(usp)
-                    row["ret_sinceSignal"] = ret
-                    row["ret_sinceSignal_perc"] = f"{round(ret * 100)}%"
+                    ret_pct = round(((sp_close - float(usp)) / float(usp)) * 100.0, 2)
+                    row["ret_sinceSignal"] = ret_pct
+                    row["ret_sinceSignal_perc"] = f"{round(ret_pct)}%"
 
         merged_rows.append(row)
         preserved_cnt += 1
@@ -680,7 +680,7 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
                 cur_p, cur_dt = sp_map[sym]
             if pd.isna(cur_p) and pd.notna(sig_p):
                 cur_p = float(sig_p)
-            ret = ((float(cur_p) - float(sig_p)) / float(sig_p)) if (pd.notna(cur_p) and pd.notna(sig_p) and float(sig_p) > 0) else 0.0
+            ret_pct = round(((float(cur_p) - float(sig_p)) / float(sig_p)) * 100.0, 2) if (pd.notna(cur_p) and pd.notna(sig_p) and float(sig_p) > 0) else 0.0
             merged_rows.append({
                 "Symbol": srow.get("Symbol"),
                 "Signal_Type": srow.get("Signal_Type"),
@@ -690,8 +690,8 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
                 "Signal_Rank": srow.get("Signal_Rank"),
                 "current_price": None if pd.isna(cur_p) else float(cur_p),
                 "current_date": cur_dt or key[2],
-                "ret_sinceSignal": ret,
-                "ret_sinceSignal_perc": f"{round(ret * 100)}%",
+                "ret_sinceSignal": ret_pct,
+                "ret_sinceSignal_perc": f"{round(ret_pct)}%",
             })
             added_stub_cnt += 1
 

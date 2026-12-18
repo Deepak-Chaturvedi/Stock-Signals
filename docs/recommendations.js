@@ -719,7 +719,7 @@ function _buildRecReason(rec, p) {
   return parts.join(" • ");
 }
 
-function _getStatusGuidance(rec, p) {
+function _getStatusGuidance(rec, p, snap = null) {
   const st = String(p._Status || "");
   const act = String(p._Action || "");
   const slStr = _fmtRs(p._StopLoss);
@@ -728,6 +728,36 @@ function _getStatusGuidance(rec, p) {
   const ema20Str = rec.EMA20_Price ? _fmtRs(rec.EMA20_Price) : entryLowStr;
   const vs20 = rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined ? fmtPct(rec.Pct_Above_EMA20, true) : "";
   const trailStr = fmtPct(p._TrailPct);
+
+  // Browser-local portfolio-aware guidance when user holds this stock
+  if (snap && snap.active) {
+    const a = snap.active;
+    const qtyStr = Number(a.Qty).toLocaleString("en-IN");
+    const valStr = _fmtRs(a.CurrentValue);
+    const pnlStr = a.PnlPct !== null ? fmtPct(a.PnlPct, true) : "";
+    if (a.Action === "PYRAMID") {
+      return { cls: "guide-good", text: `You hold ${qtyStr} sh (${valStr}${pnlStr ? `, ${pnlStr}` : ""}) — ${a.Status} ready: ${a.ExecHint}` };
+    }
+    if (a.Action === "EXIT") {
+      return { cls: "guide-stop", text: `You hold ${qtyStr} sh (${pnlStr}) — Portfolio Alert (${a.Status}): ${a.ExecHint}` };
+    }
+    if (a.Action === "REDUCE") {
+      return { cls: "guide-warn", text: `You hold ${qtyStr} sh (${pnlStr}) — Portfolio Alert (${a.Status}): ${a.ExecHint}` };
+    }
+    if (a.Action === "BOOK PROFIT") {
+      return { cls: "guide-good", text: `You hold ${qtyStr} sh (${pnlStr}) — ${a.Status}: ${a.ExecHint}` };
+    }
+    if (st.includes("IN ENTRY ZONE") && (act === "STRONG BUY" || act === "BUY")) {
+      if (a.CurrentValue >= 210000) {
+        return { cls: "guide-good", text: `Fresh ${act} in zone — you already hold ${qtyStr} sh (${valStr}, ${pnlStr}) at full 2-pyramid size. Hold & trail SL at ${_fmtRs(a.StopLoss)}.` };
+      }
+      if (a.PnlPct !== null && a.PnlPct < 2) {
+        const trigPx = _fmtRs(a.AvgBuy * 1.02);
+        return { cls: "guide-warn", text: `Fresh ${act} in zone, and you hold ${qtyStr} sh (${valStr}, ${pnlStr}). Don't average down — Pyramid unlocks at ≥+2% (${trigPx}) if cash is available.` };
+      }
+      return { cls: "guide-warn", text: `Fresh ${act} in zone, and you hold ${qtyStr} sh (${valStr}, ${pnlStr}). Hold for now — check deployable cash, 12% cap, or Market Mood before adding.` };
+    }
+  }
 
   if (st.includes("IN ENTRY ZONE")) {
     if (act === "STRONG BUY" || act === "BUY") {
@@ -861,7 +891,10 @@ function updatePositionCalculator(entry, sl, t1, heldVal = 0, trailPct = 15) {
     <div>Buy <strong>${qty} shares</strong> (<strong>${_fmtRs(invested)}</strong> · ${allocPct.toFixed(1)}% of cap${capped ? ", capped at 12%" : ""})</div>
     <div style="margin-top:3px;">Max Loss: <span class="negative">-${_fmtRs(actualLoss)}</span> (${riskPctCap.toFixed(2)}% of cap) • At T1: <span class="positive">+${_fmtRs(t1Profit)}</span></div>
     <div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Survival cushion: <strong>${survivalTrades} consecutive full SLs</strong> before -10% portfolio drawdown</div>
-    ${entry > 0 && t1 > entry ? `<div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Plan: Pilot now (<strong>${_fmtRs(invested)}</strong>) &rarr; Add ₹50K–₹1L near <strong>${_fmtRs(entry * 1.08)}</strong> (+8%) if trending &rarr; Book 40% at T1 (<strong>${_fmtRs(t1)}</strong>) &amp; Trail ${fmtPct(trailPct)}.</div>` : ""}
+    ${entry > 0 && t1 > entry ? (heldVal > 0
+      ? `<div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Add-on Plan: Held <strong>${_fmtRs(heldVal)}</strong> &rarr; Add ₹50K–₹1L at &ge;+2% on fresh Buy/Archetype signal (or +6% / +14% momentum, max 2 adds) &rarr; Book 40% at T1 (<strong>${_fmtRs(t1)}</strong>) &amp; Trail ${fmtPct(trailPct)}.</div>`
+      : `<div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Plan: Pilot now (<strong>${_fmtRs(invested)}</strong>) &rarr; Pyramid #1 (+₹50K–₹1L) at +6% (<strong>${_fmtRs(entry * 1.06)}</strong>) or &ge;+2% on fresh signal &rarr; Pyramid #2 at +14% &rarr; Book 40% at T1 (<strong>${_fmtRs(t1)}</strong>) &amp; Trail ${fmtPct(trailPct)}.</div>`
+    ) : ""}
   `;
   out.dataset.qty = String(qty);
   out.dataset.entry = String(entry);
@@ -915,7 +948,7 @@ async function generateStockReport(symbol) {
         <tr><th>Entry Zone</th><td>₹${p._EntryZone}</td><th>Current Price</th><td>${curPrice ? _fmtRs(curPrice) : "-"} (${fmtPct(rec["Return %"], true)})</td></tr>
         <tr><th>Target 1 (GTT)</th><td>₹${fmtInt(p._Target1)} (${fmtPct(p._ExpProfitPct, true)})</td><th>Stop-Loss (GTT)</th><td>₹${fmtInt(p._StopLoss)} (${fmtPct(p._ExpLossPct)})</td></tr>
         <tr><th>Trailing Stop</th><td>${fmtPct(p._TrailPct)}</td><th>Risk : Reward</th><td>${p._RR}</td></tr>
-        <tr><th>Exp Net Return</th><td>${fmtPct(p._ExpNet, true)}</td><th>Action Guidance</th><td>${_getStatusGuidance(rec, p).text}</td></tr>
+        <tr><th>Exp Net Return</th><td>${fmtPct(p._ExpNet, true)}</td><th>Action Guidance</th><td>${_getStatusGuidance(rec, p, snap).text}</td></tr>
       </table>
     `;
 
@@ -1021,15 +1054,23 @@ async function generateStockReport(symbol) {
   win.document.close();
 }
 
-function _buildPastSignalsHtml(allSigs) {
+function _buildPastSignalsHtml(allSigs, curPrice = null) {
   if (!allSigs.length) return "";
   const sum = _computeSignalSummary(allSigs);
-  const items = allSigs.slice(0, 5).map(s => `
-    <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px;">
-      <span><strong>${s["Signal Type"]}</strong> (${_fmtDate(s["Signal Date"])} @ ₹${s["Signal Price"] ?? "-"})</span>
-      <span>Now ${s["Current Return %"] ?? "-"} • 3M ${s["3M Best %"] ?? "-"}</span>
-    </div>
-  `).join("");
+  const items = allSigs.slice(0, 5).map(s => {
+    const dbNow = _parsePctVal(s["Current Return %"]);
+    const sigP = Number(s["Signal Price"] || 0);
+    const liveNow = (curPrice && sigP > 0) ? ((curPrice / sigP) - 1) * 100 : null;
+    const nowVal = dbNow !== null ? dbNow : liveNow;
+    const nowCls = nowVal === null ? "" : (nowVal >= 0 ? "positive" : "negative");
+    const nowStr = nowVal !== null ? `<strong class="${nowCls}">${Math.round(nowVal) > 0 ? "+" : ""}${Math.round(nowVal)}%</strong>` : "-";
+    return `
+      <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);font-size:12px;">
+        <span><strong>${s["Signal Type"]}</strong> (${_fmtDate(s["Signal Date"])} @ ₹${s["Signal Price"] ?? "-"})</span>
+        <span>Now ${nowStr} • 3M ${s["3M Best %"] ?? "-"}</span>
+      </div>
+    `;
+  }).join("");
   return `
     <div class="drawer-section">
       <h4>Past Signals (2025+)</h4>
@@ -1078,7 +1119,7 @@ function openStockDrawer(symbol) {
   if (rec && p) {
     const dotPct = computeRangeDotPct(curPrice, p._StopLoss, p._Target1);
     const horizonsOpenAttr = snap && snap.active ? "" : " open";
-    const guidance = _getStatusGuidance(rec, p);
+    const guidance = _getStatusGuidance(rec, p, snap);
     const sigPrice = Number(rec["Signal Price"] || 0);
     const retCls = (rec["Return %"] ?? 0) >= 0 ? "positive" : "negative";
     const bestH = rec.Best_Horizon || "6M";
@@ -1208,7 +1249,7 @@ function openStockDrawer(symbol) {
 
   // SECTION 3: Past Signals (lazy-loaded if signals haven't been fetched yet)
   if (signalsReady) {
-    html += `<div id="drawerPastSignalsSlot">${_buildPastSignalsHtml(allSigs)}</div>`;
+    html += `<div id="drawerPastSignalsSlot">${_buildPastSignalsHtml(allSigs, curPrice)}</div>`;
   } else {
     html += `<div id="drawerPastSignalsSlot"><div class="drawer-section"><h4>Past Signals (2025+)</h4><div style="font-size:12px;color:var(--text-secondary);">Loading past signals…</div></div></div>`;
     if (window.ensureSignalsLoaded) {
@@ -1217,7 +1258,7 @@ function openStockDrawer(symbol) {
         const drawer = document.getElementById("stockDrawer");
         if (!slot || drawerCurrentSymbol !== symbol || !drawer?.classList.contains("open")) return;
         const symSigs = (rows || []).filter(r => r.Symbol === symbol);
-        slot.innerHTML = _buildPastSignalsHtml(symSigs);
+        slot.innerHTML = _buildPastSignalsHtml(symSigs, curPrice);
       }).catch(() => {});
     }
   }
