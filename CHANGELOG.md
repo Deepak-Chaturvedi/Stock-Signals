@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.0] - 2026-12-18
+
+### Added
+- **Market Pulse (`src/market_pulse.py`, `docs/index.html`, `docs/recommendations.js`):** Tracks Nifty 50, Nifty 500, Midcap 100, Smallcap 100, and 12 NSE sectors in a dedicated `MARKET_INDEX_HISTORY` table (one-time backfill + 7-day incremental daily updates with NSE API fallback) so you can see which sectors to lean into and which to avoid.
+- **Expected Portfolio Outlook — 1M / 3M / 6M Forecast (`docs/portfolio.js`):** Estimates your active portfolio's expected return and Bear/Base/Bull range over the next 1, 3, and 6 months based on signal-backed holdings and Market Pulse posture.
+- **Staged Pyramiding & Climax Reversal Alerts (`docs/portfolio.js`, `src/recommendation_engine.py`):** Keeps starter risk at ₹50K (0.1% max loss) and tells you when, how much (₹50K–₹1L), and at what price to add to winning stocks with a 15% trailing stop (`Trail15`), plus climax reversal warnings on heavy-volume intraday reversals.
+
+### Changed
+- **6-Month Horizon Replaces 2-Week Everywhere (`src/recommendation_engine.py`, `src/export_web_data.py`, `docs/`):** Replaced the noisy 2W timeframe with 6M across the engine, database, web exports, and UI in strict `1M / 3M / 6M` order.
+- **Smarter Entry Timing & Signal Ordering (`src/recommendation_engine.py`):** Flags stocks stretched more than 6% above their 20 EMA as `Stretched — Wait Base`, checks live risk-to-reward from current price, boosts strong signal sequences (`Early → Steady`, `Early ↔ Golden`), and penalizes repeated whipsaws.
+- **One Recommendation Per Stock (`src/recommendation_engine.py`):** Deduplicated recommendations strictly per symbol so each stock shows one clear verdict based on its latest signal and latest price (shrinking `web_core.json` to ~303 KB gzipped).
+
 ## [1.3.14] - 2026-12-16
 
 ### Added
