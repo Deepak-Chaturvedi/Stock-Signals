@@ -19,6 +19,7 @@ let drawerCurrentSymbol = null;
 let drawerChartExchange = "BSE";
 let drawerSavedScrollY = 0;
 let drawerHistoryPushed = false;
+let chartModalHistoryPushed = false;
 
 const recState = {
   horizon: "BEST",    // BEST | 1M | 3M | 6M
@@ -93,6 +94,8 @@ function mountTradingViewChart(containerId, symbol, exchange = "BSE", isExpanded
   script.async = true;
   const cfg = {
     autosize: true,
+    width: "100%",
+    height: "100%",
     symbol: fullSym,
     interval: "D",
     timezone: "Asia/Kolkata",
@@ -106,10 +109,9 @@ function mountTradingViewChart(containerId, symbol, exchange = "BSE", isExpanded
     allow_symbol_change: !compactMobile,
     save_image: false,
     hide_volume: false,
-    studies: ["STD;EMA", "STD;RSI", "STD;Accumulation_Distribution"],
+    studies: ["STD;EMA", "STD;Accumulation_Distribution", "STD;RSI"],
     support_host: "https://www.tradingview.com"
   };
-  if (compactMobile) cfg.range = "6M";
   script.textContent = JSON.stringify(cfg);
   wrap.appendChild(script);
   container.appendChild(wrap);
@@ -143,19 +145,31 @@ function openChartExpandModal(symbol, ev) {
   if (!sym) return;
   drawerCurrentSymbol = sym;
   const modal = document.getElementById("chartExpandModal");
+  const wasOpen = modal?.classList.contains("open");
   const symEl = document.getElementById("expandChartSymbol");
   const exEl = document.getElementById("expandChartExLabel");
   if (symEl) symEl.textContent = sym;
   if (exEl) exEl.textContent = drawerChartExchange;
   if (modal) modal.classList.add("open");
+  if (!wasOpen && !chartModalHistoryPushed && window.history && window.history.pushState) {
+    window.history.pushState({ chartModalOpen: true, symbol: sym }, "");
+    chartModalHistoryPushed = true;
+  }
   mountTradingViewChart("expandedTvChartMount", sym, drawerChartExchange, true);
 }
 
-function closeChartExpandModal() {
+function closeChartExpandModal(fromPopState = false) {
   const modal = document.getElementById("chartExpandModal");
+  const wasOpen = modal?.classList.contains("open");
   if (modal) modal.classList.remove("open");
   const mount = document.getElementById("expandedTvChartMount");
   if (mount) mount.innerHTML = "";
+  if (fromPopState) {
+    chartModalHistoryPushed = false;
+  } else if (wasOpen && chartModalHistoryPushed) {
+    chartModalHistoryPushed = false;
+    window.history.back();
+  }
 }
 
 window.switchDrawerChartExchange = switchDrawerChartExchange;
@@ -1489,7 +1503,15 @@ function openStockDrawer(symbol) {
   }
   document.getElementById("drawerBackdrop").classList.add("open");
   drawerEl?.classList.add("open");
-  mountTradingViewChart("drawerTvChartMount", symbol, drawerChartExchange, false);
+  requestAnimationFrame(() => {
+    setTimeout(() => {
+      const dEl = document.getElementById("stockDrawer");
+      const cDet = document.getElementById("drawerChartDetails");
+      if (drawerCurrentSymbol === symbol && dEl?.classList.contains("open") && (!cDet || cDet.open)) {
+        mountTradingViewChart("drawerTvChartMount", symbol, drawerChartExchange, false);
+      }
+    }, 80);
+  });
   const chartDetails = document.getElementById("drawerChartDetails");
   if (chartDetails) {
     chartDetails.addEventListener("toggle", () => {
@@ -1509,7 +1531,7 @@ function closeStockDrawer(fromPopState = false) {
   const wasOpen = drawer?.classList.contains("open");
   const tvMount = document.getElementById("drawerTvChartMount");
   if (tvMount) tvMount.innerHTML = "";
-  closeChartExpandModal();
+  closeChartExpandModal(true);
   backdrop?.classList.remove("open");
   drawer?.classList.remove("open");
   if (document.body.classList.contains("drawer-open")) {
@@ -1635,6 +1657,11 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   window.addEventListener("popstate", () => {
+    const exp = document.getElementById("chartExpandModal");
+    if (exp && exp.classList.contains("open")) {
+      closeChartExpandModal(true);
+      return;
+    }
     const d = document.getElementById("stockDrawer");
     if (d && d.classList.contains("open")) {
       closeStockDrawer(true);

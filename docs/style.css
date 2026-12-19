@@ -1657,6 +1657,7 @@ body.drawer-open {
 }
 
 .tv-chart-wrap {
+  position: relative;
   margin-top: 8px;
   height: 360px;
   width: 100%;
@@ -1664,6 +1665,18 @@ body.drawer-open {
   border-radius: 8px;
   overflow: hidden;
   background: var(--bg-app);
+}
+
+.tv-chart-wrap .tradingview-widget-container,
+.tv-chart-wrap .tradingview-widget-container__widget,
+.tv-chart-wrap iframe,
+#expandedTvChartMount .tradingview-widget-container,
+#expandedTvChartMount .tradingview-widget-container__widget,
+#expandedTvChartMount iframe {
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+  border: 0;
 }
 
 .chart-footnote {
