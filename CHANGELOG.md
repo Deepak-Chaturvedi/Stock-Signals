@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.3] - 2026-12-19
+
+### Added
+- **Interactive TradingView Chart in Stock Drawer (`docs/recommendations.js`, `docs/index.html`, `docs/style.css`):** Added a collapsible `Chart (BSE)` section right after Recommendation with `BSE | NSE` toggle, `⤢` fullscreen expand modal, Candlesticks + Volume + EMA + RSI + A/D Line, and mobile-optimized compact & fullscreen layouts — adding zero bytes to `data/stocks.db`.
+- **Collapsible Grouped Past Transactions (`docs/portfolio.js`, `docs/recommendations.js`):** Added `getGroupedTransactions()` grouping browser-local trades by `(Date, Buy/Sell)` with summed quantity and weighted average price inside the Stock Detail Drawer's Portfolio Position section.
+- **Portfolio Timeframe Analysis (`docs/portfolio.js`, `docs/index.html`):** Added `All Time | Current FY | Prev FY | 1Y | YTD | 6M | 3M | 1M` timeframe pills powered by lot-level FIFO accounting so top KPI cards, Sold-Off Performance Forensics, and Tables/Cards dynamically update for any chosen period.
+- **Buy Date Column & Portfolio Sort (`docs/portfolio.js`, `docs/index.html`, `docs/style.css`):** Added a sortable `Buy Date` column/label and a `Sort` dropdown (`Default`, `Latest Bought`, `Oldest Bought`, `P&L %`, `P&L ₹`) across both Table and Cards views.
+- **Future Requirements Tracker (`docs/FUTURE_REQUIREMENTS.md`):** Documented planned rolling NSE delivery history options and backtest gate criteria.
+
+### Changed
+- **Cleaner Navigation & Toolbars (`docs/index.html`, `docs/portfolio.js`, `docs/recommendations.js`, `docs/script.js`):** Moved **How Score, Entry/Exit Rules & Walk-Forward Audit** into a dedicated `📘 Rules & Audit` tab inside the Info modal, removed the redundant Capital Deployment bar from My Portfolio, and removed the duplicate inline search bar and Signal pill group from the All Signals toolbar.
+
 ## [1.4.2] - 2026-12-18
 
 ### Added
