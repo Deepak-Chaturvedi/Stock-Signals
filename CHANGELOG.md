@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.4] - 2026-12-19
+
+### Fixed
+- **Mobile TradingView Chart Loading (`docs/recommendations.js`):** Removed the mobile `range: "6M"` override that caused TradingView to request intraday bars and show `"Only D, W, M intervals are available for this symbol"`.
+- **Mobile Chart Sizing & Indicator Order (`docs/recommendations.js`, `docs/style.css`):** Forced 100% width/height on TradingView widget containers and iframes, deferred initial drawer chart mounting until after the drawer opens so mobile charts fill their full frame, and reordered `studies` so RSI renders in the middle pane with A/D Line below it.
+- **Expanded Chart Mobile Back Button (`docs/recommendations.js`):** Added dedicated browser history state (`chartModalHistoryPushed`) for `#chartExpandModal` so pressing Back closes only the fullscreen chart instead of closing the entire stock drawer.
+- **Cache Busting (`docs/index.html`, `docs/sw.js`):** Bumped asset query versions (`style.css?v=26`, `recommendations.js?v=48`) and service worker cache (`stock-signals-ui-v20`).
+
 ## [1.4.3] - 2026-12-19
 
 ### Added
