@@ -1596,3 +1596,176 @@ body.drawer-open {
 .mini-table tr.best-row {
   background: rgba(59, 130, 246, 0.10);
 }
+
+/* ===== v1.5 Interactive TradingView Chart & Grouped Past Transactions ===== */
+.drawer-chart-summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  list-style: none;
+}
+.drawer-chart-summary::-webkit-details-marker {
+  display: none;
+}
+
+.chart-header-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chart-mini-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-app);
+}
+
+.chart-ex-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+.chart-ex-btn.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.chart-expand-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.chart-expand-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.tv-chart-wrap {
+  margin-top: 8px;
+  height: 360px;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-app);
+}
+
+.chart-footnote {
+  margin-top: 5px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.modal-card-chart {
+  width: min(94vw, 1200px);
+  height: 86vh;
+  max-width: 94vw;
+  display: flex;
+  flex-direction: column;
+}
+
+.past-tx-details {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.past-tx-details summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.past-tx-wrap {
+  margin-top: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.past-tx-table th,
+.past-tx-table td {
+  font-size: 11px;
+  padding: 4px 6px;
+  white-space: nowrap;
+}
+.tx-pill-buy {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--green-soft);
+  color: var(--green);
+}
+.tx-pill-sell {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--red-soft);
+  color: var(--red);
+}
+.tx-fills {
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.portfolio-sort-select {
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (max-width: 767px) {
+  .tv-chart-wrap {
+    height: 340px;
+    width: calc(100% + 16px);
+    margin-left: -8px;
+    margin-right: -8px;
+    border-radius: 6px;
+  }
+  .chart-ex-btn,
+  .chart-expand-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  #chartExpandModal {
+    padding: 0;
+  }
+  .modal-card-chart {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+  }
+  .modal-card-chart .modal-body {
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px)) !important;
+    min-height: 0;
+  }
+  #expandedTvChartMount {
+    min-height: 0 !important;
+    height: 100%;
+  }
+}
