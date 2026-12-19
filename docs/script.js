@@ -73,7 +73,7 @@ async function ensureSignalsLoaded() {
 }
 
 function getFilteredSignals() {
-  const q = (sigState.search || (document.getElementById("globalSearchInput")?.value || "")).trim().toLowerCase();
+  const q = (document.getElementById("globalSearchInput")?.value || "").trim().toLowerCase();
 
   return allSignalsRows.filter(d => {
     if (q) {
@@ -254,14 +254,6 @@ window.getSignalsTabulator = () => sigTable;
 window.refreshAllSignalsView = renderSignalsView;
 
 document.addEventListener("DOMContentLoaded", () => {
-  const searchInput = document.getElementById("sigSearchInput");
-  if (searchInput) {
-    searchInput.addEventListener("input", e => {
-      sigState.search = e.target.value;
-      renderSignalsView();
-    });
-  }
-
   const bindGroup = (id, attr, cb) => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -273,11 +265,6 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     });
   };
-
-  bindGroup("sigTypeSelector", "data-sigtype", v => {
-    sigState.sigType = v;
-    renderSignalsView();
-  });
 
   bindGroup("sigRangeSelector", "data-range", v => {
     sigState.rangeDays = v;

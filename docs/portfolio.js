@@ -112,9 +112,18 @@
   const pState = {
     scope: "ACTIVE",   // ACTIVE | SOLD | ALL
     action: "ALL",     // ALL | EXIT | BOOK PROFIT | REDUCE | PYRAMID | HOLD
+    timeframe: "ALL",  // ALL | CUR_FY | PREV_FY | 1Y | YTD | 6M | 3M | 1M
+    sortBy: "DEFAULT", // DEFAULT | NEWEST | OLDEST | PNL_PCT | PNL_RS
     search: "",
     viewMode: "AUTO"   // AUTO | TABLE | CARDS
   };
+
+  function _fmtShortDate(iso) {
+    if (!iso) return "-";
+    const d = new Date(`${String(iso).slice(0, 10)}T00:00:00`);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  }
 
   function fmtInt(v) {
     if (v === null || v === undefined || v === "" || isNaN(Number(v))) return "-";
@@ -498,7 +507,13 @@
 
     const lotsBySym = {};
     const closedAgg = {};
+    const closedEvents = [];
     const unmatchedSells = [];
+    const dividendsList = dividends.map(d => ({
+      symbol: cleanSymbol(d.symbol),
+      date: d.date || "",
+      amount: Number(d.amount || 0)
+    })).filter(d => d.symbol && d.amount !== 0);
 
     for (const t of sorted) {
       const sym = cleanSymbol(t.symbol);
@@ -513,14 +528,30 @@
         let matchedCost = 0;
         let weightedHoldDays = 0;
         let firstBuyDt = null;
+        const sellDate = t.date || refDate;
 
         while (rem > 1e-6 && lotsBySym[sym].length > 0) {
           const lot = lotsBySym[sym][0];
           const take = Math.min(rem, lot.qty);
+          const evCost = take * lot.price;
+          const evProc = take * t.price;
+          const evPnl = evProc - evCost;
+          const evHold = daysBetween(lot.date, sellDate);
+          closedEvents.push({
+            symbol: sym,
+            qtySold: take,
+            cost: evCost,
+            proceeds: evProc,
+            realizedPnl: evPnl,
+            realizedPct: evCost > 0 ? (evPnl / evCost) * 100 : 0,
+            buyDate: lot.date,
+            exitDate: sellDate,
+            holdDays: evHold
+          });
           matchedQty += take;
-          matchedCost += take * lot.price;
+          matchedCost += evCost;
           if (!firstBuyDt) firstBuyDt = lot.date;
-          weightedHoldDays += take * daysBetween(lot.date, t.date || refDate);
+          weightedHoldDays += take * evHold;
           lot.qty -= take;
           rem -= take;
           if (lot.qty <= 1e-6) lotsBySym[sym].shift();
@@ -535,7 +566,7 @@
               totalProceeds: 0,
               weightedHoldDays: 0,
               firstBuyDate: firstBuyDt,
-              exitDate: t.date || refDate
+              exitDate: sellDate
             };
           }
           const c = closedAgg[sym];
@@ -568,6 +599,7 @@
       if (qty <= 1e-4) continue;
 
       const firstBuyDate = lots.length ? lots[0].date : refDate;
+      const lastBuyDate = lots.length ? lots[lots.length - 1].date : firstBuyDate;
       const daysHeld = daysBetween(firstBuyDate, refDate);
       active.push({
         symbol: sym,
@@ -575,8 +607,10 @@
         avgBuy,
         invested: cost,
         firstBuyDate,
+        lastBuyDate,
         daysHeld,
-        dividends: divMap[sym] || 0
+        dividends: divMap[sym] || 0,
+        lots: lots.map(l => ({ qty: l.qty, price: l.price, cost: l.qty * l.price, date: l.date }))
       });
     }
 
@@ -628,7 +662,211 @@
       hasDividends: dividends.length > 0
     };
 
-    return { active, closed, unmatchedSells, forensics };
+    return { active, closed, closedEvents, dividendsList, unmatchedSells, forensics };
+  }
+
+  function _isoDate(dt) {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, "0");
+    const d = String(dt.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function getTimeframeBounds(tf, refDateStr = null) {
+    const ref = refDateStr ? new Date(`${refDateStr}T00:00:00`) : new Date();
+    const today = _isoDate(ref);
+    const y = ref.getFullYear();
+    const m = ref.getMonth(); // 0=Jan, 3=Apr
+    const curFyStart = m >= 3 ? y : y - 1;
+
+    switch (tf) {
+      case "CUR_FY":
+        return { startDate: `${curFyStart}-04-01`, endDate: `${curFyStart + 1}-03-31`, label: `FY ${curFyStart}-${String(curFyStart + 1).slice(-2)}` };
+      case "PREV_FY": {
+        const ps = curFyStart - 1;
+        return { startDate: `${ps}-04-01`, endDate: `${curFyStart}-03-31`, label: `FY ${ps}-${String(curFyStart).slice(-2)}` };
+      }
+      case "YTD":
+        return { startDate: `${y}-01-01`, endDate: today, label: "YTD" };
+      case "1Y": {
+        const d = new Date(ref); d.setDate(d.getDate() - 365);
+        return { startDate: _isoDate(d), endDate: today, label: "1Y" };
+      }
+      case "6M": {
+        const d = new Date(ref); d.setDate(d.getDate() - 180);
+        return { startDate: _isoDate(d), endDate: today, label: "6M" };
+      }
+      case "3M": {
+        const d = new Date(ref); d.setDate(d.getDate() - 90);
+        return { startDate: _isoDate(d), endDate: today, label: "3M" };
+      }
+      case "1M": {
+        const d = new Date(ref); d.setDate(d.getDate() - 30);
+        return { startDate: _isoDate(d), endDate: today, label: "1M" };
+      }
+      default:
+        return { startDate: null, endDate: null, label: "All Time" };
+    }
+  }
+
+  function slicePortfolioByTimeframe(fifo, tf = "ALL", refDateStr = null) {
+    const bounds = getTimeframeBounds(tf, refDateStr);
+    if (!bounds.startDate || !bounds.endDate) {
+      return {
+        bounds,
+        active: fifo.active,
+        closed: fifo.closed,
+        forensics: { ...fifo.forensics, allActiveInvested: fifo.forensics.activeInvested },
+        isFiltered: false
+      };
+    }
+
+    const refDate = refDateStr || _isoDate(new Date());
+    const inRange = dt => Boolean(dt && dt >= bounds.startDate && dt <= bounds.endDate);
+
+    // Period dividends
+    const divMap = {};
+    let totalDividends = 0;
+    for (const d of (fifo.dividendsList || [])) {
+      if (!inRange(d.date)) continue;
+      divMap[d.symbol] = (divMap[d.symbol] || 0) + Number(d.amount || 0);
+      totalDividends += Number(d.amount || 0);
+    }
+
+    // Period closed exits (re-aggregated per symbol from lot-level FIFO events)
+    const closedAgg = {};
+    for (const ev of (fifo.closedEvents || [])) {
+      if (!inRange(ev.exitDate)) continue;
+      if (!closedAgg[ev.symbol]) {
+        closedAgg[ev.symbol] = {
+          symbol: ev.symbol,
+          qtySold: 0,
+          totalCost: 0,
+          totalProceeds: 0,
+          weightedHoldDays: 0,
+          firstBuyDate: ev.buyDate,
+          exitDate: ev.exitDate
+        };
+      }
+      const c = closedAgg[ev.symbol];
+      c.qtySold += ev.qtySold;
+      c.totalCost += ev.cost;
+      c.totalProceeds += ev.proceeds;
+      c.weightedHoldDays += ev.qtySold * ev.holdDays;
+      if (ev.buyDate && (!c.firstBuyDate || ev.buyDate < c.firstBuyDate)) c.firstBuyDate = ev.buyDate;
+      if (ev.exitDate && ev.exitDate > c.exitDate) c.exitDate = ev.exitDate;
+    }
+
+    const periodClosed = Object.values(closedAgg).map(c => {
+      const realizedPnl = c.totalProceeds - c.totalCost;
+      const realizedPct = c.totalCost > 0 ? (realizedPnl / c.totalCost) * 100 : 0;
+      return {
+        symbol: c.symbol,
+        qtySold: c.qtySold,
+        avgBuy: c.totalCost / c.qtySold,
+        avgExit: c.totalProceeds / c.qtySold,
+        realizedPnl,
+        realizedPct,
+        firstBuyDate: c.firstBuyDate,
+        exitDate: c.exitDate,
+        holdDays: Math.round(c.weightedHoldDays / c.qtySold),
+        dividends: divMap[c.symbol] || 0
+      };
+    });
+
+    // Period active lots (lots bought inside [startDate, endDate])
+    const periodActive = [];
+    for (const a of fifo.active) {
+      const lots = Array.isArray(a.lots) && a.lots.length
+        ? a.lots.filter(l => inRange(l.date))
+        : (inRange(a.firstBuyDate) ? [{ qty: a.qty, price: a.avgBuy, cost: a.invested, date: a.firstBuyDate }] : []);
+      if (!lots.length) continue;
+      const qty = lots.reduce((s, l) => s + l.qty, 0);
+      const cost = lots.reduce((s, l) => s + l.cost, 0);
+      if (qty <= 1e-4) continue;
+      const firstBuyDate = lots[0].date;
+      const lastBuyDate = lots[lots.length - 1].date;
+      periodActive.push({
+        symbol: a.symbol,
+        qty,
+        avgBuy: cost / qty,
+        invested: cost,
+        firstBuyDate,
+        lastBuyDate,
+        daysHeld: daysBetween(firstBuyDate, refDate),
+        dividends: divMap[a.symbol] || 0,
+        lots
+      });
+    }
+
+    const wins = periodClosed.filter(c => c.realizedPnl > 0);
+    const losses = periodClosed.filter(c => c.realizedPnl <= 0);
+    const grossWin = wins.reduce((s, c) => s + c.realizedPnl, 0);
+    const grossLoss = Math.abs(losses.reduce((s, c) => s + c.realizedPnl, 0));
+    const closedAggVals = Object.values(closedAgg);
+    const activeInvested = periodActive.reduce((s, a) => s + a.invested, 0);
+    const closedCost = closedAggVals.reduce((s, c) => s + c.totalCost, 0);
+    const closedProceeds = closedAggVals.reduce((s, c) => s + c.totalProceeds, 0);
+    const realizedPnl = periodClosed.reduce((s, c) => s + c.realizedPnl, 0);
+    const realizedPct = closedCost > 0 ? (realizedPnl / closedCost) * 100 : 0;
+
+    return {
+      bounds,
+      active: periodActive,
+      closed: periodClosed,
+      isFiltered: true,
+      forensics: {
+        realizedPnl,
+        realizedPct,
+        closedCost,
+        closedProceeds,
+        activeInvested,
+        allActiveInvested: fifo.forensics.activeInvested,
+        totalInvestedAllTime: activeInvested + closedCost,
+        closedCount: periodClosed.length,
+        winRate: periodClosed.length ? (wins.length / periodClosed.length) * 100 : 0,
+        profitFactor: grossLoss > 0 ? Number((grossWin / grossLoss).toFixed(2)) : (grossWin > 0 ? 9.99 : 0),
+        avgWinPct: wins.length ? wins.reduce((s, c) => s + c.realizedPct, 0) / wins.length : 0,
+        avgLossPct: losses.length ? losses.reduce((s, c) => s + c.realizedPct, 0) / losses.length : 0,
+        avgWinDays: wins.length ? Math.round(wins.reduce((s, c) => s + c.holdDays, 0) / wins.length) : 0,
+        avgLossDays: losses.length ? Math.round(losses.reduce((s, c) => s + c.holdDays, 0) / losses.length) : 0,
+        totalDividends,
+        hasDividends: fifo.forensics.hasDividends
+      }
+    };
+  }
+
+  function getGroupedTransactions(symbol) {
+    const sym = cleanSymbol(symbol);
+    const trades = getTrades().filter(t => cleanSymbol(t.symbol) === sym && Number(t.qty) > 0);
+    const groups = {};
+    for (const t of trades) {
+      const dt = t.date || "";
+      const typ = t.type === "sell" ? "sell" : "buy";
+      const key = `${dt}|${typ}`;
+      if (!groups[key]) {
+        groups[key] = { date: dt, type: typ, qty: 0, totalValue: 0, fills: 0 };
+      }
+      const q = Number(t.qty || 0);
+      const px = Number(t.price || 0);
+      groups[key].qty += q;
+      groups[key].totalValue += q * px;
+      groups[key].fills += 1;
+    }
+    return Object.values(groups)
+      .map(g => ({
+        date: g.date,
+        type: g.type,
+        qty: Number(g.qty.toFixed(2)),
+        avgPrice: g.qty > 0 ? g.totalValue / g.qty : 0,
+        totalValue: g.totalValue,
+        fills: g.fills
+      }))
+      .sort((a, b) => {
+        const dc = (b.date || "").localeCompare(a.date || "");
+        if (dc !== 0) return dc;
+        return a.type === b.type ? 0 : (a.type === "sell" ? -1 : 1);
+      });
   }
 
   /* ==========================================================
@@ -693,6 +931,9 @@
         PnlPct: null,
         Dividends: pos.dividends,
         DaysHeld: pos.daysHeld,
+        FirstBuyDate: pos.firstBuyDate || "",
+        LastBuyDate: pos.lastBuyDate || pos.firstBuyDate || "",
+        BuyDate: pos.lastBuyDate || pos.firstBuyDate || "",
         HoldRemaining: isLT ? `LT (${pos.daysHeld}d)` : `${Math.max(0, 90 - pos.daysHeld)}d left`,
         Target1: t1,
         StopLoss: sl,
@@ -847,6 +1088,9 @@
       PnlPct: pnlPct,
       Dividends: pos.dividends,
       DaysHeld: pos.daysHeld,
+      FirstBuyDate: pos.firstBuyDate || "",
+      LastBuyDate: pos.lastBuyDate || pos.firstBuyDate || "",
+      BuyDate: pos.lastBuyDate || pos.firstBuyDate || "",
       HoldRemaining: holdRemaining,
       Target1: t1,
       StopLoss: sl,
@@ -930,8 +1174,8 @@
     const tableWrap = document.getElementById("portfolioTableContainer");
     const cardsWrap = document.getElementById("portfolioCardsContainer");
     const kpiEl = document.getElementById("portfolioKpis");
+    const tfBarEl = document.getElementById("portfolioTimeframeBar");
     const outlookEl = document.getElementById("portfolioOutlookPanel");
-    const capBarEl = document.getElementById("portfolioCapitalBar");
     const urgentEl = document.getElementById("portfolioUrgentStrip");
     const forensicsEl = document.getElementById("portfolioForensicsPanel");
     const unmatchedEl = document.getElementById("unmatchedSellsNotice");
@@ -948,15 +1192,17 @@
       if (tableWrap) tableWrap.style.display = "none";
       if (cardsWrap) cardsWrap.style.display = "none";
       if (kpiEl) kpiEl.style.display = "none";
+      if (tfBarEl) tfBarEl.style.display = "none";
       if (outlookEl) outlookEl.style.display = "none";
-      if (capBarEl) capBarEl.style.display = "none";
       if (urgentEl) urgentEl.style.display = "none";
       if (forensicsEl) forensicsEl.style.display = "none";
       if (unmatchedEl) unmatchedEl.style.display = "none";
       return;
     }
 
+    if (tfBarEl) tfBarEl.style.display = "flex";
     const fifo = computePortfolioFIFO(trades, dividends, meta.overrides);
+    const sliced = slicePortfolioByTimeframe(fifo, pState.timeframe);
     const recMap = {};
     let regime = "NEUTRAL";
     if (cachedRecommendations.length) {
@@ -966,17 +1212,10 @@
       });
     }
 
-    // First pass: resolve DB LTP -> CSV fallback LTP -> null (no silent avgBuy faking)
-    let totalInvested = 0;
-    let totalCurrent = 0;
-    let pricedInvested = 0;
-    let pricedCurrent = 0;
-    let pricedCount = 0;
-    let unpricedCount = 0;
-    let csvFallbackCount = 0;
+    // Resolve prices for all-time active (for capital deployment bar & peaks) and sliced active (for timeframe KPIs/tables)
+    let allTotalInvested = 0;
     let peaksDirty = false;
     const resolvedPriceMap = {};
-
     const priceFor = sym => {
       const r = recMap[sym];
       return cachedPriceMap[sym] || (r ? Number(r["Current Price"]) : null);
@@ -987,7 +1226,25 @@
       const csvFallback = meta.csvPrices && meta.csvPrices[pos.symbol] ? Number(meta.csvPrices[pos.symbol].price) : null;
       const cp = dbPrice || (csvFallback && csvFallback > 0 ? csvFallback : null);
       resolvedPriceMap[pos.symbol] = cp;
+      allTotalInvested += pos.invested;
+      if (cp !== null && cp > 0 && cp > (meta.peaks[pos.symbol] || 0)) {
+        meta.peaks[pos.symbol] = cp;
+        peaksDirty = true;
+      }
+    });
+    if (peaksDirty) saveMeta(meta);
 
+    let totalInvested = 0;
+    let totalCurrent = 0;
+    let pricedInvested = 0;
+    let pricedCurrent = 0;
+    let pricedCount = 0;
+    let unpricedCount = 0;
+    let csvFallbackCount = 0;
+    sliced.active.forEach(pos => {
+      const dbPrice = priceFor(pos.symbol);
+      const csvFallback = meta.csvPrices && meta.csvPrices[pos.symbol] ? Number(meta.csvPrices[pos.symbol].price) : null;
+      const cp = resolvedPriceMap[pos.symbol];
       totalInvested += pos.invested;
       if (cp !== null && cp > 0) {
         if (!dbPrice && csvFallback) csvFallbackCount++;
@@ -995,21 +1252,16 @@
         pricedInvested += pos.invested;
         pricedCurrent += pos.qty * cp;
         totalCurrent += pos.qty * cp;
-        if (cp > (meta.peaks[pos.symbol] || 0)) {
-          meta.peaks[pos.symbol] = cp;
-          peaksDirty = true;
-        }
       } else {
         unpricedCount++;
         totalCurrent += pos.invested;
       }
     });
-    if (peaksDirty) saveMeta(meta);
 
-    const alloc = computeCapitalAllocation(meta.capital, totalInvested, regime);
-    const activeRows = fifo.active.map(pos => evaluateActivePosition(pos, resolvedPriceMap[pos.symbol], recMap[pos.symbol], alloc, meta, cachedMarketPulse));
+    const alloc = computeCapitalAllocation(meta.capital, allTotalInvested, regime);
+    const activeRows = sliced.active.map(pos => evaluateActivePosition(pos, resolvedPriceMap[pos.symbol], recMap[pos.symbol], alloc, meta, cachedMarketPulse));
 
-    const closedRows = fifo.closed.map(c => {
+    const closedRows = sliced.closed.map(c => {
       const cp = priceFor(c.symbol);
       const postExitPct = cp && c.avgExit > 0 ? ((cp / c.avgExit) - 1) * 100 : null;
       return {
@@ -1028,6 +1280,9 @@
         PnlPct: c.realizedPct,
         Dividends: c.dividends,
         DaysHeld: c.holdDays,
+        FirstBuyDate: c.firstBuyDate || "",
+        LastBuyDate: c.exitDate || c.firstBuyDate || "",
+        BuyDate: c.firstBuyDate || "",
         HoldRemaining: `${c.holdDays}d held`,
         Target1: null,
         StopLoss: null,
@@ -1040,23 +1295,6 @@
     if (statusEl) statusEl.textContent = `• ${activeRows.length} active · ${closedRows.length} sold`;
     if (clearBtn) clearBtn.style.display = "inline-block";
     if (emptyCard) emptyCard.style.display = "none";
-
-    // Compact Capital & Cash Deployment Bar
-    if (capBarEl) {
-      capBarEl.style.display = "block";
-      const barPct = Math.min(100, Math.max(0, Math.round(alloc.investedPct)));
-      const msg = alloc.overInvestedRs > 0
-        ? `<span class="negative">Over by ₹${Math.round(alloc.overInvestedRs).toLocaleString("en-IN")} (${alloc.moodLabel})</span>`
-        : `<span class="positive">Deployable: ₹${Math.round(alloc.deployableCash).toLocaleString("en-IN")} (${alloc.moodLabel} ${alloc.targetMinPct}–${alloc.targetMaxPct}%)</span>`;
-      capBarEl.innerHTML = `
-        <div class="cap-bar-top">
-          <span><strong>Invested (Cost):</strong> ₹${Math.round(totalInvested).toLocaleString("en-IN")} (<strong>${fmtPct(alloc.investedPct)}</strong>)</span>
-          <span><strong>Free Cash:</strong> ₹${Math.round(alloc.freeCash).toLocaleString("en-IN")} (<strong>${fmtPct(100 - alloc.investedPct)}</strong>)</span>
-          <span>${msg}</span>
-        </div>
-        <div class="cap-progress"><div class="cap-progress-fill" style="width:${barPct}%"></div></div>
-      `;
-    }
 
     // Collapsible Urgent Action Needed Today Strip
     const priorityOrder = { EXIT: 1, "BOOK PROFIT": 2, REDUCE: 3, PYRAMID: 4, ADD: 5 };
@@ -1100,9 +1338,11 @@
     const unrealSub = unpricedCount > 0
       ? `${pricedCount}/${activeRows.length} priced · ${unpricedCount} no LTP`
       : (csvFallbackCount > 0 ? `${activeRows.length} active (${csvFallbackCount} CSV LTP)` : `${activeRows.length} active`);
-    const f = fifo.forensics;
+    const f = sliced.forensics;
     const fmtRs = v => "₹" + Math.round(v).toLocaleString("en-IN");
     const fmtSignedRs = v => `${v >= 0 ? "+" : "-"}₹${Math.abs(Math.round(v)).toLocaleString("en-IN")}`;
+    const tfTag = sliced.isFiltered ? ` (${sliced.bounds.label})` : "";
+    const allActiveSub = sliced.isFiltered ? ` · All active: ${fmtRs(f.allActiveInvested)}` : "";
     const netTotalPnl = unrealPnl + f.realizedPnl + f.totalDividends;
     const netTotalPct = f.totalInvestedAllTime > 0 ? (netTotalPnl / f.totalInvestedAllTime) * 100 : 0;
 
@@ -1110,27 +1350,27 @@
       kpiEl.style.display = "grid";
       if (pState.scope === "SOLD") {
         kpiEl.innerHTML = `
-          <div class="kpi-card"><div class="kpi-label">Sold Cost Basis</div><div class="kpi-val">${fmtRs(f.closedCost)}</div><div class="kpi-sub">Proceeds: ${fmtRs(f.closedProceeds)}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">${f.closedCount} closed</div></div>
-          <div class="kpi-card"><div class="kpi-label">Sold Win Rate</div><div class="kpi-val">${fmtPct(f.winRate)}</div><div class="kpi-sub">PF ${f.profitFactor}</div></div>
-          <div class="kpi-card"><div class="kpi-label">All-Time Invested</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">Active + Sold</div></div>
-          ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div></div>` : ""}
+          <div class="kpi-card"><div class="kpi-label">Sold Cost Basis${tfTag}</div><div class="kpi-val">${fmtRs(f.closedCost)}</div><div class="kpi-sub">Proceeds: ${fmtRs(f.closedProceeds)}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L${tfTag}</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">${f.closedCount} closed</div></div>
+          <div class="kpi-card"><div class="kpi-label">Sold Win Rate${tfTag}</div><div class="kpi-val">${fmtPct(f.winRate)}</div><div class="kpi-sub">PF ${f.profitFactor}</div></div>
+          <div class="kpi-card"><div class="kpi-label">${sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested"}</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">Active + Sold${allActiveSub}</div></div>
+          ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends${tfTag}</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div></div>` : ""}
         `;
       } else if (pState.scope === "ALL") {
         kpiEl.innerHTML = `
-          <div class="kpi-card"><div class="kpi-label">All-Time Invested</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">Active Val: ${fmtRs(totalCurrent)}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Unrealized P&amp;L</div><div class="kpi-val ${unrealPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(unrealPnl)} (${fmtPct(unrealPct, true)})</div><div class="kpi-sub">${unrealSub}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">Sold (${closedRows.length})</div></div>
-          <div class="kpi-card"><div class="kpi-label">Net Total P&amp;L</div><div class="kpi-val ${netTotalPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(netTotalPnl)} (${fmtPct(netTotalPct, true)})</div><div class="kpi-sub">Unreal + Real${f.hasDividends ? " + Div" : ""}</div></div>
-          ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div><div class="kpi-sub">WR ${fmtPct(f.winRate)}</div></div>` : ""}
+          <div class="kpi-card"><div class="kpi-label">${sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested"}</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">Active Val: ${fmtRs(totalCurrent)}${allActiveSub}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Unrealized P&amp;L${tfTag}</div><div class="kpi-val ${unrealPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(unrealPnl)} (${fmtPct(unrealPct, true)})</div><div class="kpi-sub">${unrealSub}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L${tfTag}</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">Sold (${closedRows.length})</div></div>
+          <div class="kpi-card"><div class="kpi-label">Net Total P&amp;L${tfTag}</div><div class="kpi-val ${netTotalPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(netTotalPnl)} (${fmtPct(netTotalPct, true)})</div><div class="kpi-sub">Unreal + Real${f.hasDividends ? " + Div" : ""}</div></div>
+          ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends${tfTag}</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div><div class="kpi-sub">WR ${fmtPct(f.winRate)}</div></div>` : ""}
         `;
       } else {
         kpiEl.innerHTML = `
-          <div class="kpi-card"><div class="kpi-label">Active Value</div><div class="kpi-val">${fmtRs(totalCurrent)}</div><div class="kpi-sub">Cost: ${fmtRs(totalInvested)}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Unrealized P&amp;L</div><div class="kpi-val ${unrealPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(unrealPnl)} (${fmtPct(unrealPct, true)})</div><div class="kpi-sub">${unrealSub}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">WR ${fmtPct(f.winRate)} · PF ${f.profitFactor}</div></div>
-          <div class="kpi-card"><div class="kpi-label">All-Time Invested</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">Active + Sold</div></div>
-          ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div></div>` : ""}
+          <div class="kpi-card"><div class="kpi-label">Active Value${tfTag}</div><div class="kpi-val">${fmtRs(totalCurrent)}</div><div class="kpi-sub">Cost: ${fmtRs(totalInvested)}${allActiveSub}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Unrealized P&amp;L${tfTag}</div><div class="kpi-val ${unrealPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(unrealPnl)} (${fmtPct(unrealPct, true)})</div><div class="kpi-sub">${unrealSub}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L${tfTag}</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">WR ${fmtPct(f.winRate)} · PF ${f.profitFactor}</div></div>
+          <div class="kpi-card"><div class="kpi-label">${sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested"}</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">Active + Sold${allActiveSub}</div></div>
+          ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends${tfTag}</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div></div>` : ""}
         `;
       }
     }
@@ -1214,7 +1454,7 @@
       if (closedRows.length) {
         forensicsEl.style.display = "block";
         forensicsEl.innerHTML = `
-          <summary>📊 Sold-Off Performance (${closedRows.length} closed trades)</summary>
+          <summary>📊 Sold-Off Performance${tfTag} (${closedRows.length} closed trades)</summary>
           <div class="forensics-grid">
             <div><span class="kpi-label">Avg Winner</span><br><strong class="positive">${fmtPct(f.avgWinPct, true)}</strong> (${f.avgWinDays}d avg hold)</div>
             <div><span class="kpi-label">Avg Loser</span><br><strong class="negative">${fmtPct(f.avgLossPct, true)}</strong> (${f.avgLossDays}d avg hold)</div>
@@ -1249,6 +1489,16 @@
       else rows = rows.filter(r => r.Action === pState.action);
     }
 
+    if (pState.sortBy === "NEWEST") {
+      rows = [...rows].sort((a, b) => (b.LastBuyDate || b.BuyDate || "").localeCompare(a.LastBuyDate || a.BuyDate || ""));
+    } else if (pState.sortBy === "OLDEST") {
+      rows = [...rows].sort((a, b) => (a.FirstBuyDate || a.BuyDate || "9999-99-99").localeCompare(b.FirstBuyDate || b.BuyDate || "9999-99-99"));
+    } else if (pState.sortBy === "PNL_PCT") {
+      rows = [...rows].sort((a, b) => (b.PnlPct ?? -999999) - (a.PnlPct ?? -999999));
+    } else if (pState.sortBy === "PNL_RS") {
+      rows = [...rows].sort((a, b) => (b.PnlRs ?? -999999999) - (a.PnlRs ?? -999999999));
+    }
+
     // Render Mobile Cards or Desktop Table
     const useCards = pState.viewMode === "CARDS" || (pState.viewMode === "AUTO" && typeof window !== "undefined" && window.innerWidth < 768);
     if (useCards) {
@@ -1266,7 +1516,7 @@
               <div><div class="card-metric-label">P&amp;L ₹</div><strong class="${r.PnlRs === null ? "" : (r.PnlRs >= 0 ? "positive" : "negative")}">${r.PnlRs !== null ? `${r.PnlRs >= 0 ? "+" : "-"}₹${Math.abs(Math.round(r.PnlRs)).toLocaleString("en-IN")}` : "-"}</strong></div>
               <div><div class="card-metric-label">P&amp;L %</div><strong class="${r.PnlPct === null ? "" : (r.PnlPct >= 0 ? "positive" : "negative")}">${r.PnlPct !== null ? fmtPct(r.PnlPct, true) : "-"}</strong></div>
             </div>
-            <div style="font-size:11.5px;color:var(--text-secondary);margin:4px 0">${_statusPill(r.Status)} • ${r.HoldRemaining} • Wt ${fmtPct(r.WeightPct)}</div>
+            <div style="font-size:11.5px;color:var(--text-secondary);margin:4px 0">${_statusPill(r.Status)} • ${r.HoldRemaining} • Wt ${fmtPct(r.WeightPct)}${r.BuyDate ? ` • Bought ${_fmtShortDate(r.BuyDate)}` : ""}</div>
             <div style="font-size:11.5px;color:var(--text-primary);margin-top:4px">${r.ExecHint}</div>
           </div>
         `).join("") : `<div class="empty-portfolio-card">No holdings match your filter.</div>`;
@@ -1314,6 +1564,7 @@
         }
       },
       { title: "Wt %", field: "WeightPct", width: 65, hozAlign: "right", formatter: c => fmtPct(c.getValue()) },
+      { title: "Buy Date", field: "BuyDate", width: 105, hozAlign: "center", formatter: c => _fmtShortDate(c.getValue()) },
       { title: "Hold Left", field: "HoldRemaining", width: 105, hozAlign: "center" },
       { title: "Target 1 ₹", field: "Target1", width: 85, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
       { title: "Stop-Loss ₹", field: "StopLoss", width: 95, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
@@ -1536,6 +1787,7 @@
       realizedPnl,
       netPnl,
       hasPosition: Boolean(active || closed || symDividends > 0),
+      groupedTransactions: getGroupedTransactions(sym),
       capital: meta.capital,
       alloc,
       priceSource: ltpInfo.source
@@ -1550,12 +1802,15 @@
     resolveSymbol,
     normalizeDate,
     getTrades,
+    getGroupedTransactions,
     mergeTrades,
     mergeDividends,
     mergeCsvPrices,
     getMeta,
     saveMeta,
     computePortfolioFIFO,
+    getTimeframeBounds,
+    slicePortfolioByTimeframe,
     computeCapitalAllocation,
     evaluateActivePosition,
     getActiveHoldingsSummary,
@@ -1576,6 +1831,8 @@
     },
     setScope: s => { pState.scope = s; },
     setAction: a => { pState.action = a; },
+    setTimeframe: tf => { pState.timeframe = tf || "ALL"; },
+    setSortBy: s => { pState.sortBy = s || "DEFAULT"; },
     setSearch: q => { pState.search = q; },
     setViewMode: v => { pState.viewMode = v || "AUTO"; },
     getTabulator: () => portfolioTableInstance

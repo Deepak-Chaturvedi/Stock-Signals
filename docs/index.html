@@ -18,7 +18,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=20" />
+  <link rel="stylesheet" href="style.css?v=25" />
 </head>
 
 <body>
@@ -116,31 +116,6 @@
         <button data-action="SELL">Sell</button>
       </div>
 
-      <details class="guide-panel">
-        <summary>📘 How Score, Entry/Exit Rules &amp; Self-Learning Walk-Forward Audit Work</summary>
-        <div class="guide-body">
-          <div class="guide-grid">
-            <div>
-              <h4>Score &amp; Action Guide</h4>
-              <ul>
-                <li><strong>80–100 (STRONG BUY):</strong> Top-decile net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>1.0x Full Size</strong>.</li>
-                <li><strong>65–79 (BUY):</strong> Positive net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>0.5x–0.75x Size</strong>.</li>
-                <li><strong>45–64 (HOLD):</strong> Marginal edge, extended, or below Entry Zone (<code>BELOW ENTRY — WEAK</code>) → wait for reclaim/pullback.</li>
-                <li><strong>&lt; 45 or Broken/Stop/Time/Bearish (SELL):</strong> Weak edge, broken 50/200 EMA trend (<code>BROKEN TREND</code>), stop-loss hit, or bearish signal — skip or exit.</li>
-                <li><strong>v1.4.1 Structural Archetype:</strong> Scores stocks by live Stage-2 EMA alignment, 52W High proximity, Volatility Contraction (VCR), Wilder RSI (21/50), A/D Line, CMF-60 &amp; Delivery % proxies, with smooth 1M/2M/3M/6M freshness decay.</li>
-                <li><strong>2-Stage Exit (BOOK PROFIT):</strong> Hard Stop-Loss cuts losers fast. At <strong>Target 1 (T1)</strong>, book 40% (<code>BOOK PROFIT</code>), move SL to entry, and trail the remaining 60% by Trail Stop %.</li>
-              </ul>
-            </div>
-            <div>
-              <h4>Walk-Forward Out-of-Sample Model Audit</h4>
-              <div id="modelAuditContainer" class="mini-table-wrap">Loading audit…</div>
-            </div>
-          </div>
-          <h4>Empirical Signal Performance (Excluding Immature Signals)</h4>
-          <div id="perfSummaryContainer" class="mini-table-wrap">Loading summary…</div>
-        </div>
-      </details>
-
       <div id="recTableContainer" class="table-wrap">
         <div id="recTable"></div>
       </div>
@@ -152,24 +127,6 @@
          ===================================================== -->
     <section id="signalsView" class="view-section" style="display:none;">
       <div class="toolbar-panel">
-        <div class="control-group">
-          <div class="search-box search-box-inline">
-            <span class="search-icon">🔍</span>
-            <input id="sigSearchInput" type="search" placeholder="Filter symbol or company…" autocomplete="off" />
-          </div>
-        </div>
-
-        <div class="control-group">
-          <span class="control-label">Signal</span>
-          <div id="sigTypeSelector" class="pill-group">
-            <button data-sigtype="ALL" class="active">All</button>
-            <button data-sigtype="Golden cross">Golden Cross</button>
-            <button data-sigtype="Accumulation">Accumulation</button>
-            <button data-sigtype="Early/Steady">Early/Steady</button>
-            <button data-sigtype="Death cross">Death Cross</button>
-          </div>
-        </div>
-
         <div class="control-group">
           <span class="control-label">Range</span>
           <div id="sigRangeSelector" class="pill-group">
@@ -250,8 +207,22 @@
         </form>
       </div>
 
-      <div id="portfolioCapitalBar" class="capital-bar-panel" style="display:none;"></div>
       <details id="portfolioUrgentStrip" class="urgent-strip guide-panel" style="display:none;"></details>
+      <div id="portfolioTimeframeBar" class="toolbar-panel" style="display:none;margin-bottom:8px;">
+        <div class="control-group">
+          <span class="control-label">Timeframe</span>
+          <div id="portfolioTimeframeSelector" class="pill-group">
+            <button data-ptf="ALL" class="active">All Time</button>
+            <button data-ptf="CUR_FY">Current FY</button>
+            <button data-ptf="PREV_FY">Prev FY</button>
+            <button data-ptf="1Y">1Y</button>
+            <button data-ptf="YTD">YTD</button>
+            <button data-ptf="6M">6M</button>
+            <button data-ptf="3M">3M</button>
+            <button data-ptf="1M">1M</button>
+          </div>
+        </div>
+      </div>
       <div id="portfolioKpis" class="kpi-grid" style="display:none;"></div>
       <details id="portfolioOutlookPanel" class="guide-panel" style="display:none;" open></details>
 
@@ -274,6 +245,16 @@
             <button data-paction="PYRAMID">Pyramid / Add</button>
             <button data-paction="HOLD">Hold</button>
           </div>
+        </div>
+        <div class="control-group">
+          <span class="control-label">Sort</span>
+          <select id="portfolioSortSelect" class="portfolio-sort-select" aria-label="Sort portfolio">
+            <option value="DEFAULT">Default</option>
+            <option value="NEWEST">Latest Bought</option>
+            <option value="OLDEST">Oldest Bought</option>
+            <option value="PNL_PCT">P&amp;L % (High → Low)</option>
+            <option value="PNL_RS">P&amp;L ₹ (High → Low)</option>
+          </select>
         </div>
         <div class="control-group view-mode-group">
           <span class="control-label">View</span>
@@ -357,19 +338,42 @@
   <div id="disclaimerModal" class="modal-backdrop" onclick="if(event.target===this) closeDisclaimerModal()">
     <div class="modal-card modal-card-wide">
       <div class="modal-header">
-        <h3>ℹ️ Disclaimer &amp; Glossary</h3>
+        <h3>ℹ️ Info, Glossary &amp; Model Audit</h3>
         <button class="icon-btn" onclick="closeDisclaimerModal()" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
         <div class="pill-group" style="margin-bottom:12px;">
           <button id="infoTabDisclaimerBtn" class="active" onclick="switchInfoTab('disclaimer')">⚠️ Disclaimer &amp; Privacy</button>
           <button id="infoTabGlossaryBtn" onclick="switchInfoTab('glossary')">📖 Glossary</button>
+          <button id="infoTabAuditBtn" onclick="switchInfoTab('audit')">📘 Rules &amp; Audit</button>
         </div>
 
         <div id="infoDisclaimerTab">
           <p><strong>Not Investment Advice:</strong> All signals, scores, entry zones, stop-losses, and target levels shown on StockSignals are generated statistically from historical NSE price/volume data for <strong>educational and research purposes only</strong>. We are not SEBI-registered investment advisers.</p>
           <p><strong>Risk Warning:</strong> Equity markets carry market risk. Past signal performance does not guarantee future returns. Always manage position sizing and consult a SEBI-registered financial adviser before investing.</p>
           <p><strong>100% On-Device Privacy:</strong> Your Watchlist and Portfolio CSV/holdings are processed strictly inside your browser using <code>localStorage</code> and are never transmitted to any server.</p>
+        </div>
+
+        <div id="infoAuditTab" style="display:none;">
+          <div class="guide-grid">
+            <div>
+              <h4>Score &amp; Action Guide</h4>
+              <ul>
+                <li><strong>80–100 (STRONG BUY):</strong> Top-decile net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>1.0x Full Size</strong>.</li>
+                <li><strong>65–79 (BUY):</strong> Positive net expectancy, inside Entry Zone, R:R ≥ 1.5 → <strong>0.5x–0.75x Size</strong>.</li>
+                <li><strong>45–64 (HOLD):</strong> Marginal edge, extended, or below Entry Zone (<code>BELOW ENTRY — WEAK</code>) → wait for reclaim/pullback.</li>
+                <li><strong>&lt; 45 or Broken/Stop/Time/Bearish (SELL):</strong> Weak edge, broken 50/200 EMA trend (<code>BROKEN TREND</code>), stop-loss hit, or bearish signal — skip or exit.</li>
+                <li><strong>v1.4.1 Structural Archetype:</strong> Scores stocks by live Stage-2 EMA alignment, 52W High proximity, Volatility Contraction (VCR), Wilder RSI (21/50), A/D Line, CMF-60 &amp; Delivery % proxies, with smooth 1M/2M/3M/6M freshness decay.</li>
+                <li><strong>2-Stage Exit (BOOK PROFIT):</strong> Hard Stop-Loss cuts losers fast. At <strong>Target 1 (T1)</strong>, book 40% (<code>BOOK PROFIT</code>), move SL to entry, and trail the remaining 60% by Trail Stop %.</li>
+              </ul>
+            </div>
+            <div>
+              <h4>Walk-Forward Out-of-Sample Model Audit</h4>
+              <div id="modelAuditContainer" class="mini-table-wrap">Loading audit…</div>
+            </div>
+          </div>
+          <h4>Empirical Signal Performance (Excluding Immature Signals)</h4>
+          <div id="perfSummaryContainer" class="mini-table-wrap">Loading summary…</div>
         </div>
 
         <div id="infoGlossaryTab" style="display:none;">
@@ -513,12 +517,31 @@
     </div>
   </div>
 
+  <!-- Fullscreen TradingView Chart Modal -->
+  <div id="chartExpandModal" class="modal-backdrop" onclick="if(event.target===this) closeChartExpandModal()">
+    <div class="modal-card modal-card-chart">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h3>Chart — <span id="expandChartSymbol">—</span> (<span id="expandChartExLabel">BSE</span>)</h3>
+          <span class="chart-mini-toggle">
+            <button type="button" class="chart-ex-btn active" data-ex="BSE" onclick="switchDrawerChartExchange('BSE', event)">BSE</button>
+            <button type="button" class="chart-ex-btn" data-ex="NSE" onclick="switchDrawerChartExchange('NSE', event)">NSE</button>
+          </span>
+        </div>
+        <button class="icon-btn" onclick="closeChartExpandModal()" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" style="padding:8px;flex:1;display:flex;flex-direction:column;">
+        <div id="expandedTvChartMount" style="flex:1;min-height:420px;width:100%;"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts -->
   <script src="queries.js?v=10"></script>
   <script src="db.js?v=3"></script>
-  <script src="portfolio.js?v=16"></script>
-  <script src="script.js?v=9"></script>
-  <script src="recommendations.js?v=36"></script>
+  <script src="portfolio.js?v=20"></script>
+  <script src="script.js?v=11"></script>
+  <script src="recommendations.js?v=46"></script>
 
 </body>
 </html>

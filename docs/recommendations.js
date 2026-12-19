@@ -16,6 +16,7 @@ let cachedMarketPulse = [];
 let cachedPriceMap = {};
 let cachedKiteMap = {};
 let drawerCurrentSymbol = null;
+let drawerChartExchange = "BSE";
 let drawerSavedScrollY = 0;
 let drawerHistoryPushed = false;
 
@@ -51,18 +52,130 @@ function applyTheme(theme) {
   localStorage.setItem(THEME_STORAGE_KEY, theme);
   const btn = document.getElementById("themeToggleBtn");
   if (btn) btn.textContent = theme === "light" ? "🌙" : "☀️";
+  if (drawerCurrentSymbol) {
+    const drawerOpen = document.getElementById("stockDrawer")?.classList.contains("open");
+    const chartDetails = document.getElementById("drawerChartDetails");
+    if (drawerOpen && chartDetails && chartDetails.open) {
+      mountTradingViewChart("drawerTvChartMount", drawerCurrentSymbol, drawerChartExchange, false);
+    }
+    const expModal = document.getElementById("chartExpandModal");
+    if (expModal && expModal.classList.contains("open")) {
+      mountTradingViewChart("expandedTvChartMount", drawerCurrentSymbol, drawerChartExchange, true);
+    }
+  }
 }
 
+function mountTradingViewChart(containerId, symbol, exchange = "BSE", isExpanded = false) {
+  const container = document.getElementById(containerId);
+  if (!container || !symbol) return;
+  const theme = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+  const cleanEx = exchange === "NSE" ? "NSE" : "BSE";
+  const fullSym = `${cleanEx}:${symbol}`;
+  container.innerHTML = "";
+
+  const wrap = document.createElement("div");
+  wrap.className = "tradingview-widget-container";
+  wrap.style.height = "100%";
+  wrap.style.width = "100%";
+
+  const widgetDiv = document.createElement("div");
+  widgetDiv.className = "tradingview-widget-container__widget";
+  widgetDiv.style.height = "100%";
+  widgetDiv.style.width = "100%";
+  wrap.appendChild(widgetDiv);
+
+  const isMobile = window.innerWidth < 768;
+  const compactMobile = isMobile && !isExpanded;
+
+  const script = document.createElement("script");
+  script.type = "text/javascript";
+  script.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js";
+  script.async = true;
+  const cfg = {
+    autosize: true,
+    symbol: fullSym,
+    interval: "D",
+    timezone: "Asia/Kolkata",
+    theme,
+    style: "1",
+    locale: "en",
+    hide_top_toolbar: compactMobile,
+    hide_side_toolbar: isMobile ? true : !isExpanded,
+    withdateranges: !compactMobile,
+    hide_legend: compactMobile,
+    allow_symbol_change: !compactMobile,
+    save_image: false,
+    hide_volume: false,
+    studies: ["STD;EMA", "STD;RSI", "STD;Accumulation_Distribution"],
+    support_host: "https://www.tradingview.com"
+  };
+  if (compactMobile) cfg.range = "6M";
+  script.textContent = JSON.stringify(cfg);
+  wrap.appendChild(script);
+  container.appendChild(wrap);
+}
+
+function switchDrawerChartExchange(ex, ev) {
+  if (ev) { ev.stopPropagation(); ev.preventDefault(); }
+  drawerChartExchange = ex === "NSE" ? "NSE" : "BSE";
+  document.querySelectorAll(".chart-ex-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-ex") === drawerChartExchange);
+  });
+  const titleEl = document.getElementById("drawerChartExLabel");
+  if (titleEl) titleEl.textContent = drawerChartExchange;
+  const expTitleEl = document.getElementById("expandChartExLabel");
+  if (expTitleEl) expTitleEl.textContent = drawerChartExchange;
+  if (drawerCurrentSymbol) {
+    const details = document.getElementById("drawerChartDetails");
+    if (details && details.open) {
+      mountTradingViewChart("drawerTvChartMount", drawerCurrentSymbol, drawerChartExchange, false);
+    }
+    const expModal = document.getElementById("chartExpandModal");
+    if (expModal && expModal.classList.contains("open")) {
+      mountTradingViewChart("expandedTvChartMount", drawerCurrentSymbol, drawerChartExchange, true);
+    }
+  }
+}
+
+function openChartExpandModal(symbol, ev) {
+  if (ev) { ev.stopPropagation(); ev.preventDefault(); }
+  const sym = symbol || drawerCurrentSymbol;
+  if (!sym) return;
+  drawerCurrentSymbol = sym;
+  const modal = document.getElementById("chartExpandModal");
+  const symEl = document.getElementById("expandChartSymbol");
+  const exEl = document.getElementById("expandChartExLabel");
+  if (symEl) symEl.textContent = sym;
+  if (exEl) exEl.textContent = drawerChartExchange;
+  if (modal) modal.classList.add("open");
+  mountTradingViewChart("expandedTvChartMount", sym, drawerChartExchange, true);
+}
+
+function closeChartExpandModal() {
+  const modal = document.getElementById("chartExpandModal");
+  if (modal) modal.classList.remove("open");
+  const mount = document.getElementById("expandedTvChartMount");
+  if (mount) mount.innerHTML = "";
+}
+
+window.switchDrawerChartExchange = switchDrawerChartExchange;
+window.openChartExpandModal = openChartExpandModal;
+window.closeChartExpandModal = closeChartExpandModal;
+
 function switchInfoTab(tab = "disclaimer") {
-  const gTab = document.getElementById("infoGlossaryTab");
   const dTab = document.getElementById("infoDisclaimerTab");
-  const gBtn = document.getElementById("infoTabGlossaryBtn");
+  const gTab = document.getElementById("infoGlossaryTab");
+  const aTab = document.getElementById("infoAuditTab");
   const dBtn = document.getElementById("infoTabDisclaimerBtn");
-  const showGlossary = tab === "glossary";
-  if (gTab) gTab.style.display = showGlossary ? "block" : "none";
-  if (dTab) dTab.style.display = showGlossary ? "none" : "block";
-  if (gBtn) gBtn.classList.toggle("active", showGlossary);
-  if (dBtn) dBtn.classList.toggle("active", !showGlossary);
+  const gBtn = document.getElementById("infoTabGlossaryBtn");
+  const aBtn = document.getElementById("infoTabAuditBtn");
+  const active = tab === "glossary" ? "glossary" : (tab === "audit" ? "audit" : "disclaimer");
+  if (dTab) dTab.style.display = active === "disclaimer" ? "block" : "none";
+  if (gTab) gTab.style.display = active === "glossary" ? "block" : "none";
+  if (aTab) aTab.style.display = active === "audit" ? "block" : "none";
+  if (dBtn) dBtn.classList.toggle("active", active === "disclaimer");
+  if (gBtn) gBtn.classList.toggle("active", active === "glossary");
+  if (aBtn) aBtn.classList.toggle("active", active === "audit");
 }
 
 function openDisclaimerModal(tab = "disclaimer") {
@@ -1183,6 +1296,24 @@ function openStockDrawer(symbol) {
     `;
   }
 
+  // SECTION 1B: Interactive TradingView Chart (placed after Recommendation, zero DB storage)
+  html += `
+    <details id="drawerChartDetails" class="drawer-section" open>
+      <summary class="drawer-chart-summary">
+        <span>Chart (<span id="drawerChartExLabel">${drawerChartExchange}</span>)</span>
+        <span class="chart-header-controls">
+          <span class="chart-mini-toggle">
+            <button type="button" class="chart-ex-btn ${drawerChartExchange === "BSE" ? "active" : ""}" data-ex="BSE" onclick="switchDrawerChartExchange('BSE', event)">BSE</button>
+            <button type="button" class="chart-ex-btn ${drawerChartExchange === "NSE" ? "active" : ""}" data-ex="NSE" onclick="switchDrawerChartExchange('NSE', event)">NSE</button>
+          </span>
+          <button type="button" class="chart-expand-btn" title="Expand chart fullscreen" onclick="openChartExpandModal('${symbol}', event)">⤢ Expand</button>
+        </span>
+      </summary>
+      <div id="drawerTvChartMount" class="tv-chart-wrap"></div>
+      <div class="chart-footnote">Showing BSE feed · For NSE-only stocks, open via the TradingView link below.</div>
+    </details>
+  `;
+
   // SECTION 2: Portfolio Position (when held or previously traded)
   if (snap && snap.hasPosition) {
     const a = snap.active;
@@ -1234,6 +1365,31 @@ function openStockDrawer(symbol) {
       </div>
     ` : "";
 
+    const groupedTx = snap.groupedTransactions || [];
+    const pastTxHtml = groupedTx.length ? `
+      <details class="past-tx-details">
+        <summary>🧾 Past Transactions (${groupedTx.length} grouped · click to open/hide)</summary>
+        <div class="past-tx-wrap">
+          <table class="mini-table past-tx-table">
+            <thead><tr><th>Date</th><th>Type</th><th>Qty</th><th>Avg ₹</th><th>Value ₹</th></tr></thead>
+            <tbody>
+              ${groupedTx.map(t => {
+                const isBuy = t.type === "buy";
+                const fillsTip = t.fills > 1 ? ` title="${t.fills} fills merged"` : "";
+                return `<tr${fillsTip}>
+                  <td>${_fmtDate(t.date)}</td>
+                  <td><span class="${isBuy ? "tx-pill-buy" : "tx-pill-sell"}">${isBuy ? "BUY" : "SELL"}</span></td>
+                  <td>${t.qty}${t.fills > 1 ? ` <span class="tx-fills">(${t.fills})</span>` : ""}</td>
+                  <td>₹${fmtInt(t.avgPrice)}</td>
+                  <td>${_fmtRs(t.totalValue)}</td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    ` : "";
+
     html += `
       <div class="drawer-section">
         <h4>Portfolio Position</h4>
@@ -1243,6 +1399,7 @@ function openStockDrawer(symbol) {
         </div>
         ${activeHtml}
         ${closedHtml}
+        ${pastTxHtml}
       </div>
     `;
   }
@@ -1332,12 +1489,27 @@ function openStockDrawer(symbol) {
   }
   document.getElementById("drawerBackdrop").classList.add("open");
   drawerEl?.classList.add("open");
+  mountTradingViewChart("drawerTvChartMount", symbol, drawerChartExchange, false);
+  const chartDetails = document.getElementById("drawerChartDetails");
+  if (chartDetails) {
+    chartDetails.addEventListener("toggle", () => {
+      if (chartDetails.open) {
+        mountTradingViewChart("drawerTvChartMount", symbol, drawerChartExchange, false);
+      } else {
+        const m = document.getElementById("drawerTvChartMount");
+        if (m) m.innerHTML = "";
+      }
+    });
+  }
 }
 
 function closeStockDrawer(fromPopState = false) {
   const backdrop = document.getElementById("drawerBackdrop");
   const drawer = document.getElementById("stockDrawer");
   const wasOpen = drawer?.classList.contains("open");
+  const tvMount = document.getElementById("drawerTvChartMount");
+  if (tvMount) tvMount.innerHTML = "";
+  closeChartExpandModal();
   backdrop?.classList.remove("open");
   drawer?.classList.remove("open");
   if (document.body.classList.contains("drawer-open")) {
@@ -1396,8 +1568,6 @@ document.addEventListener("DOMContentLoaded", () => {
     recState.search = val;
     if (activeView === "recommendations" && dbLoaded) renderRecommendations();
     if (activeView === "signals" && window.refreshAllSignalsView) {
-      const sigInput = document.getElementById("sigSearchInput");
-      if (sigInput) sigInput.value = val;
       window.refreshAllSignalsView();
     }
     if (activeView === "portfolio" && window.PortfolioEngine) {
@@ -1429,6 +1599,13 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  bindPillGroup("portfolioTimeframeSelector", "data-ptf", val => {
+    if (window.PortfolioEngine) {
+      window.PortfolioEngine.setTimeframe(val);
+      renderPortfolioView();
+    }
+  });
+
   bindPillGroup("portfolioScopeSelector", "data-pscope", val => {
     if (window.PortfolioEngine) {
       window.PortfolioEngine.setScope(val);
@@ -1450,6 +1627,13 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  document.getElementById("portfolioSortSelect")?.addEventListener("change", e => {
+    if (window.PortfolioEngine) {
+      window.PortfolioEngine.setSortBy(e.target.value);
+      renderPortfolioView();
+    }
+  });
+
   window.addEventListener("popstate", () => {
     const d = document.getElementById("stockDrawer");
     if (d && d.classList.contains("open")) {
@@ -1461,6 +1645,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.addEventListener("keydown", e => {
     if (e.key === "Escape") {
+      const exp = document.getElementById("chartExpandModal");
+      if (exp && exp.classList.contains("open")) {
+        closeChartExpandModal();
+        return;
+      }
       const d = document.getElementById("stockDrawer");
       if (d && d.classList.contains("open")) closeStockDrawer();
     }
