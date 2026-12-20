@@ -245,6 +245,36 @@
     }
   }
 
+  function loadBenchmarkSeriesFromDb(db) {
+    try {
+      const res = db.exec(
+        "SELECT DATE(Date) AS dt, Index_Name, Close FROM MARKET_INDEX_HISTORY " +
+        "WHERE Index_Name IN ('Nifty 50', 'Nifty 500') AND Close IS NOT NULL ORDER BY dt ASC;"
+      );
+      if (!res.length || !res[0].values.length) return null;
+      const byDate = {};
+      for (const [dt, name, close] of res[0].values) {
+        if (!dt || close === null || isNaN(Number(close))) continue;
+        if (!byDate[dt]) byDate[dt] = {};
+        byDate[dt][name] = Math.round(Number(close) * 10) / 10;
+      }
+      const dates = Object.keys(byDate).sort();
+      const n50 = [];
+      const n500 = [];
+      let last50 = null;
+      let last500 = null;
+      for (const d of dates) {
+        if (byDate[d]["Nifty 50"] !== undefined) last50 = byDate[d]["Nifty 50"];
+        if (byDate[d]["Nifty 500"] !== undefined) last500 = byDate[d]["Nifty 500"];
+        n50.push(last50);
+        n500.push(last500);
+      }
+      return { dates, "Nifty 50": n50, "Nifty 500": n500 };
+    } catch {
+      return null;
+    }
+  }
+
   async function loadCore() {
     if (cachedCore) return cachedCore;
     if (!corePromise) {
@@ -260,6 +290,7 @@
             perfSummary: unpackTable(json.perfSummary),
             modelAudit: unpackTable(json.modelAudit),
             marketPulse: unpackTable(json.marketPulse),
+            benchmarkSeries: json.benchmarkSeries || null,
           };
           return cachedCore;
         } catch (err) {
@@ -278,6 +309,7 @@
             perfSummary: queryObjects(db, global.QUERY_SIGNAL_PERFORMANCE_SUMMARY),
             modelAudit: queryObjects(db, global.QUERY_MODEL_PERFORMANCE_LOG),
             marketPulse: global.QUERY_MARKET_PULSE ? queryObjects(db, global.QUERY_MARKET_PULSE) : [],
+            benchmarkSeries: loadBenchmarkSeriesFromDb(db),
           };
           return cachedCore;
         }

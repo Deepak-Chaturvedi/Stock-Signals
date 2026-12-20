@@ -40,6 +40,15 @@ from recommendation_engine import (
 DB_PATH = ROOT_DIR / "data" / "stocks.db"
 OUT_DIR = ROOT_DIR / "tests" / "backtests"
 CACHE_GLOB = str(ROOT_DIR / "data" / "backups" / "backfill_cache" / "batch_*.pkl")
+DELIV_PKL = ROOT_DIR / "data" / "backups" / "delivery_signal_features.pkl"
+
+DELIV_FEATURES = [
+    "deliv_pct_z",
+    "deliv_ema20_z",
+    "deliv_ema50_z",
+    "deliv_spike_z",
+    "deliv_5_50_z",
+]
 
 V140_FEATURES = [
     "is_golden_cross",
@@ -90,6 +99,35 @@ def _load_daily_close_panel() -> dict:
     return panel
 
 
+def _zscore_series(s: pd.Series, fill_val: float = 0.0) -> pd.Series:
+    num = pd.to_numeric(s, errors="coerce")
+    mu = num.mean()
+    sd = num.std()
+    if pd.isna(sd) or sd <= 1e-9:
+        return pd.Series(fill_val, index=s.index, dtype=float)
+    return ((num - mu) / sd).fillna(fill_val).clip(-3.0, 3.0)
+
+
+def _bucket_stats(df: pd.DataFrame, col: str, bins: list, labels: list) -> list[dict]:
+    sub = df.dropna(subset=[col, "pnl"]).copy()
+    sub["_bucket"] = pd.cut(pd.to_numeric(sub[col], errors="coerce"), bins=bins, labels=labels, right=False)
+    out = []
+    for lbl in labels:
+        g = sub[sub["_bucket"] == lbl]["pnl"].values
+        if len(g) == 0:
+            continue
+        w, l = g[g > 0], g[g <= 0]
+        pf = round(float(w.sum() / abs(l.sum())) if len(l) and l.sum() != 0 else 2.0, 2)
+        out.append({
+            "bucket": lbl,
+            "n": len(g),
+            "win_pct": round(float(np.mean(g > 0) * 100.0), 1),
+            "exp_pct": round(float(np.mean(g)), 2),
+            "pf": pf,
+        })
+    return out
+
+
 def _run_oos_and_mtm(
     bull_df: pd.DataFrame,
     sym_lookup: dict,
@@ -97,6 +135,8 @@ def _run_oos_and_mtm(
     close_panel: dict,
     feature_subset: list | None = None,
     apply_v141_gates: bool = True,
+    add_delivery_features: bool = False,
+    min_deliv_ema20: float | None = None,
 ) -> dict:
     cfg = HORIZON_CONFIG["6M"]
     sub = bull_df.dropna(subset=["ret_6m"]).sort_values("Signal_date_dt").copy()
@@ -108,6 +148,23 @@ def _run_oos_and_mtm(
     X_all = _extract_feature_matrix(sub, sym_lookup, breadth_s.loc[sub.index], "6M")
     if feature_subset is not None:
         X_all = X_all[feature_subset]
+    if add_delivery_features:
+        # Strictly fit z-score mean/std on training split only (leak-free)
+        split_tmp = int(len(sub) * 0.60)
+        for raw_c, feat_c in (
+            ("Deliv_Pct", "deliv_pct_z"),
+            ("Deliv_EMA20", "deliv_ema20_z"),
+            ("Deliv_EMA50", "deliv_ema50_z"),
+            ("Deliv_Spike", "deliv_spike_z"),
+            ("Deliv_5_50", "deliv_5_50_z"),
+        ):
+            num = pd.to_numeric(sub[raw_c], errors="coerce") if raw_c in sub.columns else pd.Series(np.nan, index=sub.index)
+            tr_num = num.iloc[:split_tmp]
+            mu = float(tr_num.mean()) if tr_num.notna().any() else 0.0
+            sd = float(tr_num.std()) if tr_num.notna().sum() > 1 else 1.0
+            if not np.isfinite(sd) or sd <= 1e-9:
+                sd = 1.0
+            X_all[feat_c] = ((num - mu) / sd).fillna(0.0).clip(-3.0, 3.0)
 
     max_dt = sub["Signal_date_dt"].max()
     age_days = np.maximum(0.0, (max_dt - sub["Signal_date_dt"]).dt.days.values.astype(float))
@@ -126,6 +183,8 @@ def _run_oos_and_mtm(
             (pd.to_numeric(oos_df["Stage2_Trend"], errors="coerce").fillna(0) == 1)
             & (pd.to_numeric(oos_df["Pct_From_52WH"], errors="coerce").fillna(-99) >= -20.0)
         )
+        if min_deliv_ema20 is not None and "Deliv_EMA20" in oos_df.columns:
+            gate_mask = gate_mask & (pd.to_numeric(oos_df["Deliv_EMA20"], errors="coerce").fillna(0) >= min_deliv_ema20)
         gated = oos_df[gate_mask]
     else:
         gated = oos_df
@@ -143,12 +202,23 @@ def _run_oos_and_mtm(
     full_probs = predict_proba_model(wf_model, X_all)
     sub["prob"] = full_probs
     if apply_v141_gates and "Stage2_Trend" in sub.columns:
-        sub["eligible"] = (
+        elig = (
             (pd.to_numeric(sub["Stage2_Trend"], errors="coerce").fillna(0) == 1)
             & (pd.to_numeric(sub["Pct_From_52WH"], errors="coerce").fillna(-99) >= -25.0)
         )
+        if min_deliv_ema20 is not None and "Deliv_EMA20" in sub.columns:
+            elig = elig & (pd.to_numeric(sub["Deliv_EMA20"], errors="coerce").fillna(0) >= min_deliv_ema20)
+        sub["eligible"] = elig
     else:
         sub["eligible"] = True
+
+    deliv_coefs = {}
+    if add_delivery_features and isinstance(wf_model, dict) and "weights" in wf_model:
+        cols = wf_model.get("features", list(X_all.columns))
+        ws = wf_model["weights"]
+        for c, w in zip(cols, ws):
+            if c in DELIV_FEATURES:
+                deliv_coefs[c] = round(float(w), 4)
 
     def _sim_mtm(start_date: str) -> dict:
         cand = sub[(sub["Signal_date_dt"] >= pd.Timestamp(start_date)) & sub["eligible"]].copy()
@@ -249,10 +319,11 @@ def _run_oos_and_mtm(
         "oos_pf": oos_pf,
         "mtm_4y": _sim_mtm("2022-01-01"),
         "mtm_2y": _sim_mtm("2025-01-01"),
+        "deliv_coefs": deliv_coefs,
     }
 
 
-def run_benchmark(label: str = "", compare_v140: bool = True) -> Path:
+def run_benchmark(label: str = "", compare_v140: bool = True, test_delivery: bool = False) -> Path:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     tag, commit = _git_info()
     run_label = label or tag
@@ -282,13 +353,48 @@ def run_benchmark(label: str = "", compare_v140: bool = True) -> Path:
 
     close_panel = _load_daily_close_panel()
 
+    bucket_sections = []
+    deliv_coefs = {}
     results = []
     if compare_v140:
         r140 = _run_oos_and_mtm(bull, sym_lookup, breadth_s, close_panel, feature_subset=V140_FEATURES, apply_v141_gates=False)
         results.append(("v1.4.0-baseline", r140))
 
     r141 = _run_oos_and_mtm(bull, sym_lookup, breadth_s, close_panel, feature_subset=None, apply_v141_gates=True)
-    results.append((run_label, r141))
+    results.append(("v1.4.1-current" if test_delivery else run_label, r141))
+
+    if test_delivery:
+        if not DELIV_PKL.exists():
+            raise FileNotFoundError(f"Delivery features not found: {DELIV_PKL}")
+        ddf = pd.read_pickle(DELIV_PKL)
+        bull_d = bull.merge(ddf, on=["Symbol", "Signal_date_str"], how="left")
+        cov_mat = bull_d.dropna(subset=["ret_6m"])["Deliv_EMA20"].notna().mean() * 100.0
+        print(f"Delivery coverage on matured bullish ret_6m signals: {cov_mat:.1f}%")
+
+        # Empirical 6M bucket analysis on ALL matured bullish signals with delivery data
+        emp = bull_d.dropna(subset=["ret_6m"]).copy()
+        dd_e = pd.to_numeric(emp["ret_6m_dd"], errors="coerce")
+        ret_e = pd.to_numeric(emp["ret_6m"], errors="coerce")
+        emp["pnl"] = np.where(dd_e.notna() & (dd_e <= -HORIZON_CONFIG["6M"]["sl_pct"]), -HORIZON_CONFIG["6M"]["sl_pct"], ret_e) - COST_PCT
+
+        bucket_sections.append(("Deliv_EMA20 (%)", _bucket_stats(emp, "Deliv_EMA20", [0, 30, 45, 60, 101], ["<30%", "30-45%", "45-60%", ">=60%"])))
+        bucket_sections.append(("Deliv_Spike (Today/20d)", _bucket_stats(emp, "Deliv_Spike", [0, 0.85, 1.15, 1.40, 20.0], ["<0.85x", "0.85-1.15x", "1.15-1.40x", ">=1.40x"])))
+        bucket_sections.append(("Deliv_5_50 Trend (5d/50d)", _bucket_stats(emp, "Deliv_5_50", [0, 0.95, 1.05, 10.0], ["<0.95 falling", "0.95-1.05 flat", ">=1.05 rising"])))
+
+        r_deliv = _run_oos_and_mtm(
+            bull_d, sym_lookup, breadth_s, close_panel,
+            feature_subset=None, apply_v141_gates=True,
+            add_delivery_features=True, min_deliv_ema20=None,
+        )
+        deliv_coefs = r_deliv.get("deliv_coefs", {})
+        results.append(("v1.4.5-deliv-ml", r_deliv))
+
+        r_deliv_g = _run_oos_and_mtm(
+            bull_d, sym_lookup, breadth_s, close_panel,
+            feature_subset=None, apply_v141_gates=True,
+            add_delivery_features=True, min_deliv_ema20=30.0,
+        )
+        results.append(("v1.4.5-deliv-ml+gate30", r_deliv_g))
 
     md_path = OUT_DIR / f"backtest_{run_label}_{today}.md"
     lines = [
@@ -324,6 +430,18 @@ def run_benchmark(label: str = "", compare_v140: bool = True) -> Path:
                 m2["tot_ret"], m2["cagr"], m2["pf"], m2["max_dd"],
             ])
 
+    if bucket_sections:
+        lines += ["", "## Empirical 6M Delivery % Buckets (Matured Bullish Signals, Net of 0.40% Cost)"]
+        for title, rows in bucket_sections:
+            lines += [f"", f"### {title}", "| Bucket | n | Win % | Net Exp % | PF |", "|---|---:|---:|---:|---:|"]
+            for b in rows:
+                lines.append(f"| {b['bucket']} | {b['n']} | {b['win_pct']}% | {b['exp_pct']:+.2f}% | {b['pf']} |")
+
+    if deliv_coefs:
+        lines += ["", "## Learned Logistic Coefficients (Standardized Delivery Features)", "| Feature | Weight |", "|---|---:|"]
+        for k, v in deliv_coefs.items():
+            lines.append(f"| `{k}` | {v:+.4f} |")
+
     if not audit_df.empty:
         lines += ["", "## Production DB Walk-Forward Audit (`MODEL_PERFORMANCE_LOG`)", "| Horizon | Tier | OOS n | Win % | Net Exp % | PF |", "|---|---|---:|---:|---:|---:|"]
         for _, r in audit_df.iterrows():
@@ -339,5 +457,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--label", default="v1.4.1", help="Version label for report filename")
     parser.add_argument("--no-compare-v140", action="store_true", help="Skip v1.4.0 baseline comparison")
+    parser.add_argument("--test-delivery", action="store_true", help="Include 2022-2026 NSE delivery EMA experiment")
     args = parser.parse_args()
-    run_benchmark(label=args.label, compare_v140=not args.no_compare_v140)
+    run_benchmark(label=args.label, compare_v140=not args.no_compare_v140, test_delivery=args.test_delivery)

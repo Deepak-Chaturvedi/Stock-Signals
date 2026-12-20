@@ -13,6 +13,8 @@ let cachedRecommendations = [];
 let cachedPerfSummary = [];
 let cachedModelAudit = [];
 let cachedMarketPulse = [];
+let cachedBenchmarkSeries = null;
+let cachedLastUpdated = null;
 let cachedPriceMap = {};
 let cachedKiteMap = {};
 let drawerCurrentSymbol = null;
@@ -298,6 +300,8 @@ async function loadRecommendationsFromDB() {
   cachedPerfSummary = core.perfSummary || [];
   cachedModelAudit = core.modelAudit || [];
   cachedMarketPulse = core.marketPulse || [];
+  cachedBenchmarkSeries = core.benchmarkSeries || null;
+  cachedLastUpdated = core.lastUpdated || null;
   cachedKiteMap = core.kiteTokens || {};
   _renderLastUpdatedPill(core.lastUpdated);
   dbLoaded = true;
@@ -309,28 +313,51 @@ async function loadRecommendationsFromDB() {
   if (activeView === "portfolio") renderPortfolioView();
 }
 
+function _getMarketMoodInfo() {
+  if (!cachedRecommendations.length) return null;
+  const sample = cachedRecommendations[0];
+  const regime = sample.Market_Breadth_Regime || "NEUTRAL";
+  const wr = sample.Breadth_WR_1M_Pct != null ? fmtPct(sample.Breadth_WR_1M_Pct) : "N/A";
+  const cls = regime === "HOT" ? "regime-hot" : (regime === "COLD" ? "regime-cold" : "regime-neutral");
+  const moodWord = regime === "HOT" ? "Strong" : (regime === "COLD" ? "Weak" : "Mixed");
+  const desc = regime === "HOT"
+    ? `${wr} of last month's signals are in profit. Favorable environment for 1M, 3M, and 6M trades.`
+    : (regime === "COLD"
+      ? `Only ${wr} of last month's signals are in profit. Short-term trades (1M) are risky right now; focus on 6-month Accumulation setups or hold cash.`
+      : `${wr} of last month's signals are in profit. Be selective, buy ≤6% above 20 EMA, and follow Trailing Stops.`);
+  return { regime, wr, cls, moodWord, desc };
+}
+
 function renderMarketPulsePanel() {
   const panel = document.getElementById("marketPulsePanel");
   if (!panel) return;
-  if (!cachedMarketPulse || !cachedMarketPulse.length) {
+  const mood = _getMarketMoodInfo();
+  const hasPulse = Boolean(cachedMarketPulse && cachedMarketPulse.length);
+  if (!mood && !hasPulse) {
     panel.style.display = "none";
     return;
   }
 
-  const caps = cachedMarketPulse.filter(m => m.Category === "BROAD" || m.Category === "CAP_TIER");
-  const sectors = cachedMarketPulse.filter(m => m.Category === "SECTOR");
+  const wasOpen = panel.hasAttribute("open");
+  const caps = hasPulse ? cachedMarketPulse.filter(m => m.Category === "BROAD" || m.Category === "CAP_TIER") : [];
+  const sectors = hasPulse ? cachedMarketPulse.filter(m => m.Category === "SECTOR") : [];
   const leanSectors = sectors.filter(s => s.Verdict === "Lean In");
   const avoidSectors = sectors.filter(s => s.Verdict === "Avoid");
 
   const n500 = caps.find(c => c.Index_Name === "Nifty 500") || caps[0];
-  const n500Summary = n500 ? `Nifty 500: ${n500.Trend || "-"} (${fmtPct(n500.Ret_1M_Pct, true)} 1M)` : "Market Pulse";
   const leanStr = leanSectors.length ? leanSectors.slice(0, 3).map(s => s.Index_Name.replace("Nifty ", "")).join(", ") : "None";
-
   const vCls = v => (v === "Lean In" ? "pulse-lean" : (v === "Avoid" ? "pulse-avoid" : "pulse-neutral"));
 
-  panel.style.display = "block";
-  panel.innerHTML = `
-    <summary>📡 Market Pulse — <strong>${n500Summary}</strong> · Lean In: <span class="positive">${leanStr}</span></summary>
+  const sumParts = [];
+  if (mood) sumParts.push(`Mood: <strong>${mood.moodWord}</strong> (${mood.wr})`);
+  if (n500) sumParts.push(`Nifty 500: <strong>${n500.Trend || "-"} (${fmtPct(n500.Ret_1M_Pct, true)} 1M)</strong>`);
+  if (sectors.length) sumParts.push(`Lean In: <span class="positive">${leanStr}</span>`);
+
+  const moodHtml = mood
+    ? `<div class="regime-banner mood-inline-banner ${mood.cls}"><strong>Market Mood: ${mood.moodWord}</strong> — ${mood.desc}</div>`
+    : "";
+
+  const pulseHtml = hasPulse ? `
     <div class="market-pulse-caps">
       ${caps.map(c => `
         <div class="pulse-cap-card">
@@ -359,34 +386,24 @@ function renderMarketPulsePanel() {
           : `<span style="font-size:11.5px;color:var(--text-secondary);">No lagging sectors flagged</span>`}
       </div>
     ` : ""}
+  ` : "";
+
+  panel.style.display = "block";
+  panel.innerHTML = `
+    <summary>📡 ${sumParts.join(" · ")}</summary>
+    ${moodHtml}
+    ${pulseHtml}
   `;
+  if (wasOpen) panel.setAttribute("open", "");
+  else panel.removeAttribute("open");
 }
 
 function renderRegimeBanner() {
-  const banner = document.getElementById("regimeBanner");
   const headerPill = document.getElementById("headerRegimePill");
-  if (!cachedRecommendations.length) {
-    if (banner) banner.textContent = "No recommendation data available.";
-    return;
-  }
-  const sample = cachedRecommendations[0];
-  const regime = sample.Market_Breadth_Regime || "NEUTRAL";
-  const wr = sample.Breadth_WR_1M_Pct != null ? fmtPct(sample.Breadth_WR_1M_Pct) : "N/A";
-  const cls = regime === "HOT" ? "regime-hot" : (regime === "COLD" ? "regime-cold" : "regime-neutral");
-  const moodWord = regime === "HOT" ? "Strong" : (regime === "COLD" ? "Weak" : "Mixed");
-  const desc = regime === "HOT"
-    ? `${wr} of last month's signals are in profit. Favorable environment for 1M, 3M, and 6M trades.`
-    : (regime === "COLD"
-      ? `Only ${wr} of last month's signals are in profit. Short-term trades (1M) are risky right now; focus on 6-month Accumulation setups or hold cash.`
-      : `${wr} of last month's signals are in profit. Be selective, buy ≤6% above 20 EMA, and follow Trailing Stops.`);
-
-  if (banner) {
-    banner.className = `regime-banner ${cls}`;
-    banner.innerHTML = `<strong>Market Mood: ${moodWord}</strong> — ${desc}`;
-  }
-  if (headerPill) {
-    headerPill.className = `regime-pill ${cls}`;
-    headerPill.textContent = `Market: ${moodWord} (${wr} winners)`;
+  const mood = _getMarketMoodInfo();
+  if (headerPill && mood) {
+    headerPill.className = `regime-pill ${mood.cls}`;
+    headerPill.textContent = `Market: ${mood.moodWord} (${mood.wr} winners)`;
   }
 }
 
@@ -787,7 +804,14 @@ function renderRecommendations() {
 
 function renderPortfolioView() {
   if (window.PortfolioEngine) {
-    window.PortfolioEngine.renderPortfolioView(cachedRecommendations, cachedPriceMap, cachedMarketPulse, cachedPerfSummary);
+    window.PortfolioEngine.renderPortfolioView(
+      cachedRecommendations,
+      cachedPriceMap,
+      cachedMarketPulse,
+      cachedPerfSummary,
+      cachedBenchmarkSeries,
+      cachedLastUpdated
+    );
   }
 }
 
@@ -963,8 +987,30 @@ function _buildTechnicalHealthHtml(rec) {
     const vcr = Number(rec.VCR_10_50);
     const cls = vcr <= 0.85 ? "positive" : (vcr > 1.1 ? "amber-txt" : "");
     const tag = vcr <= 0.85 ? "Tight" : (vcr > 1.1 ? "Loose" : "Normal");
-    const delivStr = rec.Delivery_Pct !== null && rec.Delivery_Pct !== undefined ? ` · Deliv ${Number(rec.Delivery_Pct).toFixed(0)}%` : "";
-    cells.push(`<div class="tech-cell"><div class="tech-cell-label">Base VCR (10/50)</div><div class="tech-cell-val ${cls}">${vcr.toFixed(2)} · ${tag}${delivStr}</div></div>`);
+    cells.push(`<div class="tech-cell"><div class="tech-cell-label">Base VCR (10/50)</div><div class="tech-cell-val ${cls}">${vcr.toFixed(2)} · ${tag}</div></div>`);
+  }
+  if (rec.Delivery_Pct !== null && rec.Delivery_Pct !== undefined) {
+    const dToday = Number(rec.Delivery_Pct);
+    const d5 = rec.Deliv_EMA5 !== null && rec.Deliv_EMA5 !== undefined ? Number(rec.Deliv_EMA5) : null;
+    const d20 = rec.Deliv_EMA20 !== null && rec.Deliv_EMA20 !== undefined ? Number(rec.Deliv_EMA20) : null;
+    const d50 = rec.Deliv_EMA50 !== null && rec.Deliv_EMA50 !== undefined ? Number(rec.Deliv_EMA50) : null;
+    const retNum = rec["Return %"] !== null && rec["Return %"] !== undefined ? Number(rec["Return %"]) : 0;
+    const rising = d5 !== null && d50 !== null && d5 >= d50 * 1.05;
+    const fading = d5 !== null && d50 !== null && d5 < d50 * 0.95;
+    let tag = "Steady";
+    let cls = "";
+    if (d20 !== null && d20 < 30) { tag = "Low Churn"; cls = "negative"; }
+    else if (((d20 !== null && d20 >= 45) || dToday >= 50) && retNum < -2) { tag = "Dist?"; cls = "amber-txt"; }
+    else if (d20 !== null && d20 >= 45 && rising) { tag = "Strong ↑"; cls = "positive"; }
+    else if (d20 !== null && d20 >= 45) { tag = "Strong"; cls = "positive"; }
+    else if (rising) { tag = "Rising ↑"; cls = "positive"; }
+    else if (fading) { tag = "Fading ↓"; cls = ""; }
+    const emaParts = [];
+    if (d5 !== null) emaParts.push(`5d ${d5.toFixed(0)}%`);
+    if (d20 !== null) emaParts.push(`20d ${d20.toFixed(0)}%`);
+    if (d50 !== null) emaParts.push(`50d ${d50.toFixed(0)}%`);
+    const subLine = emaParts.length ? `<div class="tech-cell-sub">${emaParts.join(" · ")}</div>` : "";
+    cells.push(`<div class="tech-cell"><div class="tech-cell-label">Delivery %</div><div class="tech-cell-val ${cls}">${dToday.toFixed(0)}% · ${tag}</div>${subLine}</div>`);
   }
 
   if (!cells.length) return "";
@@ -1351,8 +1397,9 @@ function openStockDrawer(symbol) {
           </div>
           <div style="font-size:12px;color:var(--text-primary);">${a.ExecHint}</div>
         </div>
-        <div class="card-metrics" style="margin-top:8px;">
+        <div class="drawer-pos-metrics">
           <div><div class="card-metric-label">Qty @ Avg</div><strong>${a.Qty} @ ₹${fmtInt(a.AvgBuy)}</strong></div>
+          <div><div class="card-metric-label">Invested</div><strong>${_fmtRs(a.Invested)}</strong>${a.HasLtp ? `<div class="metric-sub">Value ${_fmtRs(a.CurrentValue)}</div>` : ""}</div>
           <div><div class="card-metric-label">Now ${ltpTag ? `(${ltpTag})` : ""}</div><strong>${a.HasLtp ? _fmtRs(a.CurrentPrice) : '<span style="color:var(--text-secondary)">No LTP</span>'}</strong></div>
           <div><div class="card-metric-label">Unreal P&amp;L</div><strong class="${a.PnlRs === null ? "" : (a.PnlRs >= 0 ? "positive" : "negative")}">${a.PnlRs !== null ? `${_fmtSignedRs(a.PnlRs)} (${fmtPct(a.PnlPct, true)})` : "-"}</strong></div>
         </div>
@@ -1645,13 +1692,6 @@ document.addEventListener("DOMContentLoaded", () => {
   bindPillGroup("portfolioViewToggle", "data-viewmode", val => {
     if (window.PortfolioEngine) {
       window.PortfolioEngine.setViewMode(val);
-      renderPortfolioView();
-    }
-  });
-
-  document.getElementById("portfolioSortSelect")?.addEventListener("change", e => {
-    if (window.PortfolioEngine) {
-      window.PortfolioEngine.setSortBy(e.target.value);
       renderPortfolioView();
     }
   });

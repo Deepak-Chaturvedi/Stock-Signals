@@ -18,7 +18,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=26" />
+  <link rel="stylesheet" href="style.css?v=30" />
 </head>
 
 <body>
@@ -58,10 +58,6 @@
          ===================================================== -->
     <section id="recommendationsView" class="view-section">
       <div id="recKpiStrip" class="kpi-grid"></div>
-
-      <div id="regimeBanner" class="regime-banner regime-neutral">
-        Loading market breadth regime…
-      </div>
 
       <details id="marketPulsePanel" class="guide-panel market-pulse-panel" style="display:none;"></details>
 
@@ -174,15 +170,29 @@
          VIEW 3: MY PORTFOLIO (100% BROWSER-LOCAL, ZERO PRELOAD)
          ===================================================== -->
     <section id="portfolioView" class="view-section" style="display:none;">
-      <div class="portfolio-bar portfolio-bar-compact">
-        <div class="portfolio-info" style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
-          <span>🔒 <strong>Private</strong> <span id="portfolioStatus">No CSV uploaded yet.</span></span>
+      <div id="portfolioKpis" class="kpi-grid" style="display:none;"></div>
+
+      <details id="portfolioInsightsPanel" class="guide-panel portfolio-insights-panel" style="display:none;"></details>
+
+      <div id="portfolioTimeframeBar" class="toolbar-panel portfolio-top-controls" style="margin-bottom:8px;">
+        <div id="portfolioTimeframeGroup" class="control-group" style="display:none;">
+          <span class="control-label">Timeframe</span>
+          <div id="portfolioTimeframeSelector" class="pill-group">
+            <button data-ptf="ALL" class="active">All Time</button>
+            <button data-ptf="CUR_FY">Current FY</button>
+            <button data-ptf="PREV_FY">Prev FY</button>
+            <button data-ptf="1Y">1Y</button>
+            <button data-ptf="YTD">YTD</button>
+            <button data-ptf="6M">6M</button>
+            <button data-ptf="3M">3M</button>
+            <button data-ptf="1M">1M</button>
+          </div>
+        </div>
+        <div class="portfolio-actions portfolio-actions-compact">
           <label class="cap-inline">
             <span>Capital ₹</span>
             <input id="portfolioCapitalInput" type="text" inputmode="numeric" value="50,00,000" />
           </label>
-        </div>
-        <div class="portfolio-actions">
           <label class="upload-btn">
             Upload CSV
             <input type="file" id="portfolioFileInput" accept=".csv" multiple style="display:none;" />
@@ -207,25 +217,6 @@
         </form>
       </div>
 
-      <details id="portfolioUrgentStrip" class="urgent-strip guide-panel" style="display:none;"></details>
-      <div id="portfolioTimeframeBar" class="toolbar-panel" style="display:none;margin-bottom:8px;">
-        <div class="control-group">
-          <span class="control-label">Timeframe</span>
-          <div id="portfolioTimeframeSelector" class="pill-group">
-            <button data-ptf="ALL" class="active">All Time</button>
-            <button data-ptf="CUR_FY">Current FY</button>
-            <button data-ptf="PREV_FY">Prev FY</button>
-            <button data-ptf="1Y">1Y</button>
-            <button data-ptf="YTD">YTD</button>
-            <button data-ptf="6M">6M</button>
-            <button data-ptf="3M">3M</button>
-            <button data-ptf="1M">1M</button>
-          </div>
-        </div>
-      </div>
-      <div id="portfolioKpis" class="kpi-grid" style="display:none;"></div>
-      <details id="portfolioOutlookPanel" class="guide-panel" style="display:none;" open></details>
-
       <div class="toolbar-panel">
         <div class="control-group">
           <span class="control-label">Show</span>
@@ -246,16 +237,6 @@
             <button data-paction="HOLD">Hold</button>
           </div>
         </div>
-        <div class="control-group">
-          <span class="control-label">Sort</span>
-          <select id="portfolioSortSelect" class="portfolio-sort-select" aria-label="Sort portfolio">
-            <option value="DEFAULT">Default</option>
-            <option value="NEWEST">Latest Bought</option>
-            <option value="OLDEST">Oldest Bought</option>
-            <option value="PNL_PCT">P&amp;L % (High → Low)</option>
-            <option value="PNL_RS">P&amp;L ₹ (High → Low)</option>
-          </select>
-        </div>
         <div class="control-group view-mode-group">
           <span class="control-label">View</span>
           <div id="portfolioViewToggle" class="pill-group">
@@ -267,7 +248,6 @@
       </div>
 
       <div id="unmatchedSellsNotice" class="regime-banner regime-cold" style="display:none;"></div>
-      <details id="portfolioForensicsPanel" class="guide-panel" style="display:none;"></details>
 
       <div id="portfolioEmptyState" class="empty-portfolio-card">
         <h3>Your Portfolio Execution Command Center</h3>
@@ -421,7 +401,7 @@
               <dt>RSI (14 / 21 / 50)</dt><dd>Wilder&rsquo;s Relative Strength Index (0&ndash;100). <code>RSI 21 &le; EMA 21</code> spots healthy pullbacks; <code>RSI 50 &ge; 50</code> confirms long-term bullish momentum.</dd>
               <dt>CMF (14 / 60)</dt><dd>Chaikin Money Flow (-1 to +1) over 14 or 60 days; positive values indicate sustained buying pressure near candle closes.</dd>
               <dt>Up/Down Vol &amp; Eff (20d)</dt><dd><code>UD_Vol_50</code> = up-day vs. down-day volume ratio (&ge;1.5 bullish). <code>Eff_20</code> = net 20d move &divide; total daily path (clean trend vs. chop).</dd>
-              <dt>Deliv %</dt><dd>NSE deliverable quantity % (from NSE MTO report when available; &ge;50% signals real investor delivery rather than intraday churn).</dd>
+              <dt>Deliv % (5d / 20d / 50d EMA)</dt><dd>Tie-breaker only (not in ML weights): prefer <code>20d &ge; 45%</code> &amp; rising <code>5d &gt; 50d</code>; be cautious on <code>&lt; 30%</code> churn.</dd>
             </dl>
           </div>
 
@@ -447,6 +427,8 @@
               <dt>Hold</dt><dd>No action needed &mdash; keep GTT Stop-Loss active and let the trend work.</dd>
               <dt>Pilot &amp; Pyramiding</dt><dd>Start with a ₹50K pilot (~0.1% / ₹5,000 max risk per trade at -10% SL), then add ₹50K&ndash;₹1L in up to 2 staged pyramids (3 buys max) as the trade proves itself.</dd>
               <dt>Portfolio Outlook (1M/3M/6M)</dt><dd>Projected Bear / Base / Bull portfolio range over 1M, 3M, and 6M using each holding&rsquo;s model score, expected net return, and Market Mood.</dd>
+              <dt>XIRR</dt><dd>Extended Internal Rate of Return &mdash; your true annualized return accounting for the exact dates and rupee sizes of every buy, sell, and dividend.</dd>
+              <dt>Benchmark Alpha (PME)</dt><dd>Lot-matched Public Market Equivalent comparison: invests the exact same rupee amount into Nifty 500 or Nifty 50 on every buy date and redeems on every sell date. <code>Alpha = Portfolio XIRR &minus; Benchmark XIRR</code>.</dd>
               <dt>Survival Cushion</dt><dd>Number of consecutive full stop-losses your max-loss/trade rule absorbs before a -10% portfolio drawdown.</dd>
             </dl>
           </div>
@@ -537,11 +519,11 @@
   </div>
 
   <!-- Scripts -->
-  <script src="queries.js?v=10"></script>
-  <script src="db.js?v=3"></script>
-  <script src="portfolio.js?v=20"></script>
+  <script src="queries.js?v=11"></script>
+  <script src="db.js?v=4"></script>
+  <script src="portfolio.js?v=23"></script>
   <script src="script.js?v=11"></script>
-  <script src="recommendations.js?v=48"></script>
+  <script src="recommendations.js?v=52"></script>
 
 </body>
 </html>

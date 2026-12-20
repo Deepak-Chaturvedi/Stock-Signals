@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.5] - 2026-12-20
+
+### Added
+- **Portfolio XIRR & Benchmark Comparison (`vs. Nifty 500` & `vs. Nifty 50`):** Added exact hybrid Newton-Raphson/bisection `computeXIRR` (with `<15d` guard) and lot-matched Public Market Equivalent (PME) `computeBenchmarkComparison` across all timeframes in `docs/portfolio.js`, powered by 1,473 trading days of forward-filled `benchmarkSeries` (`2021–2026`) in `docs/data/web_core.json` (exported by `src/export_web_data.py` with SQLite fallback in `docs/db.js`).
+- **Rolling NSE Delivery % EMAs (`5d / 20d / 50d`) Tie-Breaker:** Added zero-bloat rolling delivery EMA tracking and idempotent daily incremental updates in `src/get_stocks_data.py`, one-time archive bootstrapper `src/backfill_delivery_ema.py`, signal-day delivery stamping in `src/signal_returns.py`, and a concise tie-breaker display (`Strong ↑`, `Strong`, `Rising ↑`, `Steady`, `Fading ↓`, `Dist?`, `Low Churn`) in the Stock Detail Drawer (`docs/recommendations.js`). ML scoring weights remain untouched after 2022–2026 walk-forward backtesting via `src/backtest_delivery_experiment.py` and `src/run_backtest_benchmark.py --test-delivery`.
+- **Total Invested in Stock Detail Drawer (`docs/recommendations.js`, `docs/style.css`):** Upgraded the Portfolio Position section to a clean 2×2 `.drawer-pos-metrics` grid showing `Qty @ Avg`, `Invested` (with current `Value`), `Now`, and `Unreal P&L`.
+- **Zero-Loss SQLite Optimizer (`src/optimize_db.py`, `src/signal_returns.py`):** Shrunk `data/stocks.db` from **30.90 MB → 21.77 MB (-29.5%)** by dropping 42 strictly derivable/duplicate fixed-horizon columns from `SIGNAL_RETURNS` (20,548 rows preserved; spot-checked max derivable diff `0.0047%`) and deduplicating `STOCK_DETAILS` per `(ISIN_NUMBER, SYMBOL, EXCHANGE)` (`14,385 → 5,610` rows) with `PRAGMA integrity_check: ok`.
+- **Unit Tests (`tests/test_delivery_and_export.py`):** Added tests covering NSE MTO parsing, idempotent delivery EMAs, clean `SIGNAL_RETURNS` schema, and `benchmarkSeries` web export.
+
+### Changed
+- **Compact & Consistent Top Layouts (`docs/index.html`, `docs/portfolio.js`, `docs/recommendations.js`, `docs/style.css`):**
+  - **My Portfolio:** Moved the 5 KPI cards to the very top (folding `🔒 Private · active · sold` counts into KPI subtitles), combined `Action Needed Today`, `Performance vs. Benchmark`, `Expected Portfolio Outlook`, and `Sold-Off Performance` into one collapsed-by-default `📊 Portfolio Insights & Actions` panel, merged `Timeframe` + `Capital ₹` + `Upload CSV / Backup / Restore / + Add / Clear` into one compact toolbar row, and removed the redundant `Sort` dropdown.
+  - **Recommendations:** Combined `Market Mood` and `Market Pulse` into one collapsed-by-default `📡 Mood & Pulse` bar with full details on expand.
+- **Docs & Repo Hygiene:** Refreshed `README.md` for v1.4.x, updated stale `2W`/`2024+` docstrings in `src/recommendation_engine.py` and `src/accumulation_signal.py`, added `docs/*PLAN*.md` and `docs/FUTURE_REQUIREMENTS.md` to `.gitignore` (untracked via `git rm --cached`, local copies preserved), and bumped cache versions (`style.css?v=30`, `db.js?v=4`, `queries.js?v=11`, `portfolio.js?v=23`, `recommendations.js?v=52`, `sw.js` → `stock-signals-ui-v27`).
+
 ## [1.4.4] - 2026-12-19
 
 ### Fixed

@@ -1,9 +1,9 @@
 # src/recommendation_engine.py
 """
-Self-Learning Multi-Horizon Stock Recommendation Engine (v3)
-============================================================
-- Trains per-horizon (2W / 1M / 3M) L2-regularized logistic regression models
-  with exponential time-decay weighting (half-life = 180 days) on 2024+
+Self-Learning Multi-Horizon Stock Recommendation Engine (v1.4)
+==============================================================
+- Trains per-horizon (1M / 3M / 6M) L2-regularized logistic regression models
+  with exponential time-decay weighting (half-life = 180 days) on 2022+
   matured SIGNAL_RETURNS outcomes.
 - Strictly leak-free: blacklists post-signal overwritten columns (upFrom52wlow,
   currentPrice) and computes symbol track records only from strictly matured
@@ -581,7 +581,7 @@ def _compute_breadth_series_for_df(sr_df):
 
 def _train_and_audit_horizons(sr_df, acc_f, ema_f, sym_lookup):
     """
-    Train per-horizon self-learning models on matured 2024+ bullish signals
+    Train per-horizon self-learning models on matured 2022+ bullish signals
     and run out-of-sample walk-forward validation (60% train / 40% test).
     Auto-calibrates the STRONG BUY threshold per horizon from OOS Profit Factor.
     """
@@ -915,6 +915,10 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             ("UD_Vol_50", "Live_UD_Vol_50"),
             ("Eff_20", "Live_Eff_20"),
             ("Delivery_Pct", "Delivery_Pct"),
+            ("Deliv_EMA5", "Deliv_EMA5"),
+            ("Deliv_EMA20", "Deliv_EMA20"),
+            ("Deliv_EMA50", "Deliv_EMA50"),
+            ("Deliv_Spike", "Deliv_Spike"),
         ]
         extra_p_cols = []
         for db_c, alias_c in live_col_map:
@@ -1108,7 +1112,7 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             is_low_liq = bool(pd.notna(dv_value) and dv_value < 2.5e6)
             liq_pen = 8.0 if is_low_liq else 0.0
 
-            # Recent 2W money flow guard: penalize Accumulation signals whose CMF_14 turned negative
+            # Recent 14d money flow guard: penalize Accumulation signals whose CMF_14 turned negative
             cmf14_val = pd.to_numeric(r.get("CMF_14"), errors="coerce")
             has_neg_flow = bool("Accumulation" in st and pd.notna(cmf14_val) and cmf14_val < 0.0)
             flow_pen = 12.0 if has_neg_flow else 0.0
@@ -1157,6 +1161,10 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             live_ad_ok = pd.to_numeric(r.get("Live_AD_OK"), errors="coerce")
             live_ad_rising = pd.to_numeric(r.get("Live_AD_Rising_20d"), errors="coerce")
             deliv_pct = pd.to_numeric(r.get("Delivery_Pct"), errors="coerce")
+            deliv_ema5 = pd.to_numeric(r.get("Deliv_EMA5"), errors="coerce")
+            deliv_ema20 = pd.to_numeric(r.get("Deliv_EMA20"), errors="coerce")
+            deliv_ema50 = pd.to_numeric(r.get("Deliv_EMA50"), errors="coerce")
+            deliv_spike = pd.to_numeric(r.get("Deliv_Spike"), errors="coerce")
 
             live_struct_adj = 0.0
             if pd.notna(live_stage2):
@@ -1310,7 +1318,7 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                     size_h = "Half (Low Liq)"
                 if has_neg_flow and action_h == "STRONG BUY":
                     action_h = "BUY"
-                    size_h = "Half (Weak 2W Flow)"
+                    size_h = "Half (Weak 14d Flow)"
 
                 per_h[h_key] = {
                     "score": score_h,
@@ -1390,6 +1398,10 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 "Live_RSI50": None if pd.isna(live_rsi50) else round(float(live_rsi50), 1),
                 "AD_Trend_Up": None if pd.isna(live_ad_rising) else int(live_ad_rising),
                 "Delivery_Pct": None if pd.isna(deliv_pct) else round(float(deliv_pct), 1),
+                "Deliv_EMA5": None if pd.isna(deliv_ema5) else round(float(deliv_ema5), 1),
+                "Deliv_EMA20": None if pd.isna(deliv_ema20) else round(float(deliv_ema20), 1),
+                "Deliv_EMA50": None if pd.isna(deliv_ema50) else round(float(deliv_ema50), 1),
+                "Deliv_Spike": None if pd.isna(deliv_spike) else round(float(deliv_spike), 2),
                 "Archetype_Match": archetype_match,
                 # Backwards-compatible summary fields
                 "Hist_Win_Rate_1M_Pct": h_stats_st["win_rate_1m"],

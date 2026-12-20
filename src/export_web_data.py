@@ -174,6 +174,67 @@ ORDER BY DATE(A.Signal_date) DESC, A.Signal_Rank ASC
 """
 
 
+def _build_recommendations_query(cur: sqlite3.Cursor) -> str:
+    cols = {
+        r[1]
+        for r in cur.execute("PRAGMA table_info(SIGNAL_RECOMMENDATIONS)").fetchall()
+    }
+    deliv_selects = []
+    for dcol in ("Deliv_EMA5", "Deliv_EMA20", "Deliv_EMA50", "Deliv_Spike"):
+        if not cols or dcol in cols:
+            deliv_selects.append(f"  {dcol},")
+        else:
+            deliv_selects.append(f"  NULL AS {dcol},")
+    return QUERY_RECOMMENDATIONS.replace(
+        "  Delivery_Pct,\n",
+        "  Delivery_Pct,\n" + "\n".join(deliv_selects) + "\n",
+    )
+
+
+def _load_benchmark_series(cur: sqlite3.Cursor) -> dict | None:
+    """Load forward-filled daily closes for Nifty 50 and Nifty 500 from MARKET_INDEX_HISTORY."""
+    try:
+        rows = cur.execute(
+            """
+            SELECT DATE(Date) AS dt, Index_Name, Close
+            FROM MARKET_INDEX_HISTORY
+            WHERE Index_Name IN ('Nifty 50', 'Nifty 500') AND Close IS NOT NULL
+            ORDER BY dt ASC
+            """
+        ).fetchall()
+    except sqlite3.Error as exc:
+        print(f"Warning: MARKET_INDEX_HISTORY benchmarkSeries skipped ({exc})")
+        return None
+    if not rows:
+        return None
+
+    by_date: dict[str, dict[str, float]] = {}
+    for dt, name, close in rows:
+        if not dt or close is None:
+            continue
+        by_date.setdefault(str(dt), {})[str(name)] = round(float(close), 1)
+
+    dates = sorted(by_date.keys())
+    n50_list: list[float | None] = []
+    n500_list: list[float | None] = []
+    last50: float | None = None
+    last500: float | None = None
+    for d in dates:
+        rec = by_date[d]
+        if "Nifty 50" in rec:
+            last50 = rec["Nifty 50"]
+        if "Nifty 500" in rec:
+            last500 = rec["Nifty 500"]
+        n50_list.append(last50)
+        n500_list.append(last500)
+
+    return {
+        "dates": dates,
+        "Nifty 50": n50_list,
+        "Nifty 500": n500_list,
+    }
+
+
 def _pack_query(cur: sqlite3.Cursor, sql: str) -> dict:
     try:
         cur.execute(sql)
@@ -238,10 +299,11 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         except sqlite3.Error as exc:
             print(f"Warning: KITE_TOKENS skipped ({exc})")
 
-        recs = _pack_query(cur, QUERY_RECOMMENDATIONS)
+        recs = _pack_query(cur, _build_recommendations_query(cur))
         perf_summary = _pack_query(cur, QUERY_SIGNAL_PERFORMANCE_SUMMARY)
         model_audit = _pack_query(cur, QUERY_MODEL_PERFORMANCE_LOG)
         market_pulse = _pack_query(cur, QUERY_MARKET_PULSE)
+        benchmark_series = _load_benchmark_series(cur)
         signals = _pack_query(cur, QUERY_SIGNAL_ACCUMULATION_2025)
     finally:
         conn.close()
@@ -258,6 +320,7 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         "perfSummary": perf_summary,
         "modelAudit": model_audit,
         "marketPulse": market_pulse,
+        "benchmarkSeries": benchmark_series,
     }
     signals_payload = {
         "version": 1,
