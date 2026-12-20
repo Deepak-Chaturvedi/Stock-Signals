@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.7] - 2026-12-20
+
+### Added
+- **Bounded Sector Pulse Score Nudge (`src/recommendation_engine.py`, `src/run_backtest_benchmark.py`, `tests/test_recommendation_engine.py`):** Promoted the backtest-proven `sec-weight-asym` adjustment into `live_struct_adj` (`+4` for `Lean In`, `+6` for `Lean In` with `0% <= 3M RS <= +5%`, `0` for `Neutral`/unmapped, `-6` for `Avoid`) reading `STOCK_DETAILS.PULSE_INDEX` and `MARKET_PULSE`, with concise `Sector:` notes in `Rationale` and the 25 ML `FEATURE_COLS` kept untouched. Backtested across 2022–2026 via `--test-sector-weights` (4Y MTM `+24.6% → +32.1%`, MaxDD `-4.7% → -4.5%`; 2Y choppy MTM `+7.7% → +10.6%`, PF `1.41 → 2.06`). Added unit test `test_sector_pulse_nudge_and_feature_cols_unchanged`.
+- **All Signals `Sector` Column (`docs/script.js`):** Added `Sector` right after `Company Name` (enriched in memory from cached `web_core.json` `sectors` map — zero DB or `web_signals.json` bloat), included in the Overview preset, global search, and mobile cards.
+
+### Changed
+- **My Portfolio Default Sort (`docs/portfolio.js`):** Defaulted My Portfolio to sort by `Buy Date` descending (`NEWEST` + Tabulator `initialSort: [{ column: "BuyDate", dir: "desc" }]`) across Table and Cards views so newest holdings always appear on top.
+- **Refreshed Live Data & Cache Busting (`data/stocks.db`, `docs/data/web_core.json`, `docs/index.html`, `docs/sw.js`):** Regenerated `SIGNAL_RECOMMENDATIONS` (1,682 recs, 12 `STRONG BUY`, 218 `BUY`; `web_core.json` `367.6 KB` gzip) and bumped static asset cache versions (`portfolio.js?v=27`, `script.js?v=12`, `sw.js` → `stock-signals-ui-v32`).
+
 ## [1.4.6] - 2026-12-20
 
 ### Added

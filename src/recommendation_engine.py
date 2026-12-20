@@ -949,6 +949,34 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             conn,
         ).drop_duplicates(subset=["Symbol"])
 
+        # Optional Sector Pulse lookup (per-symbol PULSE_INDEX on STOCK_DETAILS + MARKET_PULSE verdicts)
+        pulse_index_map = {}
+        if _has_column(conn, "STOCK_DETAILS", "PULSE_INDEX"):
+            pidx_df = pd.read_sql_query(
+                """
+                SELECT UPPER(TRIM(SYMBOL)) AS Symbol, MAX(PULSE_INDEX) AS Pulse_Index
+                FROM STOCK_DETAILS
+                WHERE PULSE_INDEX IS NOT NULL AND TRIM(PULSE_INDEX) != ''
+                GROUP BY UPPER(TRIM(SYMBOL))
+                """,
+                conn,
+            )
+            pulse_index_map = dict(zip(pidx_df["Symbol"], pidx_df["Pulse_Index"]))
+
+        sector_pulse_map = {}
+        try:
+            mp_df = pd.read_sql_query(
+                "SELECT Index_Name, Verdict, RS_3M_Vs_Nifty500 FROM MARKET_PULSE WHERE Category = 'SECTOR'",
+                conn,
+            )
+            for _, mr in mp_df.iterrows():
+                idx_name = str(mr["Index_Name"]).strip()
+                verdict = str(mr["Verdict"] or "").strip()
+                rs3 = pd.to_numeric(mr.get("RS_3M_Vs_Nifty500"), errors="coerce")
+                sector_pulse_map[idx_name] = (verdict, None if pd.isna(rs3) else float(rs3))
+        except Exception:
+            sector_pulse_map = {}
+
         # Recent signals up to lookback_days (default 365 = 12 months)
         has_stage = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "Signal_Stage")
         has_accum_score = _has_column(conn, "SIGNAL_ACCUMULATION_STEADY", "Accum_Score")
@@ -1188,6 +1216,21 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 elif float(deliv_pct) < 25.0:
                     live_struct_adj -= 2.0
 
+            sector_adj = 0.0
+            sector_note = ""
+            pulse_idx = pulse_index_map.get(sym, "")
+            if pulse_idx and pulse_idx in sector_pulse_map:
+                sec_verdict, sec_rs3 = sector_pulse_map[pulse_idx]
+                if sec_verdict == "Lean In":
+                    sector_adj = 4.0
+                    if sec_rs3 is not None and 0.0 <= sec_rs3 <= 5.0:
+                        sector_adj += 2.0
+                    sector_note = f", Sector: {pulse_idx} Lean In ({sector_adj:+.0f})"
+                elif sec_verdict == "Avoid":
+                    sector_adj = -6.0
+                    sector_note = f", Sector: {pulse_idx} Avoid ({sector_adj:+.0f})"
+            live_struct_adj += sector_adj
+
             dd_pen = min(25.0, abs(ret_pct + 2.0) * 1.5) if ret_pct < -2.0 else 0.0
 
             archetype_match = int(
@@ -1338,7 +1381,7 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             conf_str = f", {seq_tag}" if seq_tag else (", Confluence" if sym_hist_1m["has_confluence_14d"] else "")
             rationale = (
                 f"{st} | Best {best_h} (Exp {best['exp_net']:+.1f}%, {best['status']}, "
-                f"{age_days}d ago{prior_str}{conf_str})"
+                f"{age_days}d ago{prior_str}{conf_str}{sector_note})"
             )
 
             rows.append({

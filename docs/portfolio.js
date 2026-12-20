@@ -113,7 +113,7 @@
     scope: "ACTIVE",   // ACTIVE | SOLD | ALL
     action: "ALL",     // ALL | EXIT | BOOK PROFIT | REDUCE | PYRAMID | HOLD
     timeframe: "ALL",  // ALL | CUR_FY | PREV_FY | 1Y | YTD | 6M | 3M | 1M
-    sortBy: "DEFAULT", // DEFAULT | NEWEST | OLDEST | PNL_PCT | PNL_RS
+    sortBy: "NEWEST",  // DEFAULT | NEWEST | OLDEST | PNL_PCT | PNL_RS
     search: "",
     viewMode: "AUTO"   // AUTO | TABLE | CARDS
   };
@@ -1946,7 +1946,7 @@
     }
 
     if (pState.sortBy === "NEWEST") {
-      rows = [...rows].sort((a, b) => (b.LastBuyDate || b.BuyDate || "").localeCompare(a.LastBuyDate || a.BuyDate || ""));
+      rows = [...rows].sort((a, b) => (b.BuyDate || b.LastBuyDate || "").localeCompare(a.BuyDate || a.LastBuyDate || ""));
     } else if (pState.sortBy === "OLDEST") {
       rows = [...rows].sort((a, b) => (a.FirstBuyDate || a.BuyDate || "9999-99-99").localeCompare(b.FirstBuyDate || b.BuyDate || "9999-99-99"));
     } else if (pState.sortBy === "PNL_PCT") {
@@ -2020,7 +2020,7 @@
         }
       },
       { title: "Wt %", field: "WeightPct", width: 65, hozAlign: "right", formatter: c => fmtPct(c.getValue()) },
-      { title: "Buy Date", field: "BuyDate", width: 105, hozAlign: "center", formatter: c => _fmtShortDate(c.getValue()) },
+      { title: "Buy Date", field: "BuyDate", width: 105, hozAlign: "center", sorter: "string", formatter: c => _fmtShortDate(c.getValue()) },
       { title: "Hold Left", field: "HoldRemaining", width: 105, hozAlign: "center" },
       { title: "Target 1 ₹", field: "Target1", width: 85, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
       { title: "Stop-Loss ₹", field: "StopLoss", width: 95, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
@@ -2058,7 +2058,8 @@
         layout: "fitData",
         height: "62vh",
         pagination: "local",
-        paginationSize: 25
+        paginationSize: 25,
+        initialSort: [{ column: "BuyDate", dir: "desc" }]
       });
       portfolioTableInstance.on("rowClick", (e, row) => {
         if (e.target && e.target.closest("button")) return;
@@ -2292,7 +2293,7 @@
     setScope: s => { pState.scope = s; },
     setAction: a => { pState.action = a; },
     setTimeframe: tf => { pState.timeframe = tf || "ALL"; },
-    setSortBy: s => { pState.sortBy = s || "DEFAULT"; },
+    setSortBy: s => { pState.sortBy = s || "NEWEST"; },
     setSearch: q => { pState.search = q; },
     setViewMode: v => { pState.viewMode = v || "AUTO"; },
     getTabulator: () => portfolioTableInstance

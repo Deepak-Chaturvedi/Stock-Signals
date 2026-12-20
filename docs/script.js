@@ -18,6 +18,7 @@ const sigState = {
 const OVERVIEW_FIELDS = new Set([
   "Symbol",
   "Company Name",
+  "Sector",
   "Signal Type",
   "Signal Date",
   "Signal Price",
@@ -52,8 +53,29 @@ async function ensureSignalsLoaded() {
   if (signalsLoaded) return allSignalsRows;
   if (!signalsLoadingPromise) {
     signalsLoadingPromise = (async () => {
-      const rows = await window.StockDB.loadSignals();
-      allSignalsRows = Array.isArray(rows) ? rows : [];
+      const [rows, core] = await Promise.all([
+        window.StockDB.loadSignals(),
+        window.StockDB.loadCore ? window.StockDB.loadCore().catch(() => null) : Promise.resolve(null)
+      ]);
+      const secMap = (core && core.sectors) || {};
+      const rawRows = Array.isArray(rows) ? rows : [];
+      allSignalsRows = rawRows.map(r => {
+        const sym = String(r["Symbol"] || "").toUpperCase();
+        const sectorVal = (secMap[sym] && secMap[sym][0]) ? secMap[sym][0] : "-";
+        const enriched = {};
+        let inserted = false;
+        Object.keys(r).forEach(k => {
+          enriched[k] = r[k];
+          if (k === "Company Name") {
+            enriched["Sector"] = sectorVal;
+            inserted = true;
+          }
+        });
+        if (!inserted) {
+          return Object.assign({ "Sector": sectorVal }, enriched);
+        }
+        return enriched;
+      });
       const dates = allSignalsRows
         .map(r => r["Signal Date"])
         .filter(Boolean)
@@ -79,7 +101,8 @@ function getFilteredSignals() {
     if (q) {
       const sym = String(d["Symbol"] || "").toLowerCase();
       const comp = String(d["Company Name"] || "").toLowerCase();
-      if (!sym.includes(q) && !comp.includes(q)) return false;
+      const sec = String(d["Sector"] || "").toLowerCase();
+      if (!sym.includes(q) && !comp.includes(q) && !sec.includes(q)) return false;
     }
 
     if (sigState.sigType !== "ALL") {
@@ -165,13 +188,14 @@ function renderSignalsCards(rows) {
   wrap.innerHTML = slice.map(d => {
     const curRet = parseSigPercent(d["Current Return %"]);
     const retCls = curRet >= 0 ? "positive" : "negative";
+    const secStr = d["Sector"] && d["Sector"] !== "-" ? ` • ${d["Sector"]}` : "";
     return `
       <div class="stock-card" onclick="window.openStockDrawer && window.openStockDrawer('${d["Symbol"]}')">
         <div class="card-top">
           <div class="card-sym">${d["Symbol"]}</div>
           <span class="status-pill status-neutral">${d["Signal Type"]}</span>
         </div>
-        <div class="card-sub">${d["Company Name"] || d["Symbol"]} • ${d["Signal Date"]}</div>
+        <div class="card-sub">${d["Company Name"] || d["Symbol"]}${secStr} • ${d["Signal Date"]}</div>
         <div class="card-metrics">
           <div><div class="card-metric-label">Sig / Now ₹</div><strong>${d["Signal Price"] ?? "-"} → ${d["Current Price"] ?? "-"}</strong></div>
           <div><div class="card-metric-label">Current</div><strong class="${retCls}">${d["Current Return %"] ?? "-"}</strong></div>
