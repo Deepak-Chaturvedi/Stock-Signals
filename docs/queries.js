@@ -123,6 +123,10 @@ window.QUERY_RECOMMENDATIONS = `
     Live_RSI50,
     AD_Trend_Up,
     Delivery_Pct,
+    Deliv_EMA5,
+    Deliv_EMA20,
+    Deliv_EMA50,
+    Deliv_Spike,
     Archetype_Match,
     Hist_Win_Rate_1M_Pct AS 'Hist 1M Win %',
     Rationale

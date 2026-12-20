@@ -716,6 +716,8 @@
         bounds,
         active: fifo.active,
         closed: fifo.closed,
+        closedEvents: fifo.closedEvents || [],
+        dividendsList: fifo.dividendsList || [],
         forensics: { ...fifo.forensics, allActiveInvested: fifo.forensics.activeInvested },
         isFiltered: false
       };
@@ -726,17 +728,21 @@
 
     // Period dividends
     const divMap = {};
+    const periodDividendsList = [];
     let totalDividends = 0;
     for (const d of (fifo.dividendsList || [])) {
       if (!inRange(d.date)) continue;
+      periodDividendsList.push(d);
       divMap[d.symbol] = (divMap[d.symbol] || 0) + Number(d.amount || 0);
       totalDividends += Number(d.amount || 0);
     }
 
     // Period closed exits (re-aggregated per symbol from lot-level FIFO events)
     const closedAgg = {};
+    const periodClosedEvents = [];
     for (const ev of (fifo.closedEvents || [])) {
       if (!inRange(ev.exitDate)) continue;
+      periodClosedEvents.push(ev);
       if (!closedAgg[ev.symbol]) {
         closedAgg[ev.symbol] = {
           symbol: ev.symbol,
@@ -814,6 +820,8 @@
       bounds,
       active: periodActive,
       closed: periodClosed,
+      closedEvents: periodClosedEvents,
+      dividendsList: periodDividendsList,
       isFiltered: true,
       forensics: {
         realizedPnl,
@@ -1135,7 +1143,328 @@
     return `<span class="status-pill ${cls}">${v}</span>`;
   }
 
-  function renderPortfolioView(cachedRecommendations = [], cachedPriceMap = {}, cachedMarketPulse = [], cachedPerfSummary = []) {
+  /* ==========================================================
+     XIRR & Cash-Flow-Matched Benchmark Comparison (PME)
+     ========================================================== */
+  function computeXIRR(cashflows) {
+    if (!Array.isArray(cashflows) || cashflows.length < 2) {
+      return { rate: null, tooShort: false, spanDays: 0 };
+    }
+    const valid = cashflows
+      .filter(cf => cf && cf.date && isFinite(Number(cf.amount)) && Math.abs(Number(cf.amount)) > 1e-9)
+      .map(cf => ({
+        date: String(cf.date).slice(0, 10),
+        ms: new Date(`${String(cf.date).slice(0, 10)}T00:00:00Z`).getTime(),
+        amount: Number(cf.amount)
+      }))
+      .filter(cf => isFinite(cf.ms))
+      .sort((a, b) => a.ms - b.ms);
+
+    if (valid.length < 2) return { rate: null, tooShort: false, spanDays: 0 };
+    const hasNeg = valid.some(cf => cf.amount < 0);
+    const hasPos = valid.some(cf => cf.amount > 0);
+    if (!hasNeg || !hasPos) return { rate: null, tooShort: false, spanDays: 0 };
+
+    const t0 = valid[0].ms;
+    const msPerYear = 365 * 24 * 3600 * 1000;
+    const spanDays = Math.round((valid[valid.length - 1].ms - t0) / (24 * 3600 * 1000));
+    if (spanDays < 15) return { rate: null, tooShort: true, spanDays };
+
+    const pts = valid.map(cf => ({ t: (cf.ms - t0) / msPerYear, a: cf.amount }));
+    const npv = r => {
+      const base = 1 + r;
+      if (base <= 0) return NaN;
+      let s = 0;
+      for (let i = 0; i < pts.length; i++) s += pts[i].a / Math.pow(base, pts[i].t);
+      return s;
+    };
+    const dnpv = r => {
+      const base = 1 + r;
+      if (base <= 0) return NaN;
+      let s = 0;
+      for (let i = 0; i < pts.length; i++) {
+        if (pts[i].t === 0) continue;
+        s -= (pts[i].t * pts[i].a) / Math.pow(base, pts[i].t + 1);
+      }
+      return s;
+    };
+
+    // 1. Newton-Raphson from 15% guess
+    let r = 0.15;
+    for (let i = 0; i < 60; i++) {
+      const f = npv(r);
+      if (!isFinite(f)) break;
+      if (Math.abs(f) < 1e-6) {
+        return { rate: Number((r * 100).toFixed(2)), tooShort: false, spanDays };
+      }
+      const df = dnpv(r);
+      if (!isFinite(df) || Math.abs(df) < 1e-12) break;
+      let next = r - f / df;
+      if (next <= -0.99) next = (r - 0.99) / 2;
+      if (next > 50) next = 50;
+      if (Math.abs(next - r) < 1e-9) {
+        if (Math.abs(npv(next)) < 1e-2) {
+          return { rate: Number((next * 100).toFixed(2)), tooShort: false, spanDays };
+        }
+        break;
+      }
+      r = next;
+    }
+
+    // 2. Bounded bisection fallback across sub-brackets in [-0.99, 50.0]
+    const grid = [-0.99, -0.9, -0.75, -0.5, -0.25, -0.1, 0, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0];
+    for (let g = 0; g < grid.length - 1; g++) {
+      let lo = grid[g];
+      let hi = grid[g + 1];
+      let flo = npv(lo);
+      let fhi = npv(hi);
+      if (!isFinite(flo) || !isFinite(fhi)) continue;
+      if (Math.abs(flo) < 1e-6) return { rate: Number((lo * 100).toFixed(2)), tooShort: false, spanDays };
+      if (flo * fhi > 0) continue;
+      for (let i = 0; i < 100; i++) {
+        const mid = (lo + hi) / 2;
+        const fmid = npv(mid);
+        if (!isFinite(fmid)) break;
+        if (Math.abs(fmid) < 1e-6 || (hi - lo) < 1e-8) {
+          return { rate: Number((mid * 100).toFixed(2)), tooShort: false, spanDays };
+        }
+        if (flo * fmid <= 0) {
+          hi = mid;
+          fhi = fmid;
+        } else {
+          lo = mid;
+          flo = fmid;
+        }
+      }
+    }
+
+    return { rate: null, tooShort: false, spanDays };
+  }
+
+  function _lookupIndexClose(series, indexName, dateStr) {
+    if (!series || !Array.isArray(series.dates) || !series.dates.length) return null;
+    const arr = series[indexName];
+    if (!Array.isArray(arr) || !arr.length || !dateStr) return null;
+    const target = String(dateStr).slice(0, 10);
+    const dates = series.dates;
+    if (target < dates[0]) return null;
+
+    let lo = 0;
+    let hi = dates.length - 1;
+    let best = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (dates[mid] <= target) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (best < 0) return null;
+    for (let i = best; i >= 0; i--) {
+      const v = Number(arr[i]);
+      if (isFinite(v) && v > 0) return v;
+    }
+    return null;
+  }
+
+  function computeBenchmarkComparison(sliced, resolvedPriceMap = {}, benchmarkSeries = null, asOfDate = null) {
+    const todayStr = asOfDate || _isoDate(new Date());
+    const portFlows = [];
+    let totalDeployed = 0;
+    let totalTerminalPlusProceeds = 0;
+    let totalDividends = 0;
+    let unpricedActiveCount = 0;
+    let earliestDate = null;
+    let weightedHoldNum = 0;
+    let weightedHoldDen = 0;
+
+    const noteDate = d => {
+      if (d && (!earliestDate || d < earliestDate)) earliestDate = d;
+    };
+
+    const closedEvents = sliced && Array.isArray(sliced.closedEvents) ? sliced.closedEvents : [];
+    const activePositions = sliced && Array.isArray(sliced.active) ? sliced.active : [];
+    const dividendsList = sliced && Array.isArray(sliced.dividendsList) ? sliced.dividendsList : [];
+
+    for (const ev of closedEvents) {
+      const cost = Number(ev.cost || 0);
+      const proc = Number(ev.proceeds || 0);
+      if (cost <= 0 || !ev.buyDate || !ev.exitDate) continue;
+      noteDate(ev.buyDate);
+      portFlows.push({ date: ev.buyDate, amount: -cost });
+      portFlows.push({ date: ev.exitDate, amount: proc });
+      totalDeployed += cost;
+      totalTerminalPlusProceeds += proc;
+      weightedHoldNum += cost * Number(ev.holdDays || daysBetween(ev.buyDate, ev.exitDate));
+      weightedHoldDen += cost;
+    }
+
+    for (const pos of activePositions) {
+      const lots = Array.isArray(pos.lots) && pos.lots.length
+        ? pos.lots
+        : [{ qty: pos.qty, price: pos.avgBuy, cost: pos.invested, date: pos.firstBuyDate }];
+      const cp = resolvedPriceMap && resolvedPriceMap[pos.symbol] !== undefined && resolvedPriceMap[pos.symbol] !== null
+        ? Number(resolvedPriceMap[pos.symbol])
+        : null;
+      const hasLtp = cp !== null && isFinite(cp) && cp > 0;
+      if (!hasLtp) unpricedActiveCount += 1;
+
+      for (const lot of lots) {
+        const lQty = Number(lot.qty || 0);
+        const lCost = Number(lot.cost !== undefined ? lot.cost : lQty * Number(lot.price || 0));
+        if (lQty <= 0 || lCost <= 0 || !lot.date) continue;
+        noteDate(lot.date);
+        portFlows.push({ date: lot.date, amount: -lCost });
+        const termVal = hasLtp ? lQty * cp : lCost;
+        portFlows.push({ date: todayStr, amount: termVal });
+        totalDeployed += lCost;
+        totalTerminalPlusProceeds += termVal;
+        weightedHoldNum += lCost * daysBetween(lot.date, todayStr);
+        weightedHoldDen += lCost;
+      }
+    }
+
+    for (const d of dividendsList) {
+      const amt = Number(d.amount || 0);
+      if (!d.date || amt <= 0) continue;
+      portFlows.push({ date: d.date, amount: amt });
+      totalDividends += amt;
+    }
+
+    const portNetPnl = (totalTerminalPlusProceeds + totalDividends) - totalDeployed;
+    const portAbsPct = totalDeployed > 0 ? (portNetPnl / totalDeployed) * 100 : 0;
+    const portXirr = computeXIRR(portFlows);
+    const weightedHoldDays = weightedHoldDen > 0 ? Math.round(weightedHoldNum / weightedHoldDen) : 0;
+
+    const benchmarks = {};
+    const benchStartDate = (benchmarkSeries && Array.isArray(benchmarkSeries.dates) && benchmarkSeries.dates.length)
+      ? benchmarkSeries.dates[0]
+      : null;
+
+    if (benchmarkSeries && benchStartDate) {
+      for (const name of ["Nifty 500", "Nifty 50"]) {
+        const bFlows = [];
+        const pCovFlows = [];
+        let covCost = 0;
+        let benchEndVal = 0;
+        let portCovEndVal = 0;
+        let skippedPreHistory = 0;
+
+        for (const ev of closedEvents) {
+          const cost = Number(ev.cost || 0);
+          const proc = Number(ev.proceeds || 0);
+          if (cost <= 0 || !ev.buyDate || !ev.exitDate) continue;
+          const idxBuy = _lookupIndexClose(benchmarkSeries, name, ev.buyDate);
+          const idxExit = _lookupIndexClose(benchmarkSeries, name, ev.exitDate);
+          if (!idxBuy || !idxExit) {
+            skippedPreHistory += 1;
+            continue;
+          }
+          const bExit = cost * (idxExit / idxBuy);
+          bFlows.push({ date: ev.buyDate, amount: -cost });
+          bFlows.push({ date: ev.exitDate, amount: bExit });
+          pCovFlows.push({ date: ev.buyDate, amount: -cost });
+          pCovFlows.push({ date: ev.exitDate, amount: proc });
+          covCost += cost;
+          benchEndVal += bExit;
+          portCovEndVal += proc;
+        }
+
+        for (const pos of activePositions) {
+          const lots = Array.isArray(pos.lots) && pos.lots.length
+            ? pos.lots
+            : [{ qty: pos.qty, price: pos.avgBuy, cost: pos.invested, date: pos.firstBuyDate }];
+          const cp = resolvedPriceMap && resolvedPriceMap[pos.symbol] !== undefined && resolvedPriceMap[pos.symbol] !== null
+            ? Number(resolvedPriceMap[pos.symbol])
+            : null;
+          const hasLtp = cp !== null && isFinite(cp) && cp > 0;
+          const idxNow = _lookupIndexClose(benchmarkSeries, name, todayStr);
+
+          for (const lot of lots) {
+            const lQty = Number(lot.qty || 0);
+            const lCost = Number(lot.cost !== undefined ? lot.cost : lQty * Number(lot.price || 0));
+            if (lQty <= 0 || lCost <= 0 || !lot.date) continue;
+            const idxBuy = _lookupIndexClose(benchmarkSeries, name, lot.date);
+            if (!idxBuy || !idxNow) {
+              skippedPreHistory += 1;
+              continue;
+            }
+            const bEnd = lCost * (idxNow / idxBuy);
+            const pEnd = hasLtp ? lQty * cp : lCost;
+            bFlows.push({ date: lot.date, amount: -lCost });
+            bFlows.push({ date: todayStr, amount: bEnd });
+            pCovFlows.push({ date: lot.date, amount: -lCost });
+            pCovFlows.push({ date: todayStr, amount: pEnd });
+            covCost += lCost;
+            benchEndVal += bEnd;
+            portCovEndVal += pEnd;
+          }
+        }
+
+        for (const d of dividendsList) {
+          const amt = Number(d.amount || 0);
+          if (!d.date || amt <= 0 || d.date < benchStartDate) continue;
+          pCovFlows.push({ date: d.date, amount: amt });
+          portCovEndVal += amt;
+        }
+
+        const coveragePct = totalDeployed > 0 ? Math.round((covCost / totalDeployed) * 100) : 0;
+        const benchPnlRs = benchEndVal - covCost;
+        const portCovPnlRs = portCovEndVal - covCost;
+        const benchAbsPct = covCost > 0 ? (benchPnlRs / covCost) * 100 : 0;
+        const benchXirr = computeXIRR(bFlows);
+        const portCovXirr = coveragePct < 100 ? computeXIRR(pCovFlows) : portXirr;
+
+        const basePortRate = portCovXirr.rate !== null ? portCovXirr.rate : portXirr.rate;
+        const xirrAlpha = (basePortRate !== null && benchXirr.rate !== null)
+          ? Number((basePortRate - benchXirr.rate).toFixed(2))
+          : null;
+        const pnlAlphaRs = covCost > 0 ? (portCovPnlRs - benchPnlRs) : null;
+
+        // Point-to-point index return for the selected timeframe (or earliest trade date for All Time)
+        const periodStart = (sliced && sliced.bounds && sliced.bounds.startDate)
+          ? sliced.bounds.startDate
+          : earliestDate;
+        const pStartIdx = periodStart ? _lookupIndexClose(benchmarkSeries, name, periodStart) : null;
+        const pEndIdx = _lookupIndexClose(benchmarkSeries, name, todayStr);
+        const periodReturnPct = (pStartIdx && pEndIdx) ? ((pEndIdx / pStartIdx) - 1) * 100 : null;
+
+        benchmarks[name] = {
+          name,
+          available: covCost > 0,
+          coveredCost: covCost,
+          coveragePct,
+          skippedPreHistory,
+          benchStartDate,
+          benchPnlRs,
+          benchAbsPct,
+          benchXirr,
+          portCovXirr,
+          portCovPnlRs,
+          xirrAlpha,
+          pnlAlphaRs,
+          periodReturnPct
+        };
+      }
+    }
+
+    return {
+      asOfDate: todayStr,
+      totalDeployed,
+      totalDividends,
+      portNetPnl,
+      portAbsPct,
+      portXirr,
+      weightedHoldDays,
+      unpricedActiveCount,
+      benchStartDate,
+      benchmarks
+    };
+  }
+
+  function renderPortfolioView(cachedRecommendations = [], cachedPriceMap = {}, cachedMarketPulse = [], cachedPerfSummary = [], cachedBenchmarkSeries = null, lastUpdated = null) {
     let trades = getTrades();
     let dividends = getDividends();
     const meta = getMeta();
@@ -1174,10 +1503,8 @@
     const tableWrap = document.getElementById("portfolioTableContainer");
     const cardsWrap = document.getElementById("portfolioCardsContainer");
     const kpiEl = document.getElementById("portfolioKpis");
-    const tfBarEl = document.getElementById("portfolioTimeframeBar");
-    const outlookEl = document.getElementById("portfolioOutlookPanel");
-    const urgentEl = document.getElementById("portfolioUrgentStrip");
-    const forensicsEl = document.getElementById("portfolioForensicsPanel");
+    const tfGroupEl = document.getElementById("portfolioTimeframeGroup");
+    const insightsEl = document.getElementById("portfolioInsightsPanel");
     const unmatchedEl = document.getElementById("unmatchedSellsNotice");
     const capInput = document.getElementById("portfolioCapitalInput");
 
@@ -1192,15 +1519,13 @@
       if (tableWrap) tableWrap.style.display = "none";
       if (cardsWrap) cardsWrap.style.display = "none";
       if (kpiEl) kpiEl.style.display = "none";
-      if (tfBarEl) tfBarEl.style.display = "none";
-      if (outlookEl) outlookEl.style.display = "none";
-      if (urgentEl) urgentEl.style.display = "none";
-      if (forensicsEl) forensicsEl.style.display = "none";
+      if (tfGroupEl) tfGroupEl.style.display = "none";
+      if (insightsEl) insightsEl.style.display = "none";
       if (unmatchedEl) unmatchedEl.style.display = "none";
       return;
     }
 
-    if (tfBarEl) tfBarEl.style.display = "flex";
+    if (tfGroupEl) tfGroupEl.style.display = "flex";
     const fifo = computePortfolioFIFO(trades, dividends, meta.overrides);
     const sliced = slicePortfolioByTimeframe(fifo, pState.timeframe);
     const recMap = {};
@@ -1296,29 +1621,31 @@
     if (clearBtn) clearBtn.style.display = "inline-block";
     if (emptyCard) emptyCard.style.display = "none";
 
-    // Collapsible Urgent Action Needed Today Strip
+    // Prepare Action Needed Today section (rendered inside unified Portfolio Insights panel)
     const priorityOrder = { EXIT: 1, "BOOK PROFIT": 2, REDUCE: 3, PYRAMID: 4, ADD: 5 };
     const urgentRows = activeRows
       .filter(r => priorityOrder[r.Action])
       .sort((a, b) => priorityOrder[a.Action] - priorityOrder[b.Action]);
 
-    if (urgentEl) {
-      if (urgentRows.length) {
-        urgentEl.style.display = "block";
-        const counts = {};
-        urgentRows.forEach(r => {
-          const k = r.Action === "ADD" ? "PYRAMID" : r.Action;
-          counts[k] = (counts[k] || 0) + 1;
-        });
-        const summaryParts = [
-          counts.EXIT ? `${counts.EXIT} Exit` : "",
-          counts["BOOK PROFIT"] ? `${counts["BOOK PROFIT"]} Book Profit` : "",
-          counts.REDUCE ? `${counts.REDUCE} Reduce` : "",
-          counts.PYRAMID ? `${counts.PYRAMID} Pyramid` : ""
-        ].filter(Boolean).join(" · ");
-        urgentEl.innerHTML = `
-          <summary>⚡ Action Needed Today (${urgentRows.length}): <span style="font-weight:500;color:var(--text-secondary)">${summaryParts} — click to expand</span></summary>
-          <div class="urgent-list" style="margin-top:8px;">
+    let urgentSectionHtml = "";
+    let urgentSummaryPart = "";
+    if (urgentRows.length) {
+      const counts = {};
+      urgentRows.forEach(r => {
+        const k = r.Action === "ADD" ? "PYRAMID" : r.Action;
+        counts[k] = (counts[k] || 0) + 1;
+      });
+      const summaryParts = [
+        counts.EXIT ? `${counts.EXIT} Exit` : "",
+        counts["BOOK PROFIT"] ? `${counts["BOOK PROFIT"]} Book Profit` : "",
+        counts.REDUCE ? `${counts.REDUCE} Reduce` : "",
+        counts.PYRAMID ? `${counts.PYRAMID} Pyramid` : ""
+      ].filter(Boolean).join(" · ");
+      urgentSummaryPart = `⚡ ${urgentRows.length} Actions (${summaryParts})`;
+      urgentSectionHtml = `
+        <div class="insights-subsection">
+          <div class="insights-subhead">⚡ Action Needed Today (${urgentRows.length}) <span>${summaryParts}</span></div>
+          <div class="urgent-list">
             ${urgentRows.slice(0, 12).map(r => `
               <div class="urgent-chip" onclick="window.openStockDrawer && window.openStockDrawer('${r.Symbol}')">
                 ${_actionBadge(r.Action)} <strong>${r.Symbol}</strong>
@@ -1326,10 +1653,8 @@
               </div>
             `).join("")}
           </div>
-        `;
-      } else {
-        urgentEl.style.display = "none";
-      }
+        </div>
+      `;
     }
 
     // Scope-Aware KPI Cards (ACTIVE / SOLD / ALL)
@@ -1348,122 +1673,225 @@
 
     if (kpiEl) {
       kpiEl.style.display = "grid";
+      const privCountSub = `🔒 Private · ${activeRows.length} active · ${closedRows.length} sold${allActiveSub}`;
       if (pState.scope === "SOLD") {
         kpiEl.innerHTML = `
           <div class="kpi-card"><div class="kpi-label">Sold Cost Basis${tfTag}</div><div class="kpi-val">${fmtRs(f.closedCost)}</div><div class="kpi-sub">Proceeds: ${fmtRs(f.closedProceeds)}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L${tfTag}</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">${f.closedCount} closed</div></div>
+          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L${tfTag}</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">${f.closedCount} sold</div></div>
           <div class="kpi-card"><div class="kpi-label">Sold Win Rate${tfTag}</div><div class="kpi-val">${fmtPct(f.winRate)}</div><div class="kpi-sub">PF ${f.profitFactor}</div></div>
-          <div class="kpi-card"><div class="kpi-label">${sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested"}</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">Active + Sold${allActiveSub}</div></div>
+          <div class="kpi-card"><div class="kpi-label">${sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested"}</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">${privCountSub}</div></div>
           ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends${tfTag}</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div></div>` : ""}
         `;
       } else if (pState.scope === "ALL") {
         kpiEl.innerHTML = `
-          <div class="kpi-card"><div class="kpi-label">${sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested"}</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">Active Val: ${fmtRs(totalCurrent)}${allActiveSub}</div></div>
+          <div class="kpi-card"><div class="kpi-label">${sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested"}</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">${privCountSub}</div></div>
           <div class="kpi-card"><div class="kpi-label">Unrealized P&amp;L${tfTag}</div><div class="kpi-val ${unrealPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(unrealPnl)} (${fmtPct(unrealPct, true)})</div><div class="kpi-sub">${unrealSub}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L${tfTag}</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">Sold (${closedRows.length})</div></div>
+          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L${tfTag}</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">${closedRows.length} sold · WR ${fmtPct(f.winRate)}</div></div>
           <div class="kpi-card"><div class="kpi-label">Net Total P&amp;L${tfTag}</div><div class="kpi-val ${netTotalPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(netTotalPnl)} (${fmtPct(netTotalPct, true)})</div><div class="kpi-sub">Unreal + Real${f.hasDividends ? " + Div" : ""}</div></div>
-          ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends${tfTag}</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div><div class="kpi-sub">WR ${fmtPct(f.winRate)}</div></div>` : ""}
+          ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends${tfTag}</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div><div class="kpi-sub">PF ${f.profitFactor}</div></div>` : ""}
         `;
       } else {
         kpiEl.innerHTML = `
           <div class="kpi-card"><div class="kpi-label">Active Value${tfTag}</div><div class="kpi-val">${fmtRs(totalCurrent)}</div><div class="kpi-sub">Cost: ${fmtRs(totalInvested)}${allActiveSub}</div></div>
           <div class="kpi-card"><div class="kpi-label">Unrealized P&amp;L${tfTag}</div><div class="kpi-val ${unrealPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(unrealPnl)} (${fmtPct(unrealPct, true)})</div><div class="kpi-sub">${unrealSub}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L${tfTag}</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">WR ${fmtPct(f.winRate)} · PF ${f.profitFactor}</div></div>
-          <div class="kpi-card"><div class="kpi-label">${sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested"}</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">Active + Sold${allActiveSub}</div></div>
+          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L${tfTag}</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">${closedRows.length} sold · WR ${fmtPct(f.winRate)} · PF ${f.profitFactor}</div></div>
+          <div class="kpi-card"><div class="kpi-label">${sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested"}</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">${privCountSub}</div></div>
           ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends${tfTag}</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div></div>` : ""}
         `;
       }
     }
 
-    // Expected Portfolio Performance Forecast (1M / 3M / 6M Prediction)
-    if (outlookEl) {
-      if (activeRows.length && pricedCurrent > 0) {
-        const n500 = (cachedMarketPulse || []).find(m => m.Index_Name === "Nifty 500") || (cachedMarketPulse || [])[0];
-        const regimeMult = (n500 && n500.Verdict === "Avoid") || regime === "COLD"
-          ? 0.55
-          : ((n500 && n500.Verdict === "Lean In") || regime === "HOT" ? 1.15 : 0.90);
+    // Combined Collapsible Portfolio Insights Window (Action Needed + Benchmark + Outlook + Sold-Off)
+    let benchSectionHtml = "";
+    let benchSummaryPart = "";
+    const asOfDate = lastUpdated ? String(lastUpdated).slice(0, 10) : _isoDate(new Date());
+    const cmp = computeBenchmarkComparison(sliced, resolvedPriceMap, cachedBenchmarkSeries, asOfDate);
+    if (cmp.totalDeployed > 0) {
+      const fmtXirr = xr => {
+        if (!xr) return "—";
+        if (xr.tooShort) return `<span style="color:var(--text-secondary);font-size:13px;">Too short (&lt;15d)</span>`;
+        if (xr.rate === null) return "—";
+        return `${xr.rate >= 0 ? "+" : ""}${xr.rate.toFixed(1)}%`;
+      };
+      const fmtAlphaPill = alpha => {
+        if (alpha === null || alpha === undefined || !isFinite(alpha)) return "";
+        const cls = alpha >= 0 ? "alpha-pos" : "alpha-neg";
+        return `<span class="alpha-badge ${cls}">Alpha ${alpha >= 0 ? "+" : ""}${alpha.toFixed(1)}%</span>`;
+      };
+      const n500 = cmp.benchmarks["Nifty 500"];
+      const n50 = cmp.benchmarks["Nifty 50"];
+      const bSum = [];
+      if (cmp.portXirr.rate !== null) bSum.push(`XIRR ${cmp.portXirr.rate >= 0 ? "+" : ""}${cmp.portXirr.rate.toFixed(1)}%`);
+      else if (cmp.portXirr.tooShort) bSum.push(`${fmtPct(cmp.portAbsPct, true)} abs`);
+      if (n500 && n500.benchXirr.rate !== null) bSum.push(`vs Nifty 500 ${n500.benchXirr.rate >= 0 ? "+" : ""}${n500.benchXirr.rate.toFixed(1)}%`);
+      if (n500 && n500.xirrAlpha !== null) bSum.push(`(Alpha ${n500.xirrAlpha >= 0 ? "+" : ""}${n500.xirrAlpha.toFixed(1)}%)`);
+      benchSummaryPart = bSum.join(" ");
 
-        const baseByH = { "1M": 1.2, "3M": 3.8, "6M": 8.5 };
-        ["1M", "3M", "6M"].forEach(hk => {
-          const match = (cachedPerfSummary || []).find(s => s.Signal_Type === "Steady Accumulation" && s.Horizon === hk);
-          if (match && match.Net_Expectancy_Pct !== null && match.Net_Expectancy_Pct !== undefined) {
-            baseByH[hk] = Number(match.Net_Expectancy_Pct);
-          }
-        });
-
-        let sigBackedVal = 0;
-        activeRows.forEach(r => {
-          if (r.HasLtp && recMap[r.Symbol]) sigBackedVal += r.CurrentValue;
-        });
-        const coveragePct = pricedCurrent > 0 ? Math.round((sigBackedVal / pricedCurrent) * 100) : 0;
-
-        const cardsHtml = ["1M", "3M", "6M"].map(hk => {
-          let baseRs = 0;
-          let bullRs = 0;
-          let bearRs = 0;
-          activeRows.forEach(r => {
-            if (!r.HasLtp || r.CurrentValue <= 0) return;
-            const rec = recMap[r.Symbol];
-            const val = r.CurrentValue;
-            const p = r.CurrentPrice;
-            const expPctRaw = rec && rec[`Exp_Net_${hk}`] !== null && rec[`Exp_Net_${hk}`] !== undefined
-              ? Number(rec[`Exp_Net_${hk}`])
-              : baseByH[hk];
-            const expPct = Math.max(-15, Math.min(35, expPctRaw * regimeMult));
-            baseRs += val * (expPct / 100);
-
-            const t1H = rec && rec[`Target1_${hk}`] ? Number(rec[`Target1_${hk}`]) : r.Target1;
-            const slH = rec && rec[`SL_${hk}`] ? Number(rec[`SL_${hk}`]) : r.StopLoss;
-            const bullPct = p > 0 && t1H > p ? Math.min(45, ((t1H / p) - 1) * 100) : (hk === "1M" ? 12 : (hk === "3M" ? 20 : 35));
-            const bearPct = p > 0 && slH < p ? Math.max(-20, ((slH / p) - 1) * 100) : (hk === "1M" ? -7 : (hk === "3M" ? -11 : -15));
-            bullRs += val * (bullPct / 100);
-            bearRs += val * (bearPct / 100);
-          });
-          const basePct = (baseRs / pricedCurrent) * 100;
-          const bullPctTot = (bullRs / pricedCurrent) * 100;
-          const bearPctTot = (bearRs / pricedCurrent) * 100;
+      const renderBenchCard = (b, fallbackLabel) => {
+        if (!b || !b.available) {
           return `
-            <div class="outlook-card">
-              <div class="outlook-card-title">
-                <span>${hk} Forecast</span>
-                <span>${regimeMult < 0.8 ? "Caution Adj." : (regimeMult > 1 ? "Bull Adj." : "Neutral Adj.")}</span>
-              </div>
-              <div class="outlook-card-val ${baseRs >= 0 ? "positive" : "negative"}">
-                ${fmtSignedRs(baseRs)} (${fmtPct(basePct, true)})
-              </div>
-              <div style="font-size:11px;color:var(--text-secondary);">
-                Bear <strong class="negative">${fmtSignedRs(bearRs)} (${fmtPct(bearPctTot, true)})</strong> ·
-                Bull <strong class="positive">${fmtSignedRs(bullRs)} (${fmtPct(bullPctTot, true)})</strong>
-              </div>
+            <div class="benchmark-card">
+              <div class="benchmark-card-title"><span>vs. ${fallbackLabel}</span></div>
+              <div style="font-size:12px;color:var(--text-secondary);margin-top:6px;">Benchmark index history unavailable.</div>
             </div>
           `;
-        }).join("");
-
-        outlookEl.style.display = "block";
-        outlookEl.innerHTML = `
-          <summary>🔮 Expected Portfolio Outlook (1M / 3M / 6M) — <span style="font-weight:500;color:var(--text-secondary);">${coveragePct}% value signal-backed · statistical estimate</span></summary>
-          <div class="outlook-grid">${cardsHtml}</div>
+        }
+        const bCls = b.benchXirr.rate !== null
+          ? (b.benchXirr.rate >= 0 ? "positive" : "negative")
+          : (b.benchAbsPct >= 0 ? "positive" : "negative");
+        const pAlphaCls = b.pnlAlphaRs !== null && b.pnlAlphaRs >= 0 ? "positive" : "negative";
+        return `
+          <div class="benchmark-card">
+            <div class="benchmark-card-title">
+              <span>vs. ${b.name} <span style="font-weight:500;">(Same Dates)</span></span>
+              ${fmtAlphaPill(b.xirrAlpha)}
+            </div>
+            <div class="benchmark-card-val ${bCls}">${fmtXirr(b.benchXirr)} <span class="benchmark-unit">XIRR</span></div>
+            <div class="benchmark-meta">
+              Hypo P&amp;L: <strong class="${b.benchPnlRs >= 0 ? "positive" : "negative"}">${fmtSignedRs(b.benchPnlRs)}</strong> (${fmtPct(b.benchAbsPct, true)})
+              ${b.pnlAlphaRs !== null ? ` · ₹ Alpha: <strong class="${pAlphaCls}">${fmtSignedRs(b.pnlAlphaRs)}</strong>` : ""}
+            </div>
+            <div class="benchmark-sub">
+              ${b.periodReturnPct !== null ? `Period Index: <strong>${fmtPct(b.periodReturnPct, true)}</strong>` : ""}
+              ${b.coveragePct < 100 ? ` · Cov: <strong>${b.coveragePct}%</strong> (since ${b.benchStartDate.slice(0, 7)})` : ""}
+            </div>
+          </div>
         `;
-      } else {
-        outlookEl.style.display = "none";
-      }
+      };
+
+      const noteParts = [];
+      if (n500 && n500.coveragePct < 100) noteParts.push(`Benchmark history starts ${n500.benchStartDate.slice(0, 7)} — ${n500.coveragePct}% of capital covered`);
+      if (cmp.unpricedActiveCount > 0) noteParts.push(`${cmp.unpricedActiveCount} holding(s) valued at cost (no LTP)`);
+
+      benchSectionHtml = `
+        <div class="insights-subsection">
+          <div class="insights-subhead">📊 Performance vs. Benchmark${tfTag}</div>
+          <div class="benchmark-grid">
+            <div class="benchmark-card benchmark-card-port">
+              <div class="benchmark-card-title">
+                <span>Your Portfolio${tfTag}</span>
+                <span class="alpha-badge alpha-neutral">Avg ${cmp.weightedHoldDays}d hold</span>
+              </div>
+              <div class="benchmark-card-val ${(cmp.portXirr.rate !== null ? cmp.portXirr.rate : cmp.portAbsPct) >= 0 ? "positive" : "negative"}">
+                ${fmtXirr(cmp.portXirr)} ${cmp.portXirr.rate !== null ? `<span class="benchmark-unit">XIRR</span>` : ""}
+              </div>
+              <div class="benchmark-meta">
+                Net P&amp;L: <strong class="${cmp.portNetPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(cmp.portNetPnl)}</strong> (${fmtPct(cmp.portAbsPct, true)} abs)
+              </div>
+              <div class="benchmark-sub">
+                Deployed: <strong>${fmtRs(cmp.totalDeployed)}</strong>${cmp.totalDividends > 0 ? ` · Div: <strong>+${fmtRs(cmp.totalDividends)}</strong>` : ""}
+              </div>
+            </div>
+            ${renderBenchCard(n500, "Nifty 500")}
+            ${renderBenchCard(n50, "Nifty 50")}
+          </div>
+          ${noteParts.length ? `<div class="benchmark-note">ℹ️ ${noteParts.join(" · ")}</div>` : ""}
+        </div>
+      `;
     }
 
-    // Sold-Off Forensics Panel
-    if (forensicsEl) {
-      if (closedRows.length) {
-        forensicsEl.style.display = "block";
-        forensicsEl.innerHTML = `
-          <summary>📊 Sold-Off Performance${tfTag} (${closedRows.length} closed trades)</summary>
+    let outlookSectionHtml = "";
+    if (activeRows.length && pricedCurrent > 0) {
+      const n500 = (cachedMarketPulse || []).find(m => m.Index_Name === "Nifty 500") || (cachedMarketPulse || [])[0];
+      const regimeMult = (n500 && n500.Verdict === "Avoid") || regime === "COLD"
+        ? 0.55
+        : ((n500 && n500.Verdict === "Lean In") || regime === "HOT" ? 1.15 : 0.90);
+
+      const baseByH = { "1M": 1.2, "3M": 3.8, "6M": 8.5 };
+      ["1M", "3M", "6M"].forEach(hk => {
+        const match = (cachedPerfSummary || []).find(s => s.Signal_Type === "Steady Accumulation" && s.Horizon === hk);
+        if (match && match.Net_Expectancy_Pct !== null && match.Net_Expectancy_Pct !== undefined) {
+          baseByH[hk] = Number(match.Net_Expectancy_Pct);
+        }
+      });
+
+      let sigBackedVal = 0;
+      activeRows.forEach(r => {
+        if (r.HasLtp && recMap[r.Symbol]) sigBackedVal += r.CurrentValue;
+      });
+      const coveragePct = pricedCurrent > 0 ? Math.round((sigBackedVal / pricedCurrent) * 100) : 0;
+
+      const cardsHtml = ["1M", "3M", "6M"].map(hk => {
+        let baseRs = 0;
+        let bullRs = 0;
+        let bearRs = 0;
+        activeRows.forEach(r => {
+          if (!r.HasLtp || r.CurrentValue <= 0) return;
+          const rec = recMap[r.Symbol];
+          const val = r.CurrentValue;
+          const p = r.CurrentPrice;
+          const expPctRaw = rec && rec[`Exp_Net_${hk}`] !== null && rec[`Exp_Net_${hk}`] !== undefined
+            ? Number(rec[`Exp_Net_${hk}`])
+            : baseByH[hk];
+          const expPct = Math.max(-15, Math.min(35, expPctRaw * regimeMult));
+          baseRs += val * (expPct / 100);
+
+          const t1H = rec && rec[`Target1_${hk}`] ? Number(rec[`Target1_${hk}`]) : r.Target1;
+          const slH = rec && rec[`SL_${hk}`] ? Number(rec[`SL_${hk}`]) : r.StopLoss;
+          const bullPct = p > 0 && t1H > p ? Math.min(45, ((t1H / p) - 1) * 100) : (hk === "1M" ? 12 : (hk === "3M" ? 20 : 35));
+          const bearPct = p > 0 && slH < p ? Math.max(-20, ((slH / p) - 1) * 100) : (hk === "1M" ? -7 : (hk === "3M" ? -11 : -15));
+          bullRs += val * (bullPct / 100);
+          bearRs += val * (bearPct / 100);
+        });
+        const basePct = (baseRs / pricedCurrent) * 100;
+        const bullPctTot = (bullRs / pricedCurrent) * 100;
+        const bearPctTot = (bearRs / pricedCurrent) * 100;
+        return `
+          <div class="outlook-card">
+            <div class="outlook-card-title">
+              <span>${hk} Forecast</span>
+              <span>${regimeMult < 0.8 ? "Caution Adj." : (regimeMult > 1 ? "Bull Adj." : "Neutral Adj.")}</span>
+            </div>
+            <div class="outlook-card-val ${baseRs >= 0 ? "positive" : "negative"}">
+              ${fmtSignedRs(baseRs)} (${fmtPct(basePct, true)})
+            </div>
+            <div style="font-size:11px;color:var(--text-secondary);">
+              Bear <strong class="negative">${fmtSignedRs(bearRs)} (${fmtPct(bearPctTot, true)})</strong> ·
+              Bull <strong class="positive">${fmtSignedRs(bullRs)} (${fmtPct(bullPctTot, true)})</strong>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      outlookSectionHtml = `
+        <div class="insights-subsection">
+          <div class="insights-subhead">🔮 Expected Portfolio Outlook (1M / 3M / 6M) <span>${coveragePct}% value signal-backed · statistical estimate</span></div>
+          <div class="outlook-grid">${cardsHtml}</div>
+        </div>
+      `;
+    }
+
+    let forensicsSectionHtml = "";
+    let forensicsSummaryPart = "";
+    if (closedRows.length) {
+      forensicsSummaryPart = `${closedRows.length} closed`;
+      forensicsSectionHtml = `
+        <div class="insights-subsection">
+          <div class="insights-subhead">📉 Sold-Off Performance${tfTag} (${closedRows.length} closed trades)</div>
           <div class="forensics-grid">
             <div><span class="kpi-label">Avg Winner</span><br><strong class="positive">${fmtPct(f.avgWinPct, true)}</strong> (${f.avgWinDays}d avg hold)</div>
             <div><span class="kpi-label">Avg Loser</span><br><strong class="negative">${fmtPct(f.avgLossPct, true)}</strong> (${f.avgLossDays}d avg hold)</div>
             <div><span class="kpi-label">Profit Factor</span><br><strong>${f.profitFactor}</strong></div>
             <div><span class="kpi-label">Execution Check</span><br><strong>${f.avgLossDays > f.avgWinDays ? "⚠️ Holding losers longer than winners" : "✅ Cutting losers faster than winners"}</strong></div>
           </div>
+        </div>
+      `;
+    }
+
+    if (insightsEl) {
+      const combinedBody = [urgentSectionHtml, benchSectionHtml, outlookSectionHtml, forensicsSectionHtml].filter(Boolean).join("");
+      if (combinedBody) {
+        const wasOpen = insightsEl.hasAttribute("open");
+        const topSummaryParts = [urgentSummaryPart, benchSummaryPart, forensicsSummaryPart].filter(Boolean).join(" · ");
+        insightsEl.style.display = "block";
+        insightsEl.innerHTML = `
+          <summary>📊 Portfolio Insights &amp; Actions${tfTag}${topSummaryParts ? ` — <span style="font-weight:500;color:var(--text-secondary);">${topSummaryParts}</span>` : ""}</summary>
+          <div class="insights-body">${combinedBody}</div>
         `;
+        if (wasOpen) insightsEl.setAttribute("open", "");
+        else insightsEl.removeAttribute("open");
       } else {
-        forensicsEl.style.display = "none";
+        insightsEl.style.display = "none";
       }
     }
 
@@ -1811,6 +2239,8 @@
     computePortfolioFIFO,
     getTimeframeBounds,
     slicePortfolioByTimeframe,
+    computeXIRR,
+    computeBenchmarkComparison,
     computeCapitalAllocation,
     evaluateActivePosition,
     getActiveHoldingsSummary,

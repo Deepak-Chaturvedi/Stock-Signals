@@ -50,7 +50,7 @@ def detect_gradual_accumulation(df_all,
                                  rsi_threshold=50,
                                  volume_spike_threshold=2.5):
     """
-    Detect steady multi-period institutional accumulation across 2W, 1M, 2M, and 3M windows.
+    Detect steady multi-period institutional accumulation across 14d, 30d, 60d, and 90d rolling windows.
     Filters out one-time volume spikes by requiring consistent Chaikin Money Flow (CMF),
     A/D line consistency, Up/Down volume absorption, and Stage 2 trend alignment.
     """

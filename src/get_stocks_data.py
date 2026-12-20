@@ -5,7 +5,10 @@ import urllib.request
 import numpy as np
 import pandas as pd
 import logging
-import yfinance as yf
+try:
+    import yfinance as yf
+except ImportError:
+    yf = None
 import sqlite3
 import datetime
 import time
@@ -158,10 +161,27 @@ def compute_technical_features(df):
     return out.groupby(group_col, group_keys=False).apply(_apply_group)
 
 
-def fetch_latest_nse_delivery_pct(max_lookback_days=7, timeout=8):
+def parse_nse_mto_text(text):
+    """Parse NSE MTO .DAT text and return {SYMBOL: deliv_pct} for EQ series."""
+    deliv_map = {}
+    if not text:
+        return deliv_map
+    for line in text.splitlines():
+        if not line.startswith("20,"):
+            continue
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 7 and parts[3] == "EQ":
+            try:
+                deliv_map[parts[2].upper()] = float(parts[6])
+            except ValueError:
+                continue
+    return deliv_map
+
+
+def fetch_latest_nse_delivery_with_date(max_lookback_days=7, timeout=8):
     """
     Failsafe fetch of NSE daily MTO (Security-wise Deliverable Positions) %
-    for EQ series. Returns {SYMBOL: deliv_pct} or {} silently on error.
+    for EQ series. Returns ({SYMBOL: deliv_pct}, 'YYYY-MM-DD') or ({}, None) on error.
     """
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -178,22 +198,200 @@ def fetch_latest_nse_delivery_pct(max_lookback_days=7, timeout=8):
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 text = resp.read().decode("utf-8", errors="replace")
-            deliv_map = {}
-            for line in text.splitlines():
-                if not line.startswith("20,"):
-                    continue
-                parts = [p.strip() for p in line.split(",")]
-                if len(parts) >= 7 and parts[3] == "EQ":
-                    try:
-                        deliv_map[parts[2].upper()] = float(parts[6])
-                    except ValueError:
-                        continue
+            deliv_map = parse_nse_mto_text(text)
             if deliv_map:
-                logger.info(f"📦 Fetched NSE MTO delivery % for {len(deliv_map)} EQ stocks ({dt}).")
-                return deliv_map
+                dt_str = dt.strftime("%Y-%m-%d")
+                logger.info(f"📦 Fetched NSE MTO delivery % for {len(deliv_map)} EQ stocks ({dt_str}).")
+                return deliv_map, dt_str
         except Exception:
             continue
-    return {}
+    return {}, None
+
+
+def fetch_latest_nse_delivery_pct(max_lookback_days=7, timeout=8):
+    """
+    Failsafe fetch of NSE daily MTO (Security-wise Deliverable Positions) %
+    for EQ series. Returns {SYMBOL: deliv_pct} or {} silently on error.
+    """
+    deliv_map, _ = fetch_latest_nse_delivery_with_date(
+        max_lookback_days=max_lookback_days, timeout=timeout
+    )
+    return deliv_map
+
+
+def fetch_nse_delivery_history(lookback_calendar_days=110, cache_dir="data/backups/delivery_cache", timeout=8):
+    """
+    Fetch historical weekday NSE MTO .DAT files over lookback_calendar_days,
+    reusing cached files under cache_dir. Skips weekends and 404 holidays.
+    Returns sorted list of ('YYYY-MM-DD', {SYMBOL: deliv_pct}).
+    """
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "text/plain,text/csv,*/*",
+        "Referer": "https://www.nseindia.com/",
+    }
+    if cache_dir:
+        os.makedirs(cache_dir, exist_ok=True)
+    today = datetime.date.today()
+    start_dt = today - datetime.timedelta(days=lookback_calendar_days)
+    history = []
+    dt = start_dt
+    fetched_net = 0
+    cache_hits = 0
+    while dt <= today:
+        if dt.weekday() < 5:
+            tag = dt.strftime("%d%m%Y")
+            dt_str = dt.strftime("%Y-%m-%d")
+            cache_path = os.path.join(cache_dir, f"MTO_{tag}.DAT") if cache_dir else None
+            text = None
+            if cache_path and os.path.exists(cache_path) and os.path.getsize(cache_path) > 0:
+                try:
+                    with open(cache_path, "r", encoding="utf-8", errors="replace") as fh:
+                        text = fh.read()
+                    cache_hits += 1
+                except Exception:
+                    text = None
+            if text is None:
+                url = f"https://nsearchives.nseindia.com/archives/equities/mto/MTO_{tag}.DAT"
+                try:
+                    req = urllib.request.Request(url, headers=headers)
+                    with urllib.request.urlopen(req, timeout=timeout) as resp:
+                        text = resp.read().decode("utf-8", errors="replace")
+                    if text and "20," in text:
+                        if cache_path:
+                            with open(cache_path, "w", encoding="utf-8") as fh:
+                                fh.write(text)
+                        fetched_net += 1
+                    else:
+                        text = None
+                except Exception:
+                    text = None
+            if text:
+                dmap = parse_nse_mto_text(text)
+                if dmap:
+                    history.append((dt_str, dmap))
+        dt += datetime.timedelta(days=1)
+    history.sort(key=lambda x: x[0])
+    logger.info(
+        f"📦 NSE MTO history loaded: {len(history)} trading days "
+        f"(cache={cache_hits}, network={fetched_net})."
+    )
+    return history
+
+
+def compute_delivery_emas(history):
+    """
+    Compute rolling Delivery % EMAs (5d / 20d / 50d) and spike ratio from a
+    chronologically sorted list of ('YYYY-MM-DD', {SYMBOL: deliv_pct}).
+    Returns DataFrame with Symbol, Delivery_Pct, Deliv_EMA5, Deliv_EMA20,
+    Deliv_EMA50, Deliv_Spike, Deliv_Days, Deliv_Updated_Date.
+    """
+    if not history:
+        return pd.DataFrame(
+            columns=[
+                "Symbol", "Delivery_Pct", "Deliv_EMA5", "Deliv_EMA20",
+                "Deliv_EMA50", "Deliv_Spike", "Deliv_Days", "Deliv_Updated_Date",
+            ]
+        )
+    a5, a20, a50 = 2.0 / 6.0, 2.0 / 21.0, 2.0 / 51.0
+    state = {}
+    for dt_str, dmap in sorted(history, key=lambda x: x[0]):
+        if not dmap:
+            continue
+        for raw_sym, raw_val in dmap.items():
+            sym = str(raw_sym).strip().upper()
+            try:
+                val = float(raw_val)
+            except (TypeError, ValueError):
+                continue
+            if not sym or np.isnan(val):
+                continue
+            if sym not in state:
+                state[sym] = {
+                    "last": val,
+                    "ema5": val,
+                    "ema20": val,
+                    "ema50": val,
+                    "days": 1,
+                    "date": dt_str,
+                }
+            else:
+                st = state[sym]
+                if dt_str <= st["date"]:
+                    continue
+                st["last"] = val
+                st["ema5"] = a5 * val + (1.0 - a5) * st["ema5"]
+                st["ema20"] = a20 * val + (1.0 - a20) * st["ema20"]
+                st["ema50"] = a50 * val + (1.0 - a50) * st["ema50"]
+                st["days"] += 1
+                st["date"] = dt_str
+
+    rows = []
+    for sym, st in state.items():
+        spike = round(st["last"] / st["ema20"], 2) if st["ema20"] > 0 else np.nan
+        rows.append({
+            "Symbol": sym,
+            "Delivery_Pct": round(st["last"], 2),
+            "Deliv_EMA5": round(st["ema5"], 2),
+            "Deliv_EMA20": round(st["ema20"], 2),
+            "Deliv_EMA50": round(st["ema50"], 2),
+            "Deliv_Spike": spike,
+            "Deliv_Days": int(st["days"]),
+            "Deliv_Updated_Date": st["date"],
+        })
+    return pd.DataFrame(rows)
+
+
+def apply_incremental_delivery_ema(df, deliv_map, mto_date_str):
+    """
+    Idempotently update Delivery_Pct, Deliv_EMA5, Deliv_EMA20, Deliv_EMA50,
+    Deliv_Spike, Deliv_Days, and Deliv_Updated_Date on a STOCK_PRICES DataFrame.
+    Skips any symbol whose Deliv_Updated_Date >= mto_date_str.
+    """
+    out = df.copy()
+    deliv_cols = [
+        "Delivery_Pct", "Deliv_EMA5", "Deliv_EMA20", "Deliv_EMA50",
+        "Deliv_Spike", "Deliv_Days", "Deliv_Updated_Date",
+    ]
+    for col in deliv_cols:
+        if col not in out.columns:
+            out[col] = None if col == "Deliv_Updated_Date" else np.nan
+
+    if not deliv_map or not mto_date_str:
+        return out
+
+    a5, a20, a50 = 2.0 / 6.0, 2.0 / 21.0, 2.0 / 51.0
+    sym_col = "SYMBOL" if "SYMBOL" in out.columns else "Symbol"
+
+    for idx in out.index:
+        sym = str(out.at[idx, sym_col] or "").strip().upper()
+        if sym not in deliv_map:
+            continue
+        prev_dt = out.at[idx, "Deliv_Updated_Date"]
+        prev_dt_str = str(prev_dt)[:10] if pd.notna(prev_dt) and prev_dt else ""
+        if prev_dt_str and mto_date_str <= prev_dt_str:
+            continue
+
+        val = float(deliv_map[sym])
+        prev_e5 = pd.to_numeric(out.at[idx, "Deliv_EMA5"], errors="coerce")
+        prev_e20 = pd.to_numeric(out.at[idx, "Deliv_EMA20"], errors="coerce")
+        prev_e50 = pd.to_numeric(out.at[idx, "Deliv_EMA50"], errors="coerce")
+        prev_days = pd.to_numeric(out.at[idx, "Deliv_Days"], errors="coerce")
+
+        e5 = (a5 * val + (1.0 - a5) * float(prev_e5)) if pd.notna(prev_e5) else val
+        e20 = (a20 * val + (1.0 - a20) * float(prev_e20)) if pd.notna(prev_e20) else val
+        e50 = (a50 * val + (1.0 - a50) * float(prev_e50)) if pd.notna(prev_e50) else val
+        days = (int(prev_days) + 1) if pd.notna(prev_days) and prev_days > 0 else 1
+        spike = round(val / e20, 2) if e20 > 0 else np.nan
+
+        out.at[idx, "Delivery_Pct"] = round(val, 2)
+        out.at[idx, "Deliv_EMA5"] = round(e5, 2)
+        out.at[idx, "Deliv_EMA20"] = round(e20, 2)
+        out.at[idx, "Deliv_EMA50"] = round(e50, 2)
+        out.at[idx, "Deliv_Spike"] = spike
+        out.at[idx, "Deliv_Days"] = days
+        out.at[idx, "Deliv_Updated_Date"] = mto_date_str
+    return out
 
 
 def fetch_stock_data(tickers, raw_data_needed=365, interval="1d"):
@@ -221,6 +419,8 @@ def fetch_stock_data(tickers, raw_data_needed=365, interval="1d"):
     start_time = time.perf_counter()
 
     try:
+        if yf is None:
+            raise ImportError("yfinance is not available in this Python environment.")
         data = yf.download(tickers, start=start, end=end, threads=True, interval=interval, auto_adjust=True, actions=True)
     except Exception as e:
         logger.error(f"Error downloading data: {e}")
@@ -307,24 +507,34 @@ def update_current_stock_prices(db_path, stock_df_latest, include_delivery=True)
         joined_df['UPDATE_DATE'] = datetime.datetime.now().strftime('%Y-%m-%d')
         joined_df = joined_df[joined_df['Close'].notna()].drop_duplicates(subset=['SYMBOL'])
 
+        deliv_map, mto_date_str = ({}, None)
         if include_delivery:
-            deliv_map = fetch_latest_nse_delivery_pct()
-            if deliv_map:
-                joined_df["Delivery_Pct"] = joined_df["SYMBOL"].astype(str).str.strip().str.upper().map(deliv_map)
+            deliv_map, mto_date_str = fetch_latest_nse_delivery_with_date()
 
-        # Preserve last known prices for symbols not in the current batch
+        # Preserve last known prices & delivery EMA state for symbols not in the current batch
         try:
             existing_df = pd.read_sql("SELECT * FROM STOCK_PRICES;", conn)
         except Exception:
             existing_df = pd.DataFrame()
 
         if not existing_df.empty:
+            deliv_state_cols = [
+                "Delivery_Pct", "Deliv_EMA5", "Deliv_EMA20", "Deliv_EMA50",
+                "Deliv_Spike", "Deliv_Days", "Deliv_Updated_Date",
+            ]
             existing_df["_sym_upper"] = existing_df["SYMBOL"].astype(str).str.strip().str.upper()
             joined_df["_sym_upper"] = joined_df["SYMBOL"].astype(str).str.strip().str.upper()
+            present_dcols = [c for c in deliv_state_cols if c in existing_df.columns]
+            if present_dcols:
+                state_lookup = existing_df[["_sym_upper"] + present_dcols].drop_duplicates(subset=["_sym_upper"], keep="last")
+                joined_df = joined_df.merge(state_lookup, on="_sym_upper", how="left")
             merged_df = pd.concat([existing_df, joined_df], ignore_index=True)
             merged_df = merged_df.drop_duplicates(subset=["_sym_upper"], keep="last").drop(columns=["_sym_upper"])
         else:
             merged_df = joined_df
+
+        if include_delivery and deliv_map and mto_date_str:
+            merged_df = apply_incremental_delivery_ema(merged_df, deliv_map, mto_date_str)
 
         merged_df.to_sql("STOCK_PRICES", conn, if_exists="replace", index=False)
         logger.info(f"✅ STOCK_PRICES table updated successfully ({len(joined_df)} refreshed, {len(merged_df)} total symbols).")

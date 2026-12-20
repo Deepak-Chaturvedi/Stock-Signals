@@ -26,6 +26,32 @@ STRUCTURAL_COLS = (
     "RSI21_Cool",
 )
 
+DELIVERY_STAMP_COLS = (
+    "Delivery_Pct",
+    "Deliv_EMA5",
+    "Deliv_EMA20",
+    "Deliv_EMA50",
+    "Deliv_Spike",
+)
+
+# 42 strictly derivable/duplicate columns across fixed horizons (ret_1w..ret_1y).
+# Zero information loss: exact prices/dates derive from Updated_Signal_Price, Signal_date,
+# ret_*, ret_*_max, ret_*_dd, ret_*_time_to_peak, and ret_*_time_to_dd.
+# ret_sinceSignal* columns (including ret_sinceSignal_max_price & ret_sinceSignal_perc) are kept.
+REDUNDANT_RETURN_COLS = tuple(
+    col
+    for h in HORIZONS.keys()
+    for col in (
+        f"{h}_perc",
+        f"{h}_price",
+        f"{h}_date",
+        f"{h}_max_price",
+        f"{h}_max_date",
+        f"{h}_dd_price",
+        f"{h}_dd_date",
+    )
+)
+
 # ============================================================
 # HELPER FUNCTIONS
 # ============================================================
@@ -221,19 +247,13 @@ def compute_returns(group):
         if not sel.empty:
             row = sel.iloc[0]
             p = row["Price"]
-            d = row["Date"]
 
             if pd.notna(p) and pd.notna(sig_price) and sig_price != 0:
                 out[name] = round((p / sig_price - 1) * 100, 2)
             else:
                 out[name] = pd.NA
-
-            out[f"{name}_price"] = p
-            out[f"{name}_date"] = d
         else:
             out[name] = pd.NA
-            out[f"{name}_price"] = pd.NA
-            out[f"{name}_date"] = pd.NaT
 
         # =========================
         # 2️⃣ WINDOW METRICS
@@ -256,7 +276,6 @@ def compute_returns(group):
             row_max = window.loc[idx_max]
 
             max_ret = row_max["ret"]
-            max_price = row_max["Price"]
             max_date = row_max["Date"]
 
             # MAX DRAWDOWN
@@ -264,7 +283,6 @@ def compute_returns(group):
             row_min = window.loc[idx_min]
 
             min_ret = row_min["ret"]
-            min_price = row_min["Price"]
             min_date = row_min["Date"]
 
             # time metrics
@@ -283,12 +301,7 @@ def compute_returns(group):
 
             # store
             out[f"{name}_max"] = round(max_ret * 100, 2)
-            out[f"{name}_max_price"] = max_price
-            out[f"{name}_max_date"] = max_date
-
             out[f"{name}_dd"] = round(min_ret * 100, 2)
-            out[f"{name}_dd_price"] = min_price
-            out[f"{name}_dd_date"] = min_date
 
             out[f"{name}_time_to_peak"] = time_to_peak
             out[f"{name}_time_to_dd"] = time_to_dd
@@ -299,8 +312,7 @@ def compute_returns(group):
 
         else:
             for suffix in [
-                "_max", "_max_price", "_max_date",
-                "_dd", "_dd_price", "_dd_date",
+                "_max", "_dd",
                 "_time_to_peak", "_time_to_dd",
                 "_peak_to_end", "_pct_days_profit", "_volatility"
             ]:
@@ -433,16 +445,7 @@ def calculate_returns(merged_df):
 
     returns_df["Updated_Signal_Price"] = pd.to_numeric(returns_df["Updated_Signal_Price"], errors="coerce")
 
-    # Calculate percentage returns based on *_price and Signal_Price
-    for horizon in HORIZONS.keys():
-        returns_df[f"{horizon}_perc"] = returns_df.apply(
-            lambda row: round((row[f"{horizon}_price"] / row["Updated_Signal_Price"] - 1) * 100, 2)
-            if pd.notna(row[f"{horizon}_price"]) and pd.notna(row["Updated_Signal_Price"]) and row["Updated_Signal_Price"] != 0
-            else pd.NA,
-            axis=1
-        )
-
-    # ret_sinceSignal_perc
+    # ret_sinceSignal_perc (kept for compatibility; horizon *_perc duplicates are omitted)
     returns_df["ret_sinceSignal_perc"] = returns_df.apply(
         lambda row: round((row["current_price"] / row["Updated_Signal_Price"] - 1) * 100, 2)
         if pd.notna(row["current_price"]) and pd.notna(row["Updated_Signal_Price"]) and row["Updated_Signal_Price"] != 0
@@ -562,14 +565,27 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
     except Exception:
         existing_df = pd.DataFrame()
 
+    sp_map = {}
+    deliv_map = {}
     try:
+        sp_cols = [r[1] for r in conn.execute("PRAGMA table_info(STOCK_PRICES)").fetchall()]
+        present_dcols = [c for c in DELIVERY_STAMP_COLS if c in sp_cols]
+        d_sql = (", " + ", ".join(f'"{c}"' for c in present_dcols)) if present_dcols else ""
         sp_df = pd.read_sql_query(
-            "SELECT UPPER(TRIM(SYMBOL)) AS _sym, Close AS _sp_close, DATE(Date) AS _sp_date FROM STOCK_PRICES WHERE Close IS NOT NULL",
+            f"SELECT UPPER(TRIM(SYMBOL)) AS _sym, Close AS _sp_close, DATE(Date) AS _sp_date{d_sql} FROM STOCK_PRICES WHERE Close IS NOT NULL",
             conn,
         ).drop_duplicates(subset=["_sym"])
-        sp_map = {r["_sym"]: (float(r["_sp_close"]), str(r["_sp_date"] or "")) for _, r in sp_df.iterrows()}
+        for _, r in sp_df.iterrows():
+            sym_k = r["_sym"]
+            dt_k = str(r["_sp_date"] or "")
+            sp_map[sym_k] = (float(r["_sp_close"]), dt_k)
+            if present_dcols and dt_k:
+                d_vals = {c: r[c] for c in present_dcols if pd.notna(r[c])}
+                if d_vals:
+                    deliv_map[(sym_k, dt_k)] = d_vals
     except Exception:
         sp_map = {}
+        deliv_map = {}
 
     split_events = _extract_split_events(stock_df)
     stock_df_min_date = None
@@ -699,6 +715,30 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
         return pd.DataFrame()
 
     out = pd.DataFrame(merged_rows)
+    # Stamp signal-day NSE delivery metrics when Signal_date matches STOCK_PRICES Date (preserve existing values)
+    if deliv_map and "Symbol" in out.columns and "Signal_date" in out.columns:
+        sig_keys = list(
+            zip(
+                out["Symbol"].astype(str).str.strip().str.upper(),
+                pd.to_datetime(out["Signal_date"], errors="coerce").dt.strftime("%Y-%m-%d").fillna(""),
+            )
+        )
+        for dcol in DELIVERY_STAMP_COLS:
+            if dcol not in out.columns:
+                out[dcol] = pd.NA
+        for idx, sk in enumerate(sig_keys):
+            d_vals = deliv_map.get(sk)
+            if not d_vals:
+                continue
+            for dcol, dval in d_vals.items():
+                if pd.isna(out.at[idx, dcol]):
+                    out.at[idx, dcol] = dval
+
+    # Drop strictly redundant/derivable legacy horizon columns
+    drop_legacy = [c for c in REDUNDANT_RETURN_COLS if c in out.columns]
+    if drop_legacy:
+        out = out.drop(columns=drop_legacy)
+
     for col in out.columns:
         if pd.api.types.is_datetime64_any_dtype(out[col]):
             out[col] = out[col].dt.strftime("%Y-%m-%d")
