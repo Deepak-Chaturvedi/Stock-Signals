@@ -126,8 +126,11 @@ def optimize_database(
                 print(f"SIGNAL_RETURNS already optimized ({len(sr_cols_before)} cols).")
 
             # 2. Deduplicate STOCK_DETAILS keeping MAX(UPDATE_DATE) per (ISIN, SYMBOL, EXCHANGE)
+            # Dynamically preserves all columns (including SECTOR, INDUSTRY, PULSE_INDEX).
             sd_before = counts_before.get("STOCK_DETAILS", 0)
             if sd_before > 0:
+                sd_cols = [r[1] for r in conn.execute("PRAGMA table_info(STOCK_DETAILS)").fetchall()]
+                sd_cols_sql = ", ".join(f'"{c}"' for c in sd_cols)
                 distinct_keys_before = conn.execute(
                     """
                     SELECT COUNT(*) FROM (
@@ -138,12 +141,12 @@ def optimize_database(
                 ).fetchone()[0]
                 conn.execute("BEGIN")
                 conn.execute(
-                    """
+                    f"""
                     CREATE TABLE STOCK_DETAILS_OPT AS
-                    SELECT ISIN_NUMBER, SYMBOL, COMPANY_NAME, EXCHANGE, LISTING_DATE, UPDATE_DATE
+                    SELECT {sd_cols_sql}
                     FROM (
                         SELECT
-                            ISIN_NUMBER, SYMBOL, COMPANY_NAME, EXCHANGE, LISTING_DATE, UPDATE_DATE,
+                            {sd_cols_sql},
                             ROW_NUMBER() OVER (
                                 PARTITION BY COALESCE(ISIN_NUMBER, ''), UPPER(TRIM(SYMBOL)), UPPER(TRIM(EXCHANGE))
                                 ORDER BY UPDATE_DATE DESC, LISTING_DATE DESC

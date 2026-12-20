@@ -50,6 +50,112 @@ DELIV_FEATURES = [
     "deliv_5_50_z",
 ]
 
+SECTOR_FEATURES = [
+    "sec_rs_1m_z",
+    "sec_rs_3m_z",
+    "sec_vs_ema50_z",
+    "sec_lean_in",
+    "sec_avoid",
+]
+
+
+def _attach_historical_sector_features(conn: sqlite3.Connection, bull_df: pd.DataFrame) -> pd.DataFrame:
+    """Strictly causal historical Sector RS & Verdict features from MARKET_INDEX_HISTORY + STOCK_DETAILS."""
+    sd_cols = {r[1] for r in conn.execute("PRAGMA table_info(STOCK_DETAILS)").fetchall()}
+    if "PULSE_INDEX" not in sd_cols:
+        return bull_df.copy()
+
+    sec_map_df = pd.read_sql_query(
+        """
+        SELECT UPPER(TRIM(SYMBOL)) AS Symbol, MAX(PULSE_INDEX) AS PULSE_INDEX
+        FROM STOCK_DETAILS
+        WHERE PULSE_INDEX IS NOT NULL AND PULSE_INDEX != ''
+        GROUP BY UPPER(TRIM(SYMBOL))
+        """,
+        conn,
+    )
+    mh = pd.read_sql_query(
+        """
+        SELECT Index_Name, DATE(Date) AS DateStr, Close
+        FROM MARKET_INDEX_HISTORY
+        WHERE (Index_Name = 'Nifty 500' OR Category = 'SECTOR') AND Close IS NOT NULL
+        ORDER BY Index_Name, DateStr ASC
+        """,
+        conn,
+    )
+    if sec_map_df.empty or mh.empty:
+        return bull_df.copy()
+
+    # Build Nifty 500 baseline 1M / 3M returns
+    n500 = mh[mh["Index_Name"] == "Nifty 500"].sort_values("DateStr").drop_duplicates("DateStr").copy()
+    n500_c = pd.to_numeric(n500["Close"], errors="coerce")
+    n500["n500_r1m"] = (n500_c / n500_c.shift(21) - 1.0) * 100.0
+    n500["n500_r3m"] = (n500_c / n500_c.shift(63) - 1.0) * 100.0
+    n500_lookup = n500[["DateStr", "n500_r1m", "n500_r3m"]].copy()
+
+    # Per-index causal time-series lookup
+    idx_panels = {}
+    for idx_name, grp in mh[mh["Index_Name"] != "Nifty 500"].groupby("Index_Name"):
+        g = grp.sort_values("DateStr").drop_duplicates("DateStr").copy()
+        c = pd.to_numeric(g["Close"], errors="coerce")
+        e50 = c.ewm(span=50, adjust=False).mean()
+        e200 = c.ewm(span=200, adjust=False).mean()
+        g["sec_vs_e50"] = (c / e50 - 1.0) * 100.0
+        g["sec_r1m"] = (c / c.shift(21) - 1.0) * 100.0
+        g["sec_r3m"] = (c / c.shift(63) - 1.0) * 100.0
+        g["trend"] = np.where((c > e50) & (c > e200), "Upward", np.where((c < e50) & (c < e200), "Downward", "Sideways"))
+        g = g.merge(n500_lookup, on="DateStr", how="left")
+        g["n500_r1m"] = g["n500_r1m"].ffill().fillna(0.0)
+        g["n500_r3m"] = g["n500_r3m"].ffill().fillna(0.0)
+        g["sec_rs_1m"] = g["sec_r1m"] - g["n500_r1m"]
+        g["sec_rs_3m"] = g["sec_r3m"] - g["n500_r3m"]
+        verdict = np.where(
+            (g["trend"] == "Upward") & ((g["sec_rs_1m"] >= 0) | (g["sec_rs_3m"] >= 0)),
+            "Lean In",
+            np.where(
+                (g["trend"] == "Downward") & ((g["sec_rs_1m"] < 0) | (g["sec_rs_3m"] < 0)),
+                "Avoid",
+                "Neutral",
+            ),
+        )
+        g["verdict"] = verdict
+        idx_panels[idx_name] = (
+            g["DateStr"].values,
+            g["sec_rs_1m"].values,
+            g["sec_rs_3m"].values,
+            g["sec_vs_e50"].values,
+            g["verdict"].values,
+        )
+
+    out = bull_df.merge(sec_map_df, on="Symbol", how="left")
+    rs1_arr = np.full(len(out), np.nan)
+    rs3_arr = np.full(len(out), np.nan)
+    ve50_arr = np.full(len(out), np.nan)
+    verd_arr = np.full(len(out), "Unmapped", dtype=object)
+
+    pi_vals = out["PULSE_INDEX"].values
+    dt_vals = out["Signal_date_str"].values
+    for i in range(len(out)):
+        pi = pi_vals[i]
+        if not isinstance(pi, str) or pi not in idx_panels:
+            continue
+        dts, r1, r3, v50, vd = idx_panels[pi]
+        pos = np.searchsorted(dts, dt_vals[i], side="right") - 1
+        if pos < 0:
+            continue
+        rs1_arr[i] = r1[pos]
+        rs3_arr[i] = r3[pos]
+        ve50_arr[i] = v50[pos]
+        verd_arr[i] = vd[pos]
+
+    out["Sec_RS_1M"] = rs1_arr
+    out["Sec_RS_3M"] = rs3_arr
+    out["Sec_Pct_Vs_EMA50"] = ve50_arr
+    out["Sec_Verdict"] = verd_arr
+    out["Sec_Lean_In"] = (verd_arr == "Lean In").astype(float)
+    out["Sec_Avoid"] = (verd_arr == "Avoid").astype(float)
+    return out
+
 V140_FEATURES = [
     "is_golden_cross",
     "is_accumulation",
@@ -137,6 +243,8 @@ def _run_oos_and_mtm(
     apply_v141_gates: bool = True,
     add_delivery_features: bool = False,
     min_deliv_ema20: float | None = None,
+    add_sector_features: bool = False,
+    exclude_avoid_sector: bool = False,
 ) -> dict:
     cfg = HORIZON_CONFIG["6M"]
     sub = bull_df.dropna(subset=["ret_6m"]).sort_values("Signal_date_dt").copy()
@@ -165,6 +273,22 @@ def _run_oos_and_mtm(
             if not np.isfinite(sd) or sd <= 1e-9:
                 sd = 1.0
             X_all[feat_c] = ((num - mu) / sd).fillna(0.0).clip(-3.0, 3.0)
+    if add_sector_features:
+        split_tmp = int(len(sub) * 0.60)
+        for raw_c, feat_c in (
+            ("Sec_RS_1M", "sec_rs_1m_z"),
+            ("Sec_RS_3M", "sec_rs_3m_z"),
+            ("Sec_Pct_Vs_EMA50", "sec_vs_ema50_z"),
+        ):
+            num = pd.to_numeric(sub[raw_c], errors="coerce") if raw_c in sub.columns else pd.Series(np.nan, index=sub.index)
+            tr_num = num.iloc[:split_tmp]
+            mu = float(tr_num.mean()) if tr_num.notna().any() else 0.0
+            sd = float(tr_num.std()) if tr_num.notna().sum() > 1 else 1.0
+            if not np.isfinite(sd) or sd <= 1e-9:
+                sd = 1.0
+            X_all[feat_c] = ((num - mu) / sd).fillna(0.0).clip(-3.0, 3.0)
+        X_all["sec_lean_in"] = pd.to_numeric(sub.get("Sec_Lean_In", 0.0), errors="coerce").fillna(0.0)
+        X_all["sec_avoid"] = pd.to_numeric(sub.get("Sec_Avoid", 0.0), errors="coerce").fillna(0.0)
 
     max_dt = sub["Signal_date_dt"].max()
     age_days = np.maximum(0.0, (max_dt - sub["Signal_date_dt"]).dt.days.values.astype(float))
@@ -185,6 +309,8 @@ def _run_oos_and_mtm(
         )
         if min_deliv_ema20 is not None and "Deliv_EMA20" in oos_df.columns:
             gate_mask = gate_mask & (pd.to_numeric(oos_df["Deliv_EMA20"], errors="coerce").fillna(0) >= min_deliv_ema20)
+        if exclude_avoid_sector and "Sec_Verdict" in oos_df.columns:
+            gate_mask = gate_mask & (oos_df["Sec_Verdict"] != "Avoid")
         gated = oos_df[gate_mask]
     else:
         gated = oos_df
@@ -208,17 +334,22 @@ def _run_oos_and_mtm(
         )
         if min_deliv_ema20 is not None and "Deliv_EMA20" in sub.columns:
             elig = elig & (pd.to_numeric(sub["Deliv_EMA20"], errors="coerce").fillna(0) >= min_deliv_ema20)
+        if exclude_avoid_sector and "Sec_Verdict" in sub.columns:
+            elig = elig & (sub["Sec_Verdict"] != "Avoid")
         sub["eligible"] = elig
     else:
         sub["eligible"] = True
 
     deliv_coefs = {}
-    if add_delivery_features and isinstance(wf_model, dict) and "weights" in wf_model:
+    sector_coefs = {}
+    if isinstance(wf_model, dict) and "weights" in wf_model:
         cols = wf_model.get("features", list(X_all.columns))
         ws = wf_model["weights"]
         for c, w in zip(cols, ws):
-            if c in DELIV_FEATURES:
+            if add_delivery_features and c in DELIV_FEATURES:
                 deliv_coefs[c] = round(float(w), 4)
+            if add_sector_features and c in SECTOR_FEATURES:
+                sector_coefs[c] = round(float(w), 4)
 
     def _sim_mtm(start_date: str) -> dict:
         cand = sub[(sub["Signal_date_dt"] >= pd.Timestamp(start_date)) & sub["eligible"]].copy()
@@ -320,10 +451,16 @@ def _run_oos_and_mtm(
         "mtm_4y": _sim_mtm("2022-01-01"),
         "mtm_2y": _sim_mtm("2025-01-01"),
         "deliv_coefs": deliv_coefs,
+        "sector_coefs": sector_coefs,
     }
 
 
-def run_benchmark(label: str = "", compare_v140: bool = True, test_delivery: bool = False) -> Path:
+def run_benchmark(
+    label: str = "",
+    compare_v140: bool = True,
+    test_delivery: bool = False,
+    test_sector: bool = False,
+) -> Path:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     tag, commit = _git_info()
     run_label = label or tag
@@ -396,6 +533,56 @@ def run_benchmark(label: str = "", compare_v140: bool = True, test_delivery: boo
         )
         results.append(("v1.4.5-deliv-ml+gate30", r_deliv_g))
 
+    sector_coefs = {}
+    if test_sector:
+        conn_s = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        try:
+            bull_s = _attach_historical_sector_features(conn_s, bull)
+        finally:
+            conn_s.close()
+
+        cov_s = (bull_s.dropna(subset=["ret_6m"])["Sec_Verdict"] != "Unmapped").mean() * 100.0
+        print(f"Sector PULSE_INDEX coverage on matured bullish ret_6m signals: {cov_s:.1f}%")
+
+        emp_s = bull_s.dropna(subset=["ret_6m"]).copy()
+        dd_s = pd.to_numeric(emp_s["ret_6m_dd"], errors="coerce")
+        ret_s = pd.to_numeric(emp_s["ret_6m"], errors="coerce")
+        emp_s["pnl"] = np.where(dd_s.notna() & (dd_s <= -HORIZON_CONFIG["6M"]["sl_pct"]), -HORIZON_CONFIG["6M"]["sl_pct"], ret_s) - COST_PCT
+
+        v_rows = []
+        for lbl in ("Lean In", "Neutral", "Avoid", "Unmapped"):
+            g = emp_s[emp_s["Sec_Verdict"] == lbl]["pnl"].values
+            if len(g) == 0:
+                continue
+            w, l = g[g > 0], g[g <= 0]
+            pf = round(float(w.sum() / abs(l.sum())) if len(l) and l.sum() != 0 else 2.0, 2)
+            v_rows.append({"bucket": lbl, "n": len(g), "win_pct": round(float(np.mean(g > 0) * 100.0), 1), "exp_pct": round(float(np.mean(g)), 2), "pf": pf})
+        bucket_sections.append(("Sector Verdict (PULSE_INDEX)", v_rows))
+        bucket_sections.append(("Sec_RS_3M vs Nifty 500 (%)", _bucket_stats(emp_s, "Sec_RS_3M", [-100, -5, 0, 5, 100], ["<-5%", "-5% to 0%", "0% to +5%", ">=+5%"])))
+        bucket_sections.append(("Sec_Pct_Vs_EMA50 (%)", _bucket_stats(emp_s, "Sec_Pct_Vs_EMA50", [-100, 0, 100], ["Below 50 EMA", "Above 50 EMA"])))
+
+        r_sec_ml = _run_oos_and_mtm(
+            bull_s, sym_lookup, breadth_s, close_panel,
+            feature_subset=None, apply_v141_gates=True,
+            add_sector_features=True, exclude_avoid_sector=False,
+        )
+        sector_coefs = r_sec_ml.get("sector_coefs", {})
+        results.append(("v1.4.6-sector-ml", r_sec_ml))
+
+        r_sec_ml_na = _run_oos_and_mtm(
+            bull_s, sym_lookup, breadth_s, close_panel,
+            feature_subset=None, apply_v141_gates=True,
+            add_sector_features=True, exclude_avoid_sector=True,
+        )
+        results.append(("v1.4.6-sector-ml+no-avoid", r_sec_ml_na))
+
+        r_sec_gate = _run_oos_and_mtm(
+            bull_s, sym_lookup, breadth_s, close_panel,
+            feature_subset=None, apply_v141_gates=True,
+            add_sector_features=False, exclude_avoid_sector=True,
+        )
+        results.append(("v1.4.6-no-avoid-gate", r_sec_gate))
+
     md_path = OUT_DIR / f"backtest_{run_label}_{today}.md"
     lines = [
         f"# Backtest Benchmark — {run_label} ({today})",
@@ -431,7 +618,8 @@ def run_benchmark(label: str = "", compare_v140: bool = True, test_delivery: boo
             ])
 
     if bucket_sections:
-        lines += ["", "## Empirical 6M Delivery % Buckets (Matured Bullish Signals, Net of 0.40% Cost)"]
+        sec_title = "Empirical 6M Sector RS Buckets" if test_sector and not test_delivery else "Empirical 6M Delivery % Buckets"
+        lines += ["", f"## {sec_title} (Matured Bullish Signals, Net of 0.40% Cost)"]
         for title, rows in bucket_sections:
             lines += [f"", f"### {title}", "| Bucket | n | Win % | Net Exp % | PF |", "|---|---:|---:|---:|---:|"]
             for b in rows:
@@ -440,6 +628,11 @@ def run_benchmark(label: str = "", compare_v140: bool = True, test_delivery: boo
     if deliv_coefs:
         lines += ["", "## Learned Logistic Coefficients (Standardized Delivery Features)", "| Feature | Weight |", "|---|---:|"]
         for k, v in deliv_coefs.items():
+            lines.append(f"| `{k}` | {v:+.4f} |")
+
+    if sector_coefs:
+        lines += ["", "## Learned Logistic Coefficients (Standardized Sector RS Features)", "| Feature | Weight |", "|---|---:|"]
+        for k, v in sector_coefs.items():
             lines.append(f"| `{k}` | {v:+.4f} |")
 
     if not audit_df.empty:
@@ -458,5 +651,11 @@ if __name__ == "__main__":
     parser.add_argument("--label", default="v1.4.1", help="Version label for report filename")
     parser.add_argument("--no-compare-v140", action="store_true", help="Skip v1.4.0 baseline comparison")
     parser.add_argument("--test-delivery", action="store_true", help="Include 2022-2026 NSE delivery EMA experiment")
+    parser.add_argument("--test-sector", action="store_true", help="Include 2022-2026 Sector RS experiment")
     args = parser.parse_args()
-    run_benchmark(label=args.label, compare_v140=not args.no_compare_v140, test_delivery=args.test_delivery)
+    run_benchmark(
+        label=args.label,
+        compare_v140=not args.no_compare_v140,
+        test_delivery=args.test_delivery,
+        test_sector=args.test_sector,
+    )

@@ -235,6 +235,41 @@ def _load_benchmark_series(cur: sqlite3.Cursor) -> dict | None:
     }
 
 
+def _load_sectors_map(cur: sqlite3.Cursor) -> dict:
+    """Load compact {SYMBOL: [SECTOR, PULSE_INDEX]} from STOCK_DETAILS."""
+    cols = {
+        r[1] for r in cur.execute("PRAGMA table_info(STOCK_DETAILS)").fetchall()
+    }
+    if "SECTOR" not in cols:
+        return {}
+    has_pi = "PULSE_INDEX" in cols
+    pi_expr = "PULSE_INDEX" if has_pi else "NULL"
+    try:
+        rows = cur.execute(
+            f"""
+            SELECT sym, SECTOR, PULSE_INDEX FROM (
+                SELECT UPPER(TRIM(SYMBOL)) AS sym, SECTOR, {pi_expr} AS PULSE_INDEX,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY UPPER(TRIM(SYMBOL))
+                        ORDER BY UPDATE_DATE DESC,
+                                 CASE WHEN SECTOR IS NOT NULL AND SECTOR != '' THEN 0 ELSE 1 END ASC,
+                                 CASE UPPER(TRIM(EXCHANGE)) WHEN 'BOTH' THEN 0 WHEN 'NSE' THEN 1 ELSE 2 END ASC
+                    ) AS rn
+                FROM STOCK_DETAILS
+            )
+            WHERE rn = 1 AND ((SECTOR IS NOT NULL AND SECTOR != '') OR (PULSE_INDEX IS NOT NULL AND PULSE_INDEX != ''))
+            """
+        ).fetchall()
+    except sqlite3.Error as exc:
+        print(f"Warning: STOCK_DETAILS sectors skipped ({exc})")
+        return {}
+    out = {}
+    for sym, sec, pi in rows:
+        if sym:
+            out[str(sym)] = [sec or "", pi or ""]
+    return out
+
+
 def _pack_query(cur: sqlite3.Cursor, sql: str) -> dict:
     try:
         cur.execute(sql)
@@ -304,6 +339,7 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         model_audit = _pack_query(cur, QUERY_MODEL_PERFORMANCE_LOG)
         market_pulse = _pack_query(cur, QUERY_MARKET_PULSE)
         benchmark_series = _load_benchmark_series(cur)
+        sectors_map = _load_sectors_map(cur)
         signals = _pack_query(cur, QUERY_SIGNAL_ACCUMULATION_2025)
     finally:
         conn.close()
@@ -316,6 +352,7 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         "lastUpdated": last_updated,
         "prices": prices,
         "kiteTokens": kite_tokens,
+        "sectors": sectors_map,
         "recommendations": recs,
         "perfSummary": perf_summary,
         "modelAudit": model_audit,

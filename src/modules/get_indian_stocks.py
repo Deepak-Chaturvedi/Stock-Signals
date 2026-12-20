@@ -112,11 +112,24 @@ def get_indian_stocks(data_folder="../data/securities", db_path="../data/stocks.
         "LISTING_DATE"
     ]
 
-    # 6. Add update date
+    # 6. Add update date & preserve existing SECTOR/INDUSTRY/PULSE_INDEX metadata
     df_stocks["UPDATE_DATE"] = datetime.now().strftime("%Y-%m-%d")
 
     # 7. Save to SQLite database
     with sqlite3.connect(db_path) as conn:
+        existing_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(STOCK_DETAILS)").fetchall()
+        }
+        preserve_cols = [c for c in ("SECTOR", "INDUSTRY", "PULSE_INDEX") if c in existing_cols]
+        if preserve_cols:
+            sel_cols = ", ".join(f'MAX("{c}") AS "{c}"' for c in preserve_cols)
+            meta_df = pd.read_sql_query(
+                f"SELECT UPPER(TRIM(SYMBOL)) AS _sym_key, {sel_cols} "
+                f"FROM STOCK_DETAILS GROUP BY UPPER(TRIM(SYMBOL))",
+                conn,
+            )
+            df_stocks["_sym_key"] = df_stocks["SYMBOL"].astype(str).str.strip().str.upper()
+            df_stocks = df_stocks.merge(meta_df, on="_sym_key", how="left").drop(columns=["_sym_key"])
         df_stocks.to_sql(
             "STOCK_DETAILS",
             conn,

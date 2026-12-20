@@ -15,3 +15,4 @@ data/securities/*
 tests/__pycache__/*
 docs/*PLAN*.md
 docs/FUTURE_REQUIREMENTS.md
+AGENTS.md

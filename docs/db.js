@@ -275,6 +275,28 @@
     }
   }
 
+  function loadSectorsMapFromDb(db) {
+    try {
+      const info = db.exec("PRAGMA table_info(STOCK_DETAILS);");
+      const cols = new Set((info?.[0]?.values || []).map(r => r[1]));
+      if (!cols.has("SECTOR")) return {};
+      const piExpr = cols.has("PULSE_INDEX") ? "PULSE_INDEX" : "NULL";
+      const res = db.exec(
+        `SELECT UPPER(TRIM(SYMBOL)) AS sym, MAX(SECTOR) AS sec, MAX(${piExpr}) AS pi ` +
+        `FROM STOCK_DETAILS WHERE SECTOR IS NOT NULL AND SECTOR != '' GROUP BY UPPER(TRIM(SYMBOL));`
+      );
+      const map = {};
+      if (res.length && res[0].values.length) {
+        res[0].values.forEach(([sym, sec, pi]) => {
+          if (sym) map[sym] = [sec || "", pi || ""];
+        });
+      }
+      return map;
+    } catch {
+      return {};
+    }
+  }
+
   async function loadCore() {
     if (cachedCore) return cachedCore;
     if (!corePromise) {
@@ -286,6 +308,7 @@
             lastUpdated: cachedLastUpdated,
             prices: json.prices || {},
             kiteTokens: json.kiteTokens || {},
+            sectors: json.sectors || {},
             recommendations: unpackTable(json.recommendations),
             perfSummary: unpackTable(json.perfSummary),
             modelAudit: unpackTable(json.modelAudit),
@@ -305,6 +328,7 @@
             lastUpdated: cachedLastUpdated,
             prices: getPriceMap(db),
             kiteTokens,
+            sectors: loadSectorsMapFromDb(db),
             recommendations: queryObjects(db, global.QUERY_RECOMMENDATIONS),
             perfSummary: queryObjects(db, global.QUERY_SIGNAL_PERFORMANCE_SUMMARY),
             modelAudit: queryObjects(db, global.QUERY_MODEL_PERFORMANCE_LOG),

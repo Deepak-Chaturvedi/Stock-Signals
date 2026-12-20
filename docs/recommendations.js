@@ -17,6 +17,7 @@ let cachedBenchmarkSeries = null;
 let cachedLastUpdated = null;
 let cachedPriceMap = {};
 let cachedKiteMap = {};
+let cachedSectors = {};
 let drawerCurrentSymbol = null;
 let drawerChartExchange = "BSE";
 let drawerSavedScrollY = 0;
@@ -303,6 +304,7 @@ async function loadRecommendationsFromDB() {
   cachedBenchmarkSeries = core.benchmarkSeries || null;
   cachedLastUpdated = core.lastUpdated || null;
   cachedKiteMap = core.kiteTokens || {};
+  cachedSectors = core.sectors || {};
   _renderLastUpdatedPill(core.lastUpdated);
   dbLoaded = true;
 
@@ -1271,7 +1273,23 @@ function openStockDrawer(symbol) {
 
   const watchlist = getWatchlist();
   document.getElementById("drawerSymbol").textContent = symbol;
-  document.getElementById("drawerCompany").textContent = company;
+  const drawerCompanyEl = document.getElementById("drawerCompany");
+  const secPair = cachedSectors[symbol];
+  if (secPair && (secPair[0] || secPair[1])) {
+    const secLabel = secPair[0] || "";
+    const pulseIdx = secPair[1] || "";
+    const pulseEntry = pulseIdx ? (cachedMarketPulse || []).find(m => m.Index_Name === pulseIdx) : null;
+    const verdict = pulseEntry && pulseEntry.Verdict ? pulseEntry.Verdict : "";
+    const vCls = verdict === "Lean In" ? "positive" : (verdict === "Avoid" ? "negative" : "");
+    const parts = [];
+    if (secLabel) parts.push(secLabel);
+    if (pulseIdx) {
+      parts.push(verdict ? `${pulseIdx} (<span class="${vCls}">${verdict}</span>)` : pulseIdx);
+    }
+    drawerCompanyEl.innerHTML = `${company}<div class="drawer-sector-line">${parts.join(" · ")}</div>`;
+  } else {
+    drawerCompanyEl.textContent = company;
+  }
 
   const starBtn = document.getElementById("drawerStarBtn");
   const isStarred = watchlist.has(symbol);
@@ -1659,6 +1677,11 @@ document.addEventListener("DOMContentLoaded", () => {
         renderPortfolioView();
       }
     }
+  });
+
+  document.getElementById("togglePortfolioManageBtn")?.addEventListener("click", () => {
+    const actions = document.querySelector("#portfolioTimeframeBar .portfolio-actions-compact");
+    if (actions) actions.classList.toggle("mobile-open");
   });
 
   document.getElementById("toggleManualAddBtn")?.addEventListener("click", () => {
