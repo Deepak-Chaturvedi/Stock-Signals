@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.6] - 2026-12-20
+
+### Added
+- **Stock-to-Sector Mapping on `STOCK_DETAILS` (`src/backfill_stock_sectors.py`, `src/modules/get_indian_stocks.py`, `src/optimize_db.py`, `src/export_web_data.py`, `docs/db.js`, `docs/recommendations.js`, `docs/style.css`):** Added `SECTOR`, `INDUSTRY`, and `PULSE_INDEX` directly on `STOCK_DETAILS` (zero new tables; **+0.17 MB** total DB growth, **99.8%** `STOCK_PRICES` & **99.6%** `SIGNAL_RECOMMENDATIONS` coverage via official NSE constituent CSVs + Yahoo `quoteSummary` crumb backfill). Preserved automatically across `get_indian_stocks.py` refreshes and `optimize_db.py` deduplication, exported compactly in `docs/data/web_core.json` (**364.9 KB gzipped**), and displayed as a succinct 1-line subtitle under the company name in the **Stock Detail Drawer** (e.g., `IT · Nifty IT (Lean In)`).
+- **Compact 1-Row Mobile Portfolio View (`docs/portfolio.js`, `docs/index.html`, `docs/recommendations.js`, `docs/style.css`):** Fitted all 5 Portfolio KPI cards into 1 crisp horizontal row on mobile (`≤ 767px`) using Indian compact notation (**2 decimals for `Cr`**, **1 decimal for `L`**, **whole `K`**), full `Unrealized` / `Dividends` headings and `Active` / `Sold` counts (Desktop keeps exact `₹` values), single-row horizontal-scrolling `Timeframe` & `Action` pills, and a 1-tap `⚙️ Manage` toggle for Capital/CSV controls.
+- **Sector RS Backtest Mode & Unit Tests (`src/run_backtest_benchmark.py`, `tests/test_delivery_and_export.py`):** Added `--test-sector` leak-free 4-year walk-forward OOS & MTM benchmark mode (ML scoring weights kept untouched) and unit test `test_sectors_export_and_optimize_preserves_columns`.
+
+### Changed
+- **Repo Hygiene & Cache Busting (`.gitignore`, `docs/index.html`, `docs/sw.js`):** Added `AGENTS.md` to `.gitignore` and bumped static asset cache versions (`style.css?v=32`, `db.js?v=5`, `portfolio.js?v=26`, `recommendations.js?v=54`, `sw.js` → `stock-signals-ui-v31`).
+
 ## [1.4.5] - 2026-12-20
 
 ### Added

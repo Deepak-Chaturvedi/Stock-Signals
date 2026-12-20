@@ -154,3 +154,49 @@ def test_export_web_data_includes_benchmark_and_delivery_emas(tmp_path):
     assert "Deliv_EMA20" in core["recommendations"]["cols"]
     assert "Deliv_EMA50" in core["recommendations"]["cols"]
     assert "Deliv_Spike" in core["recommendations"]["cols"]
+
+
+def test_sectors_export_and_optimize_preserves_columns(tmp_path):
+    from optimize_db import optimize_database
+
+    db_path = tmp_path / "sec.db"
+    out_dir = tmp_path / "out"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE STOCK_DETAILS (
+            ISIN_NUMBER TEXT, SYMBOL TEXT, COMPANY_NAME TEXT, EXCHANGE TEXT,
+            LISTING_DATE TEXT, UPDATE_DATE TEXT, SECTOR TEXT, INDUSTRY TEXT, PULSE_INDEX TEXT
+        )
+        """
+    )
+    conn.executemany(
+        "INSERT INTO STOCK_DETAILS VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            ("INE001A01018", "TCS", "TCS Ltd", "BOTH", "2004-08-25", "2026-12-01", "IT", "Information Technology", "Nifty IT"),
+            ("INE001A01018", "TCS", "TCS Ltd", "BOTH", "2004-08-25", "2026-12-18", "IT", "Information Technology", "Nifty IT"),
+            ("INE002A01018", "HDFCBANK", "HDFC Bank", "NSE", "1995-11-08", "2026-12-18", "Banking", "Financial Services", "Nifty Bank"),
+        ],
+    )
+    conn.execute("CREATE TABLE STOCK_PRICES (SYMBOL TEXT, Close REAL, Date TEXT)")
+    conn.execute("INSERT INTO STOCK_PRICES VALUES ('TCS', 4000.0, '2026-12-18')")
+    conn.commit()
+    conn.close()
+
+    optimize_database(db_path, backup_dir=tmp_path / "backups", skip_backup=True)
+
+    conn2 = sqlite3.connect(str(db_path))
+    rows = conn2.execute("SELECT SYMBOL, SECTOR, INDUSTRY, PULSE_INDEX FROM STOCK_DETAILS ORDER BY SYMBOL").fetchall()
+    conn2.close()
+    assert rows == [
+        ("HDFCBANK", "Banking", "Financial Services", "Nifty Bank"),
+        ("TCS", "IT", "Information Technology", "Nifty IT"),
+    ]
+
+    export_web_data(db_path=db_path, out_dir=out_dir)
+    import json
+    core = json.loads((out_dir / "web_core.json").read_text(encoding="utf-8"))
+    assert core["sectors"] == {
+        "TCS": ["IT", "Nifty IT"],
+        "HDFCBANK": ["Banking", "Nifty Bank"],
+    }

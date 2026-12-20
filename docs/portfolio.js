@@ -1464,6 +1464,19 @@
     };
   }
 
+  function fmtCompactRs(v) {
+    const abs = Math.abs(Number(v) || 0);
+    if (abs >= 1e7) return `₹${(abs / 1e7).toFixed(2)}Cr`;
+    if (abs >= 1e5) return `₹${(abs / 1e5).toFixed(1)}L`;
+    if (abs >= 1e3) return `₹${Math.round(abs / 1e3)}K`;
+    return `₹${Math.round(abs)}`;
+  }
+
+  function fmtSignedCompactRs(v) {
+    const n = Number(v) || 0;
+    return `${n >= 0 ? "+" : "-"}${fmtCompactRs(Math.abs(n))}`;
+  }
+
   function renderPortfolioView(cachedRecommendations = [], cachedPriceMap = {}, cachedMarketPulse = [], cachedPerfSummary = [], cachedBenchmarkSeries = null, lastUpdated = null) {
     let trades = getTrades();
     let dividends = getDividends();
@@ -1503,6 +1516,7 @@
     const tableWrap = document.getElementById("portfolioTableContainer");
     const cardsWrap = document.getElementById("portfolioCardsContainer");
     const kpiEl = document.getElementById("portfolioKpis");
+    const tfBarEl = document.getElementById("portfolioTimeframeBar");
     const tfGroupEl = document.getElementById("portfolioTimeframeGroup");
     const insightsEl = document.getElementById("portfolioInsightsPanel");
     const unmatchedEl = document.getElementById("unmatchedSellsNotice");
@@ -1519,12 +1533,14 @@
       if (tableWrap) tableWrap.style.display = "none";
       if (cardsWrap) cardsWrap.style.display = "none";
       if (kpiEl) kpiEl.style.display = "none";
+      if (tfBarEl) tfBarEl.classList.add("is-empty");
       if (tfGroupEl) tfGroupEl.style.display = "none";
       if (insightsEl) insightsEl.style.display = "none";
       if (unmatchedEl) unmatchedEl.style.display = "none";
       return;
     }
 
+    if (tfBarEl) tfBarEl.classList.remove("is-empty");
     if (tfGroupEl) tfGroupEl.style.display = "flex";
     const fifo = computePortfolioFIFO(trades, dividends, meta.overrides);
     const sliced = slicePortfolioByTimeframe(fifo, pState.timeframe);
@@ -1673,31 +1689,43 @@
 
     if (kpiEl) {
       kpiEl.style.display = "grid";
+      kpiEl.className = `kpi-grid ${f.hasDividends ? "kpi-cols-5" : "kpi-cols-4"}`;
       const privCountSub = `🔒 Private · ${activeRows.length} active · ${closedRows.length} sold${allActiveSub}`;
+      const kCard = (dLabel, mLabel, dVal, mVal, dSub, mSub, valCls = "", exactTitle = "") => {
+        const tAttr = exactTitle ? ` title="${exactTitle}"` : "";
+        return `
+          <div class="kpi-card"${tAttr}>
+            <div class="kpi-label"><span class="kpi-desktop">${dLabel}</span><span class="kpi-mobile">${mLabel}</span></div>
+            <div class="kpi-val ${valCls}"><span class="kpi-desktop">${dVal}</span><span class="kpi-mobile">${mVal}</span></div>
+            ${(dSub || mSub) ? `<div class="kpi-sub"><span class="kpi-desktop">${dSub || ""}</span><span class="kpi-mobile">${mSub || ""}</span></div>` : ""}
+          </div>
+        `;
+      };
+      const invLabelD = sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested";
       if (pState.scope === "SOLD") {
-        kpiEl.innerHTML = `
-          <div class="kpi-card"><div class="kpi-label">Sold Cost Basis${tfTag}</div><div class="kpi-val">${fmtRs(f.closedCost)}</div><div class="kpi-sub">Proceeds: ${fmtRs(f.closedProceeds)}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L${tfTag}</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">${f.closedCount} sold</div></div>
-          <div class="kpi-card"><div class="kpi-label">Sold Win Rate${tfTag}</div><div class="kpi-val">${fmtPct(f.winRate)}</div><div class="kpi-sub">PF ${f.profitFactor}</div></div>
-          <div class="kpi-card"><div class="kpi-label">${sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested"}</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">${privCountSub}</div></div>
-          ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends${tfTag}</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div></div>` : ""}
-        `;
+        kpiEl.innerHTML = [
+          kCard(`Sold Cost Basis${tfTag}`, "Sold Cost", fmtRs(f.closedCost), fmtCompactRs(f.closedCost), `Proceeds: ${fmtRs(f.closedProceeds)}`, `${f.closedCount} Sold`, "", `Sold Cost: ${fmtRs(f.closedCost)}`),
+          kCard(`Realized P&amp;L${tfTag}`, "Realized", `${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})`, fmtSignedCompactRs(f.realizedPnl), `${f.closedCount} sold`, fmtPct(f.realizedPct, true), f.realizedPnl >= 0 ? "positive" : "negative", `Realized: ${fmtSignedRs(f.realizedPnl)}`),
+          kCard(`Sold Win Rate${tfTag}`, "Win Rate", fmtPct(f.winRate), fmtPct(f.winRate), `PF ${f.profitFactor}`, `PF ${f.profitFactor}`),
+          kCard(invLabelD, "Invested", fmtRs(f.totalInvestedAllTime), fmtCompactRs(f.totalInvestedAllTime), privCountSub, `${activeRows.length} Active`, "", `Invested: ${fmtRs(f.totalInvestedAllTime)}`),
+          f.hasDividends ? kCard(`Dividends${tfTag}`, "Dividends", `+${fmtRs(f.totalDividends)}`, fmtSignedCompactRs(f.totalDividends), "", "Received", "positive", `Dividends: +${fmtRs(f.totalDividends)}`) : ""
+        ].join("");
       } else if (pState.scope === "ALL") {
-        kpiEl.innerHTML = `
-          <div class="kpi-card"><div class="kpi-label">${sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested"}</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">${privCountSub}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Unrealized P&amp;L${tfTag}</div><div class="kpi-val ${unrealPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(unrealPnl)} (${fmtPct(unrealPct, true)})</div><div class="kpi-sub">${unrealSub}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L${tfTag}</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">${closedRows.length} sold · WR ${fmtPct(f.winRate)}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Net Total P&amp;L${tfTag}</div><div class="kpi-val ${netTotalPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(netTotalPnl)} (${fmtPct(netTotalPct, true)})</div><div class="kpi-sub">Unreal + Real${f.hasDividends ? " + Div" : ""}</div></div>
-          ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends${tfTag}</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div><div class="kpi-sub">PF ${f.profitFactor}</div></div>` : ""}
-        `;
+        kpiEl.innerHTML = [
+          kCard(invLabelD, "Invested", fmtRs(f.totalInvestedAllTime), fmtCompactRs(f.totalInvestedAllTime), privCountSub, `${activeRows.length} Active`, "", `Invested: ${fmtRs(f.totalInvestedAllTime)}`),
+          kCard(`Unrealized P&amp;L${tfTag}`, "Unrealized", `${fmtSignedRs(unrealPnl)} (${fmtPct(unrealPct, true)})`, fmtSignedCompactRs(unrealPnl), unrealSub, fmtPct(unrealPct, true), unrealPnl >= 0 ? "positive" : "negative", `Unrealized: ${fmtSignedRs(unrealPnl)}`),
+          kCard(`Realized P&amp;L${tfTag}`, "Realized", `${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})`, fmtSignedCompactRs(f.realizedPnl), `${closedRows.length} sold · WR ${fmtPct(f.winRate)}`, `${closedRows.length} Sold`, f.realizedPnl >= 0 ? "positive" : "negative", `Realized: ${fmtSignedRs(f.realizedPnl)}`),
+          kCard(`Net Total P&amp;L${tfTag}`, "Net P&amp;L", `${fmtSignedRs(netTotalPnl)} (${fmtPct(netTotalPct, true)})`, fmtSignedCompactRs(netTotalPnl), `Unreal + Real${f.hasDividends ? " + Div" : ""}`, fmtPct(netTotalPct, true), netTotalPnl >= 0 ? "positive" : "negative", `Net P&L: ${fmtSignedRs(netTotalPnl)}`),
+          f.hasDividends ? kCard(`Dividends${tfTag}`, "Dividends", `+${fmtRs(f.totalDividends)}`, fmtSignedCompactRs(f.totalDividends), `PF ${f.profitFactor}`, `WR ${fmtPct(f.winRate)}`, "positive", `Dividends: +${fmtRs(f.totalDividends)}`) : ""
+        ].join("");
       } else {
-        kpiEl.innerHTML = `
-          <div class="kpi-card"><div class="kpi-label">Active Value${tfTag}</div><div class="kpi-val">${fmtRs(totalCurrent)}</div><div class="kpi-sub">Cost: ${fmtRs(totalInvested)}${allActiveSub}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Unrealized P&amp;L${tfTag}</div><div class="kpi-val ${unrealPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(unrealPnl)} (${fmtPct(unrealPct, true)})</div><div class="kpi-sub">${unrealSub}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Realized P&amp;L${tfTag}</div><div class="kpi-val ${f.realizedPnl >= 0 ? "positive" : "negative"}">${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})</div><div class="kpi-sub">${closedRows.length} sold · WR ${fmtPct(f.winRate)} · PF ${f.profitFactor}</div></div>
-          <div class="kpi-card"><div class="kpi-label">${sliced.isFiltered ? `Period Invested${tfTag}` : "All-Time Invested"}</div><div class="kpi-val">${fmtRs(f.totalInvestedAllTime)}</div><div class="kpi-sub">${privCountSub}</div></div>
-          ${f.hasDividends ? `<div class="kpi-card"><div class="kpi-label">Dividends${tfTag}</div><div class="kpi-val positive">+${fmtRs(f.totalDividends)}</div></div>` : ""}
-        `;
+        kpiEl.innerHTML = [
+          kCard(`Active Value${tfTag}`, "Active", fmtRs(totalCurrent), fmtCompactRs(totalCurrent), `Cost: ${fmtRs(totalInvested)}${allActiveSub}`, `${activeRows.length} Active`, "", `Active Value: ${fmtRs(totalCurrent)}`),
+          kCard(`Unrealized P&amp;L${tfTag}`, "Unrealized", `${fmtSignedRs(unrealPnl)} (${fmtPct(unrealPct, true)})`, fmtSignedCompactRs(unrealPnl), unrealSub, fmtPct(unrealPct, true), unrealPnl >= 0 ? "positive" : "negative", `Unrealized: ${fmtSignedRs(unrealPnl)}`),
+          kCard(`Realized P&amp;L${tfTag}`, "Realized", `${fmtSignedRs(f.realizedPnl)} (${fmtPct(f.realizedPct, true)})`, fmtSignedCompactRs(f.realizedPnl), `${closedRows.length} sold · WR ${fmtPct(f.winRate)} · PF ${f.profitFactor}`, `${closedRows.length} Sold`, f.realizedPnl >= 0 ? "positive" : "negative", `Realized: ${fmtSignedRs(f.realizedPnl)}`),
+          kCard(invLabelD, "Invested", fmtRs(f.totalInvestedAllTime), fmtCompactRs(f.totalInvestedAllTime), privCountSub, `Cost ${fmtCompactRs(totalInvested)}`, "", `Invested: ${fmtRs(f.totalInvestedAllTime)}`),
+          f.hasDividends ? kCard(`Dividends${tfTag}`, "Dividends", `+${fmtRs(f.totalDividends)}`, fmtSignedCompactRs(f.totalDividends), "", `WR ${fmtPct(f.winRate)}`, "positive", `Dividends: +${fmtRs(f.totalDividends)}`) : ""
+        ].join("");
       }
     }
 
@@ -2239,6 +2267,8 @@
     computePortfolioFIFO,
     getTimeframeBounds,
     slicePortfolioByTimeframe,
+    fmtCompactRs,
+    fmtSignedCompactRs,
     computeXIRR,
     computeBenchmarkComparison,
     computeCapitalAllocation,

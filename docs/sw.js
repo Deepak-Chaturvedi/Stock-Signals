@@ -1,6 +1,6 @@
 // sw.js — Lightweight Network-First Service Worker for Static UI Assets
 
-const CACHE_NAME = "stock-signals-ui-v27";
+const CACHE_NAME = "stock-signals-ui-v31";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
