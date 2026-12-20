@@ -245,6 +245,7 @@ def _run_oos_and_mtm(
     min_deliv_ema20: float | None = None,
     add_sector_features: bool = False,
     exclude_avoid_sector: bool = False,
+    sector_nudge: dict | None = None,
 ) -> dict:
     cfg = HORIZON_CONFIG["6M"]
     sub = bull_df.dropna(subset=["ret_6m"]).sort_values("Signal_date_dt").copy()
@@ -299,6 +300,29 @@ def _run_oos_and_mtm(
     oos_df = sub.iloc[split_idx:].copy()
     oos_pnls = pnls[split_idx:]
     oos_probs = predict_proba_model(wf_model, X_all.iloc[split_idx:])
+    full_probs = predict_proba_model(wf_model, X_all)
+
+    if sector_nudge and "Sec_Verdict" in sub.columns:
+        lean_boost = float(sector_nudge.get("lean_in", 0.0))
+        sweet_boost = float(sector_nudge.get("sweet_spot", 0.0))
+        avoid_pen = float(sector_nudge.get("avoid", 0.0))
+
+        def _compute_nudge(df_part: pd.DataFrame) -> np.ndarray:
+            v = df_part["Sec_Verdict"].values
+            rs3 = pd.to_numeric(df_part.get("Sec_RS_3M", np.nan), errors="coerce").values
+            nudge = np.zeros(len(df_part), dtype=float)
+            lean_mask = v == "Lean In"
+            avoid_mask = v == "Avoid"
+            nudge[lean_mask] += lean_boost
+            if sweet_boost != 0.0:
+                sweet_mask = lean_mask & np.isfinite(rs3) & (rs3 >= 0.0) & (rs3 <= 5.0)
+                nudge[sweet_mask] += sweet_boost
+            nudge[avoid_mask] += avoid_pen
+            return nudge
+
+        full_probs = np.clip(full_probs + _compute_nudge(sub), 0.01, 0.99)
+        oos_probs = np.clip(oos_probs + _compute_nudge(oos_df), 0.01, 0.99)
+
     oos_df["prob"] = oos_probs
     oos_df["pnl"] = oos_pnls
 
@@ -325,7 +349,6 @@ def _run_oos_and_mtm(
     oos_pf = round(float(tw.sum() / abs(tl.sum())) if len(tl) and tl.sum() != 0 else 2.0, 2)
 
     # Full-sample probability ranking for MTM simulation (2022-2026 & 2025-2026)
-    full_probs = predict_proba_model(wf_model, X_all)
     sub["prob"] = full_probs
     if apply_v141_gates and "Stage2_Trend" in sub.columns:
         elig = (
@@ -460,6 +483,7 @@ def run_benchmark(
     compare_v140: bool = True,
     test_delivery: bool = False,
     test_sector: bool = False,
+    test_sector_weights: bool = False,
 ) -> Path:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     tag, commit = _git_info()
@@ -583,6 +607,34 @@ def run_benchmark(
         )
         results.append(("v1.4.6-no-avoid-gate", r_sec_gate))
 
+    if test_sector_weights:
+        conn_sw = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        try:
+            bull_sw = _attach_historical_sector_features(conn_sw, bull)
+        finally:
+            conn_sw.close()
+
+        cov_sw = (bull_sw.dropna(subset=["ret_6m"])["Sec_Verdict"] != "Unmapped").mean() * 100.0
+        print(f"Sector PULSE_INDEX coverage on matured bullish ret_6m signals: {cov_sw:.1f}%")
+
+        # Replace single baseline label cleanly for readability in sweep table
+        if results and results[-1][0] == run_label:
+            results[-1] = ("v1.4.1-current", results[-1][1])
+
+        sweep_variants = [
+            ("sec-weight-light (+3/0/-3)", {"lean_in": 0.03, "avoid": -0.03}),
+            ("sec-weight-med (+5/0/-5)", {"lean_in": 0.05, "avoid": -0.05}),
+            ("sec-weight-asym (+4+2/0/-6)", {"lean_in": 0.04, "sweet_spot": 0.02, "avoid": -0.06}),
+            ("sec-avoid-pen-only (0/0/-8)", {"lean_in": 0.0, "avoid": -0.08}),
+        ]
+        for v_name, nudge_cfg in sweep_variants:
+            rv = _run_oos_and_mtm(
+                bull_sw, sym_lookup, breadth_s, close_panel,
+                feature_subset=None, apply_v141_gates=True,
+                sector_nudge=nudge_cfg,
+            )
+            results.append((v_name, rv))
+
     md_path = OUT_DIR / f"backtest_{run_label}_{today}.md"
     lines = [
         f"# Backtest Benchmark — {run_label} ({today})",
@@ -652,10 +704,12 @@ if __name__ == "__main__":
     parser.add_argument("--no-compare-v140", action="store_true", help="Skip v1.4.0 baseline comparison")
     parser.add_argument("--test-delivery", action="store_true", help="Include 2022-2026 NSE delivery EMA experiment")
     parser.add_argument("--test-sector", action="store_true", help="Include 2022-2026 Sector RS experiment")
+    parser.add_argument("--test-sector-weights", action="store_true", help="Sweep bounded Sector score nudges (ML weights untouched)")
     args = parser.parse_args()
     run_benchmark(
         label=args.label,
         compare_v140=not args.no_compare_v140,
         test_delivery=args.test_delivery,
         test_sector=args.test_sector,
+        test_sector_weights=args.test_sector_weights,
     )

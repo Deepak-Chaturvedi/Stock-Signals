@@ -3,6 +3,7 @@ import pandas as pd
 import numpy as np
 
 from src.recommendation_engine import (
+    FEATURE_COLS,
     compute_historical_signal_stats,
     compute_signal_breadth_regime,
     _build_symbol_history_lookup,
@@ -312,3 +313,46 @@ def test_upsert_signal_returns_percent_scale(tmp_path):
     assert len(out) == 1
     assert round(float(out.iloc[0]["ret_sinceSignal"]), 2) == 60.87
     assert out.iloc[0]["ret_sinceSignal_perc"] == "61%"
+
+
+def test_sector_pulse_nudge_and_feature_cols_unchanged(tmp_path):
+    # ML feature vector must remain untouched (25 features, no sector features inside ML model)
+    assert len(FEATURE_COLS) == 25
+    assert not any("sec" in c.lower() for c in FEATURE_COLS)
+
+    db_path = _create_mock_db(tmp_path)
+    conn = sqlite3.connect(db_path)
+
+    # Replace STOCK_DETAILS with 3 identical candidates mapped to different Sector Pulse verdicts
+    pd.DataFrame([
+        {"SYMBOL": "SWEET", "COMPANY_NAME": "Sweet Ltd", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11", "PULSE_INDEX": "Nifty IT"},
+        {"SYMBOL": "LEAN", "COMPANY_NAME": "Lean Ltd", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11", "PULSE_INDEX": "Nifty Pharma"},
+        {"SYMBOL": "AVOID", "COMPANY_NAME": "Avoid Ltd", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11", "PULSE_INDEX": "Nifty Realty"},
+    ]).to_sql("STOCK_DETAILS", conn, if_exists="replace", index=False)
+
+    pd.DataFrame([
+        {"SYMBOL": "SWEET", "Close": 101.0, "Date": "2026-12-11"},
+        {"SYMBOL": "LEAN", "Close": 101.0, "Date": "2026-12-11"},
+        {"SYMBOL": "AVOID", "Close": 101.0, "Date": "2026-12-11"},
+    ]).to_sql("STOCK_PRICES", conn, if_exists="replace", index=False)
+
+    pd.DataFrame([
+        {"Symbol": "SWEET", "Date": "2026-12-10", "Close": 100.0, "RSI": 60.0, "AD_Slope": 0.08, "Avg_Volume_Spike": 1.3, "Accum_Score": 75.0, "Signal_Stage": "Steady Accumulation"},
+        {"Symbol": "LEAN", "Date": "2026-12-10", "Close": 100.0, "RSI": 60.0, "AD_Slope": 0.08, "Avg_Volume_Spike": 1.3, "Accum_Score": 75.0, "Signal_Stage": "Steady Accumulation"},
+        {"Symbol": "AVOID", "Date": "2026-12-10", "Close": 100.0, "RSI": 60.0, "AD_Slope": 0.08, "Avg_Volume_Spike": 1.3, "Accum_Score": 75.0, "Signal_Stage": "Steady Accumulation"},
+    ]).to_sql("SIGNAL_ACCUMULATION_STEADY", conn, if_exists="replace", index=False)
+
+    pd.DataFrame([
+        {"Index_Name": "Nifty IT", "Category": "SECTOR", "Verdict": "Lean In", "RS_3M_Vs_Nifty500": 2.5},
+        {"Index_Name": "Nifty Pharma", "Category": "SECTOR", "Verdict": "Lean In", "RS_3M_Vs_Nifty500": 12.0},
+        {"Index_Name": "Nifty Realty", "Category": "SECTOR", "Verdict": "Avoid", "RS_3M_Vs_Nifty500": -4.0},
+    ]).to_sql("MARKET_PULSE", conn, if_exists="replace", index=False)
+    conn.commit()
+    conn.close()
+
+    rec_df = generate_recommendations(db_path).set_index("Symbol")
+    assert rec_df.loc["SWEET", "Confidence_Score"] > rec_df.loc["LEAN", "Confidence_Score"]
+    assert rec_df.loc["LEAN", "Confidence_Score"] > rec_df.loc["AVOID", "Confidence_Score"]
+    assert "Sector: Nifty IT Lean In (+6)" in rec_df.loc["SWEET", "Rationale"]
+    assert "Sector: Nifty Pharma Lean In (+4)" in rec_df.loc["LEAN", "Rationale"]
+    assert "Sector: Nifty Realty Avoid (-6)" in rec_df.loc["AVOID", "Rationale"]
