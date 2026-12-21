@@ -28,6 +28,7 @@ const recState = {
   horizon: "BEST",    // BEST | 1M | 3M | 6M
   days: 30,           // 30 | 90 | 180 | 365
   pfilter: "ALL",     // ALL | WATCHLIST | HELD | NEW
+  sector: "",         // active PULSE_INDEX filter (e.g. "Nifty IT")
   action: "ALL",      // ALL | STRONG BUY | BUY | BOOK PARTIAL | HOLD | EXIT | AVOID | SELL
   entryOnly: false,
   viewMode: "AUTO",   // AUTO | TABLE | CARDS
@@ -330,6 +331,17 @@ function _getMarketMoodInfo() {
   return { regime, wr, cls, moodWord, desc };
 }
 
+function togglePulseSectorFilter(indexName, ev) {
+  if (ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+  }
+  recState.sector = (!indexName || recState.sector === indexName) ? "" : indexName;
+  renderMarketPulsePanel();
+  renderRecommendations();
+}
+window.togglePulseSectorFilter = togglePulseSectorFilter;
+
 function renderMarketPulsePanel() {
   const panel = document.getElementById("marketPulsePanel");
   if (!panel) return;
@@ -344,16 +356,29 @@ function renderMarketPulsePanel() {
   const caps = hasPulse ? cachedMarketPulse.filter(m => m.Category === "BROAD" || m.Category === "CAP_TIER") : [];
   const sectors = hasPulse ? cachedMarketPulse.filter(m => m.Category === "SECTOR") : [];
   const leanSectors = sectors.filter(s => s.Verdict === "Lean In");
+  const neutralSectors = sectors.filter(s => s.Verdict !== "Lean In" && s.Verdict !== "Avoid");
   const avoidSectors = sectors.filter(s => s.Verdict === "Avoid");
 
   const n500 = caps.find(c => c.Index_Name === "Nifty 500") || caps[0];
   const leanStr = leanSectors.length ? leanSectors.slice(0, 3).map(s => s.Index_Name.replace("Nifty ", "")).join(", ") : "None";
   const vCls = v => (v === "Lean In" ? "pulse-lean" : (v === "Avoid" ? "pulse-avoid" : "pulse-neutral"));
+  const escAttr = s => String(s || "").replace(/'/g, "\\'").replace(/"/g, "&quot;");
+  const sectorBtn = (s, cls) => {
+    const idx = s.Index_Name || "";
+    const shortName = idx.replace("Nifty ", "");
+    const isActive = recState.sector === idx;
+    const safeIdx = escAttr(idx);
+    return `<button type="button" class="pulse-chip ${cls} pulse-chip-btn${isActive ? " active" : ""}" onclick="togglePulseSectorFilter('${safeIdx}', event)" title="Filter Picks by ${safeIdx}">${shortName} (${fmtPct(s.RS_1M_Vs_Nifty500, true)} RS)</button>`;
+  };
 
   const sumParts = [];
   if (mood) sumParts.push(`Mood: <strong>${mood.moodWord}</strong> (${mood.wr})`);
   if (n500) sumParts.push(`Nifty 500: <strong>${n500.Trend || "-"} (${fmtPct(n500.Ret_1M_Pct, true)} 1M)</strong>`);
   if (sectors.length) sumParts.push(`Lean In: <span class="positive">${leanStr}</span>`);
+
+  const activeFilterHtml = recState.sector
+    ? ` <button type="button" class="pulse-chip pulse-filter-active" onclick="togglePulseSectorFilter('', event)" title="Clear sector filter">Filter: ${recState.sector.replace("Nifty ", "")} ✕</button>`
+    : "";
 
   const moodHtml = mood
     ? `<div class="regime-banner mood-inline-banner ${mood.cls}"><strong>Market Mood: ${mood.moodWord}</strong> — ${mood.desc}</div>`
@@ -378,13 +403,18 @@ function renderMarketPulsePanel() {
       <div class="pulse-sectors-row">
         <span class="control-label">Lean Into:</span>
         ${leanSectors.length
-          ? leanSectors.map(s => `<span class="pulse-chip pulse-lean">${s.Index_Name.replace("Nifty ", "")} (${fmtPct(s.RS_1M_Vs_Nifty500, true)} RS)</span>`).join("")
+          ? leanSectors.map(s => sectorBtn(s, "pulse-lean")).join("")
           : `<span style="font-size:11.5px;color:var(--text-secondary);">No strong leading sectors</span>`}
       </div>
+      ${neutralSectors.length ? `
+      <div class="pulse-sectors-row">
+        <span class="control-label">Neutral:</span>
+        ${neutralSectors.map(s => sectorBtn(s, "pulse-neutral")).join("")}
+      </div>` : ""}
       <div class="pulse-sectors-row">
         <span class="control-label">Avoid / Caution:</span>
         ${avoidSectors.length
-          ? avoidSectors.map(s => `<span class="pulse-chip pulse-avoid">${s.Index_Name.replace("Nifty ", "")} (${fmtPct(s.RS_1M_Vs_Nifty500, true)} RS)</span>`).join("")
+          ? avoidSectors.map(s => sectorBtn(s, "pulse-avoid")).join("")
           : `<span style="font-size:11.5px;color:var(--text-secondary);">No lagging sectors flagged</span>`}
       </div>
     ` : ""}
@@ -392,7 +422,7 @@ function renderMarketPulsePanel() {
 
   panel.style.display = "block";
   panel.innerHTML = `
-    <summary>📡 ${sumParts.join(" · ")}</summary>
+    <summary>📡 ${sumParts.join(" · ")}${activeFilterHtml}</summary>
     ${moodHtml}
     ${pulseHtml}
   `;
@@ -669,6 +699,13 @@ function renderRecommendations() {
   else if (recState.pfilter === "HELD") rows = rows.filter(r => r._IsHeld);
   else if (recState.pfilter === "NEW") rows = rows.filter(r => !r._IsHeld);
 
+  if (recState.sector) {
+    rows = rows.filter(r => {
+      const secPair = cachedSectors[r.Symbol];
+      return secPair && secPair[1] === recState.sector;
+    });
+  }
+
   renderRecKpis(rows);
 
   if (recState.entryOnly) {
@@ -812,7 +849,8 @@ function renderPortfolioView() {
       cachedMarketPulse,
       cachedPerfSummary,
       cachedBenchmarkSeries,
-      cachedLastUpdated
+      cachedLastUpdated,
+      cachedSectors
     );
   }
 }
@@ -901,14 +939,14 @@ function _getStatusGuidance(rec, p, snap = null) {
       return { cls: "guide-good", text: `You hold ${qtyStr} sh (${pnlStr}) — ${a.Status}: ${a.ExecHint}` };
     }
     if (st.includes("IN ENTRY ZONE") && (act === "STRONG BUY" || act === "BUY")) {
-      if (a.CurrentValue >= 210000) {
-        return { cls: "guide-good", text: `Fresh ${act} in zone — you already hold ${qtyStr} sh (${valStr}, ${pnlStr}) at full 2-pyramid size. Hold & trail SL at ${_fmtRs(a.StopLoss)}.` };
+      if (a.WeightPct >= 7.5) {
+        return { cls: "guide-good", text: `Fresh ${act} in zone — you already hold ${qtyStr} sh (${valStr}, ${pnlStr}) at full 8% cap. Hold & trail SL at ${_fmtRs(a.StopLoss)}.` };
       }
       if (a.PnlPct !== null && a.PnlPct < 2) {
         const trigPx = _fmtRs(a.AvgBuy * 1.02);
         return { cls: "guide-warn", text: `Fresh ${act} in zone, and you hold ${qtyStr} sh (${valStr}, ${pnlStr}). Don't average down — Pyramid unlocks at ≥+2% (${trigPx}) if cash is available.` };
       }
-      return { cls: "guide-warn", text: `Fresh ${act} in zone, and you hold ${qtyStr} sh (${valStr}, ${pnlStr}). Hold for now — check deployable cash, 12% cap, or Market Mood before adding.` };
+      return { cls: "guide-warn", text: `Fresh ${act} in zone, and you hold ${qtyStr} sh (${valStr}, ${pnlStr}). Hold for now — check deployable cash, 8% cap, 4-core limit, or 30% sector cap before adding.` };
     }
   }
 
@@ -972,8 +1010,8 @@ function _buildTechnicalHealthHtml(rec) {
   }
   if (rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined) {
     const e = Number(rec.Pct_Above_EMA20);
-    const cls = e >= -2 && e <= 6 ? "positive" : (e > 6 ? "amber-txt" : "negative");
-    const tag = e > 6 ? "Stretched" : (e < -2 ? "Below" : "Tight");
+    const cls = e >= -2 && e <= 8 ? "positive" : (e > 8 ? "amber-txt" : "negative");
+    const tag = e > 8 ? "Stretched" : (e < -2 ? "Below" : "Tight");
     cells.push(`<div class="tech-cell"><div class="tech-cell-label">vs 20 EMA</div><div class="tech-cell-val ${cls}">${fmtPct(e, true)} · ${tag}</div></div>`);
   }
   if (rec.AD_Trend_Up !== null && rec.AD_Trend_Up !== undefined) {
@@ -1019,13 +1057,13 @@ function _buildTechnicalHealthHtml(rec) {
 
   const s2Ok = Number(rec.Stage2_Trend) === 1;
   const whOk = rec.Pct_From_52WH !== null && rec.Pct_From_52WH !== undefined && Number(rec.Pct_From_52WH) >= -15;
-  const e20Ok = rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined && Number(rec.Pct_Above_EMA20) >= -2 && Number(rec.Pct_Above_EMA20) <= 6;
+  const e20Ok = rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined && Number(rec.Pct_Above_EMA20) >= -2 && Number(rec.Pct_Above_EMA20) <= 8;
   const ageOk = rec.Days_Since_Signal !== null && rec.Days_Since_Signal !== undefined && Number(rec.Days_Since_Signal) <= 45;
   const passCnt = [s2Ok, whOk, e20Ok, ageOk].filter(Boolean).length;
   const missing = [];
   if (!s2Ok) missing.push("Stage-2 ✓");
   if (!whOk) missing.push("within 15% of 52WH");
-  if (!e20Ok) missing.push("-2%..+6% vs 20EMA");
+  if (!e20Ok) missing.push("-2%..+8% vs 20EMA");
   if (!ageOk) missing.push("signal ≤45d");
 
   const archRow = Number(rec.Archetype_Match) === 1
@@ -1040,35 +1078,38 @@ function _buildTechnicalHealthHtml(rec) {
   `;
 }
 
-function updatePositionCalculator(entry, sl, t1, heldVal = 0, trailPct = 15) {
+function updatePositionCalculator(entry, sl, t1, heldVal = 0, trailPct = 15, isHighConviction = false) {
   const capRaw = String(document.getElementById("calcCapital")?.value || "5000000").replace(/[^0-9.]/g, "");
-  const lossRaw = String(document.getElementById("calcMaxLoss")?.value || "5000").replace(/[^0-9.]/g, "");
+  const lossRaw = String(document.getElementById("calcMaxLoss")?.value || "18000").replace(/[^0-9.]/g, "");
   const cap = Math.max(10000, parseFloat(capRaw) || 5000000);
-  const maxLossRs = Math.max(100, parseFloat(lossRaw) || 5000);
+  const maxLossRs = Math.max(100, parseFloat(lossRaw) || 18000);
   const out = document.getElementById("calcOutput");
   if (!out) return;
 
+  const pilotPct = isHighConviction ? 5.0 : 3.0;
+  const pyrAddRs = cap * 0.025;
+  const hardCapRs = cap * 0.08;
   const riskPerShare = Math.max(0.01, entry - sl);
   const qtyByRisk = Math.floor(maxLossRs / riskPerShare);
-  const roomRs = Math.max(0, cap * 0.12 - heldVal);
+  const roomRs = Math.max(0, hardCapRs - heldVal);
   const qtyByCap = entry > 0 ? Math.floor(roomRs / entry) : qtyByRisk;
-  const capped = heldVal > 0 ? qtyByCap < qtyByRisk : (qtyByCap > 0 && qtyByCap < qtyByRisk);
-  const qty = Math.max(0, heldVal > 0 ? Math.min(qtyByRisk, qtyByCap) : (qtyByCap > 0 ? Math.min(qtyByRisk, qtyByCap) : qtyByRisk));
+  const capped = qtyByCap >= 0 && qtyByCap < qtyByRisk;
+  const qty = Math.max(0, Math.min(qtyByRisk, qtyByCap));
 
   const invested = qty * entry;
   const allocPct = cap > 0 ? (invested / cap) * 100 : 0;
   const actualLoss = qty * (entry - sl);
   const riskPctCap = cap > 0 ? (actualLoss / cap) * 100 : 0;
   const t1Profit = qty * Math.max(0, t1 - entry);
-  const survivalTrades = maxLossRs > 0 ? Math.floor((cap * 0.10) / maxLossRs) : 0;
+  const survivalTrades = maxLossRs > 0 ? Math.floor((cap * 0.14) / maxLossRs) : 0;
 
   out.innerHTML = `
-    <div>Buy <strong>${qty} shares</strong> (<strong>${_fmtRs(invested)}</strong> · ${allocPct.toFixed(1)}% of cap${capped ? ", capped at 12%" : ""})</div>
+    <div>Buy <strong>${qty} shares</strong> (<strong>${_fmtRs(invested)}</strong> · ${allocPct.toFixed(1)}% of cap${capped ? ", capped at 8%" : ""})</div>
     <div style="margin-top:3px;">Max Loss: <span class="negative">-${_fmtRs(actualLoss)}</span> (${riskPctCap.toFixed(2)}% of cap) • At T1: <span class="positive">+${_fmtRs(t1Profit)}</span></div>
-    <div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Survival cushion: <strong>${survivalTrades} consecutive full SLs</strong> before -10% portfolio drawdown</div>
+    <div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Survival cushion: <strong>${survivalTrades} consecutive full SLs</strong> before -14% portfolio drawdown</div>
     ${entry > 0 && t1 > entry ? (heldVal > 0
-      ? `<div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Add-on Plan: Held <strong>${_fmtRs(heldVal)}</strong> &rarr; Add ₹50K–₹1L at &ge;+2% on fresh Buy/Archetype signal (or +6% / +14% momentum, max 2 adds) &rarr; Book 40% at T1 (<strong>${_fmtRs(t1)}</strong>) &amp; Trail ${fmtPct(trailPct)}.</div>`
-      : `<div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Plan: Pilot now (<strong>${_fmtRs(invested)}</strong>) &rarr; Pyramid #1 (+₹50K–₹1L) at +6% (<strong>${_fmtRs(entry * 1.06)}</strong>) or &ge;+2% on fresh signal &rarr; Pyramid #2 at +14% &rarr; Book 40% at T1 (<strong>${_fmtRs(t1)}</strong>) &amp; Trail ${fmtPct(trailPct)}.</div>`
+      ? `<div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Add-on Plan: Held <strong>${_fmtRs(heldVal)}</strong> &rarr; Add +2.5% (<strong>${_fmtRs(pyrAddRs)}</strong>) at +6% / +14% (max 8% / <strong>${_fmtRs(hardCapRs)}</strong>, &le;4 core winners) &rarr; Book 40% at T1 (<strong>${_fmtRs(t1)}</strong>) &amp; Trail ${fmtPct(trailPct)}.</div>`
+      : `<div style="margin-top:3px;color:var(--text-secondary);font-size:11px;">Plan: ${pilotPct.toFixed(0)}% Pilot (<strong>${_fmtRs(invested)}</strong>) &rarr; Pyramid #1 (+2.5% / <strong>${_fmtRs(pyrAddRs)}</strong>) at +6% (<strong>${_fmtRs(entry * 1.06)}</strong>) &rarr; Pyramid #2 (+2.5%) at +14% (max 8% / <strong>${_fmtRs(hardCapRs)}</strong>, &le;4 core winners) &rarr; Book 40% at T1 (<strong>${_fmtRs(t1)}</strong>) &amp; Trail ${fmtPct(trailPct)}.</div>`
     ) : ""}
   `;
   out.dataset.qty = String(qty);
@@ -1099,7 +1140,7 @@ async function generateStockReport(symbol) {
   const rec = cachedRecommendations.find(r => r.Symbol === symbol);
   const allSigs = (window.getAllSignalsRows ? window.getAllSignalsRows() : []).filter(r => r.Symbol === symbol);
   const snap = window.PortfolioEngine
-    ? window.PortfolioEngine.getSymbolSnapshot(symbol, cachedRecommendations, cachedPriceMap)
+    ? window.PortfolioEngine.getSymbolSnapshot(symbol, cachedRecommendations, cachedPriceMap, cachedSectors)
     : null;
   const curPrice = cachedPriceMap[symbol]
     || (rec ? Number(rec["Current Price"]) : null)
@@ -1263,7 +1304,7 @@ function openStockDrawer(symbol) {
   const rec = cachedRecommendations.find(r => r.Symbol === symbol);
   const allSigs = (window.getAllSignalsRows ? window.getAllSignalsRows() : []).filter(r => r.Symbol === symbol);
   const snap = window.PortfolioEngine
-    ? window.PortfolioEngine.getSymbolSnapshot(symbol, cachedRecommendations, cachedPriceMap)
+    ? window.PortfolioEngine.getSymbolSnapshot(symbol, cachedRecommendations, cachedPriceMap, cachedSectors)
     : null;
   const curPrice = cachedPriceMap[symbol]
     || (rec ? Number(rec["Current Price"]) : null)
@@ -1506,15 +1547,21 @@ function openStockDrawer(symbol) {
   const hasCalc = calcEntry > 0 && calcSl > 0 && calcEntry > calcSl;
 
   if (hasCalc) {
-    const defaultCap = Math.round(snap?.capital || 5000000).toLocaleString("en-IN");
+    const capNum = Math.round(snap?.capital || 5000000);
+    const defaultCap = capNum.toLocaleString("en-IN");
+    const isHighConv = Boolean((p && p._Action === "STRONG BUY") || (rec && Number(rec.Archetype_Match) === 1));
+    const pilotPct = isHighConv ? 5.0 : 3.0;
+    const slFrac = Math.max(0.05, (calcEntry - calcSl) / calcEntry);
+    const defaultLossNum = Math.round(capNum * (pilotPct / 100) * slFrac);
+    const defaultLossStr = defaultLossNum.toLocaleString("en-IN");
     const heldVal = snap?.active ? snap.active.CurrentValue : 0;
     const calcOpenAttr = snap && snap.active ? "" : " open";
     html += `
       <details class="drawer-section"${calcOpenAttr}>
-        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text-secondary);">Risk Calculator (Max Loss ₹5,000/trade)</summary>
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text-secondary);">Risk Calculator (${pilotPct.toFixed(0)}% Pilot · Cap 8% · Max Loss ₹${defaultLossStr})</summary>
         <div class="calc-grid" style="margin-top:8px;">
           <label>Capital (₹)<input id="calcCapital" type="text" inputmode="numeric" value="${defaultCap}" /></label>
-          <label>Max Loss / Trade (₹)<input id="calcMaxLoss" type="text" inputmode="numeric" value="5,000" /></label>
+          <label>Max Loss / Trade (₹)<input id="calcMaxLoss" type="text" inputmode="numeric" value="${defaultLossStr}" /></label>
         </div>
         <div id="calcOutput" style="font-size:12px;"></div>
         <button class="drawer-btn drawer-btn-full" onclick="quickAddFromDrawer('${symbol}', this)">+ Add to My Portfolio</button>
@@ -1523,9 +1570,9 @@ function openStockDrawer(symbol) {
 
     const calcTrail = p ? p._TrailPct : 15;
     setTimeout(() => {
-      updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal, calcTrail);
-      document.getElementById("calcCapital")?.addEventListener("input", () => updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal, calcTrail));
-      document.getElementById("calcMaxLoss")?.addEventListener("input", () => updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal, calcTrail));
+      updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal, calcTrail, isHighConv);
+      document.getElementById("calcCapital")?.addEventListener("input", () => updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal, calcTrail, isHighConv));
+      document.getElementById("calcMaxLoss")?.addEventListener("input", () => updatePositionCalculator(calcEntry, calcSl, calcT1, heldVal, calcTrail, isHighConv));
     }, 0);
   }
 

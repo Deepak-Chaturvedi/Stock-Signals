@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.8] - 2026-12-21
+
+### Added
+- **Clickable Sectors in `📡 Mood & Pulse` (`docs/recommendations.js`, `docs/style.css`):** Made all `Lean Into`, `Neutral`, and `Avoid / Caution` sector chips clickable to filter **Picks** by `PULSE_INDEX`, with a clearable `Filter: <Sector> ✕` pill in the collapsed header.
+- **Portfolio Guardrails Strip (`docs/portfolio.js`):** Added live `Holdings (X / 18)`, `Core Winners >5% (Y / 4)`, `Buy Cap (8%)`, and `Top Sector (≤30%)` tracking inside `📊 Portfolio Insights & Actions`.
+- **Holistic Backtest Suite (`src/backtest_sizing_exit_tuning.py`, `src/backtest_holistic_system.py`):** Leak-free 2022–2026 sweeps covering dynamic sizing, core winner concentration, entry stretch gates, Market Mood throttles, Early Warning trim, sector caps, drift trims, and year-by-year comparison vs Nifty 500.
+
+### Changed
+- **Holistic `Max 18 + +8%` Engine & Portfolio Rules (`src/recommendation_engine.py`, `docs/portfolio.js`, `docs/recommendations.js`, `docs/index.html`):**
+  - **Engine:** Relaxed `is_stretched` gate from `>6%` → `>8%` above 20 EMA (`Mom2 > 20%` → `> 25%`), widened `Entry_Zone_High` and `Archetype_Match` band to `+8%`, and tightened `6M` SL from `-15%` (`12–18%`) → `-12%` (`10–14%`).
+  - **Dynamic Equity-% Sizing:** Replaced hardcoded `₹50K / ₹75K / ₹1L / ₹2.1L` sizing with capital-scaling `%` rules (`3%` base pilot, `5%` high-conviction pilot, `+2.5%` staged pyramids, `8%` hard buy cap, max `4` Core Winners `>5%`, max `18` holdings, `≤30%` sector cap).
+  - **Risk & Exit Rules:** Removed the noisy `Early Warning -6%` 50% trim, tightened soft winner drift trim to `>12% → 10%`, and tuned Market Mood cash bands to `95% / 80% / 60%`.
+  - **Risk Calculator & Glossary:** Updated drawer Risk Calculator to compute dynamic `%` / `₹` qty with `8%` cap and `-14%` survival cushion, and updated the in-app Glossary.
+- **UI Polish (`docs/index.html`, `docs/sw.js`):** Unified desktop/mobile tab names (`Picks`, `Signals`, `Portfolio`), shortened Portfolio timeframe buttons (`All`, `CY`, `PY`), changed `Pyramid / Add` → `Pyramid`, and bumped cache versions (`style.css?v=33`, `portfolio.js?v=28`, `recommendations.js?v=56`, `sw.js` → `stock-signals-ui-v35`).
+
 ## [1.4.7] - 2026-12-20
 
 ### Added

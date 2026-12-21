@@ -1457,6 +1457,30 @@ body.drawer-open {
   background: rgba(239, 68, 68, 0.10);
 }
 
+.pulse-chip-btn {
+  cursor: pointer;
+  font-family: inherit;
+  transition: filter 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.pulse-chip-btn:hover {
+  filter: brightness(1.15);
+}
+
+.pulse-chip-btn.active {
+  box-shadow: 0 0 0 2px var(--accent);
+  border-color: var(--accent);
+}
+
+.pulse-filter-active {
+  cursor: pointer;
+  font-family: inherit;
+  margin-left: 6px;
+  color: var(--accent);
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.14);
+}
+
 .outlook-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));

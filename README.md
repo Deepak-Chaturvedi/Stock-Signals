@@ -26,14 +26,14 @@
 ### 3. Interactive Stock 360° Drawer
 - **Embedded TradingView Charts:** Collapsible `BSE | NSE` candlestick chart with Volume, EMA, Wilder RSI, A/D Line, and fullscreen modal (zero DB storage overhead).
 - **Live Technical Health & Archetype Check:** 2×2/2×3 diagnostic grid including Stage-2 status, vs. 52W High, vs. 20 EMA, A/D flow, Wilder RSI 50, Base VCR, and Delivery % (`5d / 20d / 50d` EMAs).
-- **Staged Position Size & Risk Calculator:** Survival-first sizing (default `₹50L` capital, `₹5,000` max loss/trade ≈ `₹50K` pilot) with 1-click links to **Zerodha Kite**, **TradingView**, **Screener.in**, and printable **PDF Reports**.
+- **Dynamic Position Size & Risk Calculator:** Capital-scaling sizing (`3%` base / `5%` high-conviction pilot, `8%` hard buy cap, `-14%` survival cushion) with 1-click links to **Zerodha Kite**, **TradingView**, **Screener.in**, and printable **PDF Reports**.
 
 ### 4. My Portfolio (100% Private & Browser-Local)
 - **Zero Server Uploads:** Tradebooks, holdings, dividends, and watchlist live strictly inside your browser's `localStorage` with JSON Backup/Restore.
 - **Universal CSV Loader & ISIN Resolver (`docs/portfolio.js`, `src/build_isin_map.py`):** Auto-parses Zerodha, Groww, Upstox, Angel One, ValueResearch, and custom CSVs with an interactive column mapper and 5,489+ ISIN mappings.
-- **Lot-Level FIFO Accounting & Timeframes:** `All Time | Current FY | Prev FY | 1Y | YTD | 6M | 3M | 1M` slices powering Active vs. Sold-Off KPIs, grouped past transactions, and Buy Date sorting.
+- **Lot-Level FIFO Accounting & Timeframes:** `All | CY | PY | 1Y | YTD | 6M | 3M | 1M` slices powering Active vs. Sold-Off KPIs, grouped past transactions, and Buy Date sorting.
 - **XIRR & Benchmark Comparison (PME):** Hybrid Newton-Raphson + bisection **XIRR** and lot-matched **Public Market Equivalent (PME)** comparison against **Nifty 500** and **Nifty 50** (exact same buy/sell dates and rupee amounts) showing XIRR Alpha and `₹` Alpha.
-- **Execution Engine & Outlook:** Automated `Exit`, `Book Profit`, `Reduce`, `Pyramid / Add` (`₹50K` pilot → staged `₹50K–₹1L` adds with `Trail15`), and a `1M / 3M / 6M` Bear/Base/Bull portfolio forecast.
+- **Execution Engine & Outlook:** Automated `Exit`, `Book Profit`, `Reduce`, `Pyramid` (dynamic `+2.5%` adds up to `8%` cap, `≤4` Core Winners `>5%`, `Max 18` holdings, `≤30%` sector cap, `-12%` SL, `T1 +35%` book 40% + `Trail15`), and a `1M / 3M / 6M` Bear/Base/Bull portfolio forecast.
 
 ---
 

@@ -883,9 +883,9 @@
   function computeCapitalAllocation(capital, currentMarketVal, regime) {
     const cap = Math.max(1000, Number(capital) || 1000000);
     const bands = {
-      HOT: { minPct: 80, maxPct: 90, label: "Strong" },
-      NEUTRAL: { minPct: 55, maxPct: 65, label: "Mixed" },
-      COLD: { minPct: 30, maxPct: 40, label: "Weak" }
+      HOT: { minPct: 80, maxPct: 95, label: "Strong" },
+      NEUTRAL: { minPct: 65, maxPct: 80, label: "Mixed" },
+      COLD: { minPct: 45, maxPct: 60, label: "Weak" }
     };
     const b = bands[regime] || bands.NEUTRAL;
     const investedPct = (currentMarketVal / cap) * 100;
@@ -906,11 +906,50 @@
       targetMaxRs,
       deployableCash,
       overInvestedRs,
-      moodLabel: b.label
+      moodLabel: b.label,
+      maxPositions: 18,
+      maxCoreWinners: 4,
+      maxBuyWeightPct: 8,
+      coreThresholdPct: 5,
+      driftTrimAbovePct: 12,
+      driftTrimToPct: 10,
+      maxSectorWeightPct: 30
     };
   }
 
-  function evaluateActivePosition(pos, curPrice, rec, alloc, meta, marketPulse = []) {
+  function _buildPortfolioContext(activeList, resolvePriceFn, capital, sectorsMap = {}) {
+    const cap = Math.max(1000, Number(capital) || 1000000);
+    const coreSymbols = new Set();
+    const sectorValues = {};
+    const sectorWeights = {};
+    activeList.forEach(pos => {
+      const p = resolvePriceFn(pos.symbol);
+      const val = (p && p > 0) ? pos.qty * Number(p) : pos.invested;
+      const wt = (val / cap) * 100;
+      if (wt > 5.0) coreSymbols.add(pos.symbol);
+      const secPair = sectorsMap && sectorsMap[pos.symbol];
+      const secIdx = secPair && secPair[1] ? secPair[1] : "";
+      if (secIdx) {
+        sectorValues[secIdx] = (sectorValues[secIdx] || 0) + val;
+      }
+    });
+    let topSector = null;
+    Object.keys(sectorValues).forEach(k => {
+      const pct = (sectorValues[k] / cap) * 100;
+      sectorWeights[k] = pct;
+      if (!topSector || pct > topSector.pct) topSector = { name: k, pct };
+    });
+    return {
+      activeCount: activeList.length,
+      coreSymbols,
+      sectorValues,
+      sectorWeights,
+      topSector,
+      sectorsMap: sectorsMap || {}
+    };
+  }
+
+  function evaluateActivePosition(pos, curPrice, rec, alloc, meta, marketPulse = [], portfolioCtx = null) {
     const ov = (meta.overrides || {})[pos.symbol] || {};
     const mode = ov.mode || (pos.daysHeld > 180 ? "LT" : "SWING");
     const isLT = mode === "LT";
@@ -920,7 +959,7 @@
       : pos.avgBuy * (isLT ? 0.85 : 0.88);
     const t1 = rec && rec.Target1_Price
       ? Number(rec.Target1_Price)
-      : pos.avgBuy * (isLT ? 1.30 : 1.25);
+      : pos.avgBuy * (isLT ? 1.30 : 1.35);
 
     if (!hasLtp) {
       return {
@@ -998,7 +1037,7 @@
       rec
       && (rec.Action === "STRONG BUY" || rec.Action === "BUY")
       && String(rec.Trade_Status || "").includes("ENTRY ZONE")
-      && (pctAboveEma20 === null || pctAboveEma20 <= 6)
+      && (pctAboveEma20 === null || pctAboveEma20 <= 8)
     );
     const isArchetype = Boolean(rec && Number(rec.Archetype_Match) === 1);
 
@@ -1036,17 +1075,12 @@
       action = "BOOK PROFIT";
       status = "Target 1 Hit";
       execHint = `Sell 40% (${bookSh} sh, ~₹${fmtInt(bookSh * price)}); trail rest at ₹${fmtInt(trailStopPrice)} (${trailPct}%).`;
-    } else if (weightPct > 15) {
-      const excessVal = currentVal - alloc.capital * 0.15;
+    } else if (weightPct > 12) {
+      const excessVal = currentVal - alloc.capital * 0.10;
       const trimSh = Math.max(1, Math.floor(excessVal / price));
       action = "REDUCE";
-      status = "Overweight >15%";
-      execHint = `Trim ${trimSh} sh (~₹${fmtInt(trimSh * price)}) to cap weight ≤15%.`;
-    } else if (pnlPct <= -6 && !hasBullSignal) {
-      const trimSh = Math.max(1, Math.floor(pos.qty * 0.5));
-      action = "REDUCE";
-      status = "Early Warning";
-      execHint = `Trim 50% (${trimSh} sh, ~₹${fmtInt(trimSh * price)}) to cut risk before -10% SL.`;
+      status = "Overweight >12%";
+      execHint = `Trim ${trimSh} sh (~₹${fmtInt(trimSh * price)}) to bring weight back to 10%.`;
     } else if (isLT && pos.daysHeld >= 365 && pnlPct < 0 && !hasBullSignal) {
       const trimSh = Math.max(1, Math.floor(pos.qty * 0.5));
       action = "REDUCE";
@@ -1057,25 +1091,38 @@
       action = "REDUCE";
       status = "Stalling / Over-Invested";
       execHint = `Trim 50% (${trimSh} sh) to raise cash for ${alloc.moodLabel} market.`;
-    } else if (pnlPct >= 2 && weightPct < 12 && alloc.deployableCash >= 50000 && notStretchedForPyramid && !pulseAvoid && currentVal < 210000) {
-      // Option C (max 2 pyramids / 3 buys total): Pilot ₹50K -> Add ₹50K-₹1L at +6%/+14% OR >=+2% on fresh Buy/Archetype signal
-      let stageLabel = "";
-      let targetAddRs = 0;
-      if (currentVal < 95000 && ((pnlPct >= 6 && (hasBullSignal || pnlPct >= 10)) || (isFreshActionableSignal && pnlPct >= 2))) {
-        stageLabel = "Pyramid #1";
-        targetAddRs = (pnlPct >= 10 && pulseLeanIn) ? 100000 : ((pnlPct >= 8 || isArchetype) ? 75000 : 50000);
-      } else if (currentVal >= 95000 && currentVal < 210000 && ((pnlPct >= 14 && (hasBullSignal || pnlPct >= 16)) || (isFreshActionableSignal && pnlPct >= 2))) {
-        stageLabel = "Pyramid #2";
-        targetAddRs = (pnlPct >= 18 && pulseLeanIn) ? 100000 : ((pnlPct >= 14 || isArchetype) ? 75000 : 50000);
-      }
-      if (targetAddRs > 0) {
-        const roomRs = Math.min(targetAddRs, alloc.deployableCash, alloc.capital * 0.12 - currentVal);
-        const addSh = Math.floor(roomRs / price);
-        if (addSh >= 1 && addSh * price >= 25000) {
-          const buyZoneTxt = rec && rec.EMA20_Price ? `near ₹${fmtInt(price)} (20EMA ₹${fmtInt(rec.EMA20_Price)})` : `at ₹${fmtInt(price)}`;
-          action = "PYRAMID";
-          status = stageLabel;
-          execHint = `Add +${addSh} sh (~₹${fmtInt(addSh * price)}) ${buyZoneTxt}; keep Trail${trailPct} SL at ₹${fmtInt(trailStopPrice)}.`;
+    } else if (pnlPct >= 2 && weightPct < 7.5 && notStretchedForPyramid && !pulseAvoid) {
+      // Dynamic equity-% pyramiding (max 2 adds, 8% hard buy cap, <=4 Core Winners >5%, <=30% sector cap)
+      const maxBuyCapRs = alloc.capital * 0.08;
+      const coreThreshRs = alloc.capital * 0.05;
+      const addChunkRs = alloc.capital * 0.025;
+      const minAddRs = Math.max(10000, alloc.capital * 0.005);
+      const otherCoreCount = portfolioCtx
+        ? [...portfolioCtx.coreSymbols].filter(s => s !== pos.symbol).length
+        : 0;
+      const secPair = portfolioCtx && portfolioCtx.sectorsMap ? portfolioCtx.sectorsMap[pos.symbol] : null;
+      const secIdx = secPair && secPair[1] ? secPair[1] : "";
+      const secRoomRs = (secIdx && portfolioCtx)
+        ? Math.max(0, alloc.capital * 0.30 - (portfolioCtx.sectorValues[secIdx] || 0))
+        : Infinity;
+      const coreBlocked = (currentVal + addChunkRs > coreThreshRs) && otherCoreCount >= 4;
+
+      if (!coreBlocked && alloc.deployableCash >= minAddRs && secRoomRs >= minAddRs) {
+        let stageLabel = "";
+        if (weightPct < 5.5 && ((pnlPct >= 6 && (hasBullSignal || pnlPct >= 10)) || (isFreshActionableSignal && pnlPct >= 2))) {
+          stageLabel = "Pyramid #1";
+        } else if (weightPct >= 5.5 && weightPct < 7.5 && ((pnlPct >= 14 && (hasBullSignal || pnlPct >= 16)) || (isFreshActionableSignal && pnlPct >= 2))) {
+          stageLabel = "Pyramid #2";
+        }
+        if (stageLabel) {
+          const roomRs = Math.min(addChunkRs, alloc.deployableCash, maxBuyCapRs - currentVal, secRoomRs);
+          const addSh = Math.floor(roomRs / price);
+          if (addSh >= 1 && addSh * price >= minAddRs) {
+            const buyZoneTxt = rec && rec.EMA20_Price ? `near ₹${fmtInt(price)} (20EMA ₹${fmtInt(rec.EMA20_Price)})` : `at ₹${fmtInt(price)}`;
+            action = "PYRAMID";
+            status = stageLabel;
+            execHint = `Add +${addSh} sh (~₹${fmtInt(addSh * price)}, +2.5% cap) ${buyZoneTxt}; cap 8%, Trail${trailPct} SL ₹${fmtInt(trailStopPrice)}.`;
+          }
         }
       }
     }
@@ -1477,7 +1524,7 @@
     return `${n >= 0 ? "+" : "-"}${fmtCompactRs(Math.abs(n))}`;
   }
 
-  function renderPortfolioView(cachedRecommendations = [], cachedPriceMap = {}, cachedMarketPulse = [], cachedPerfSummary = [], cachedBenchmarkSeries = null, lastUpdated = null) {
+  function renderPortfolioView(cachedRecommendations = [], cachedPriceMap = {}, cachedMarketPulse = [], cachedPerfSummary = [], cachedBenchmarkSeries = null, lastUpdated = null, cachedSectors = {}) {
     let trades = getTrades();
     let dividends = getDividends();
     const meta = getMeta();
@@ -1600,7 +1647,8 @@
     });
 
     const alloc = computeCapitalAllocation(meta.capital, allTotalInvested, regime);
-    const activeRows = sliced.active.map(pos => evaluateActivePosition(pos, resolvedPriceMap[pos.symbol], recMap[pos.symbol], alloc, meta, cachedMarketPulse));
+    const portfolioCtx = _buildPortfolioContext(fifo.active, sym => resolvedPriceMap[sym], meta.capital, cachedSectors);
+    const activeRows = sliced.active.map(pos => evaluateActivePosition(pos, resolvedPriceMap[pos.symbol], recMap[pos.symbol], alloc, meta, cachedMarketPulse, portfolioCtx));
 
     const closedRows = sliced.closed.map(c => {
       const cp = priceFor(c.symbol);
@@ -1912,9 +1960,20 @@
         const wasOpen = insightsEl.hasAttribute("open");
         const topSummaryParts = [urgentSummaryPart, benchSummaryPart, forensicsSummaryPart].filter(Boolean).join(" · ");
         insightsEl.style.display = "block";
+        const topSecTxt = portfolioCtx.topSector
+          ? `${portfolioCtx.topSector.name.replace("Nifty ", "")} <strong class="${portfolioCtx.topSector.pct > 30 ? "negative" : ""}">${portfolioCtx.topSector.pct.toFixed(1)}%</strong> (≤30%)`
+          : "—";
+        const guardrailsHtml = `
+          <div class="insights-subsection" style="display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--text-secondary);">
+            <span>Holdings: <strong class="${portfolioCtx.activeCount > 18 ? "negative" : ""}">${portfolioCtx.activeCount} / 18</strong></span>
+            <span>Core Winners (&gt;5%): <strong class="${portfolioCtx.coreSymbols.size > 4 ? "negative" : ""}">${portfolioCtx.coreSymbols.size} / 4</strong></span>
+            <span>Buy Cap: <strong>8%</strong> (${fmtCompactRs(meta.capital * 0.08)})</span>
+            <span>Top Sector: ${topSecTxt}</span>
+          </div>
+        `;
         insightsEl.innerHTML = `
           <summary>📊 Portfolio Insights &amp; Actions${tfTag}${topSummaryParts ? ` — <span style="font-weight:500;color:var(--text-secondary);">${topSummaryParts}</span>` : ""}</summary>
-          <div class="insights-body">${combinedBody}</div>
+          <div class="insights-body">${guardrailsHtml}${combinedBody}</div>
         `;
         if (wasOpen) insightsEl.setAttribute("open", "");
         else insightsEl.removeAttribute("open");
@@ -2180,7 +2239,7 @@
     return fifo.active.map(a => ({ symbol: a.symbol, qty: a.qty, avgPrice: a.avgBuy, lastDate: a.firstBuyDate }));
   }
 
-  function getSymbolSnapshot(symbol, cachedRecommendations = [], cachedPriceMap = {}) {
+  function getSymbolSnapshot(symbol, cachedRecommendations = [], cachedPriceMap = {}, cachedSectors = {}) {
     const sym = cleanSymbol(symbol);
     const meta = getMeta();
     const trades = getTrades();
@@ -2210,10 +2269,11 @@
       totalInvested += pos.invested;
     });
     const alloc = computeCapitalAllocation(meta.capital, totalInvested, regime);
+    const portfolioCtx = _buildPortfolioContext(fifo.active, s => resolveLtp(s).price, meta.capital, cachedSectors);
 
     const activePos = fifo.active.find(a => a.symbol === sym) || null;
     const ltpInfo = resolveLtp(sym);
-    const active = activePos ? evaluateActivePosition(activePos, ltpInfo.price, recMap[sym], alloc, meta) : null;
+    const active = activePos ? evaluateActivePosition(activePos, ltpInfo.price, recMap[sym], alloc, meta, [], portfolioCtx) : null;
 
     const closedRaw = fifo.closed.find(c => c.symbol === sym) || null;
     let closed = null;

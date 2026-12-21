@@ -57,9 +57,9 @@ HORIZON_CONFIG = {
         "col": "ret_6m",
         "days": 180,
         "fresh_window": 60,
-        "sl_pct": 15.0,
-        "sl_min": 12.0,
-        "sl_max": 18.0,
+        "sl_pct": 12.0,
+        "sl_min": 10.0,
+        "sl_max": 14.0,
         "t1_pct": 35.0,
         "t1_min": 25.0,
         "t1_max": 45.0,
@@ -1157,7 +1157,7 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             if pd.notna(ema20_val) and float(ema20_val) > 0:
                 e20 = float(ema20_val)
                 entry_low = round(min(sig_p * 0.98, e20 * 0.98) if sig_p < e20 else max(e20 * 0.98, sig_p * 0.96), 2)
-                entry_high = round(max(entry_low, min(e20 * 1.06, sig_p * 1.05)), 2)
+                entry_high = round(max(entry_low, min(e20 * 1.08, sig_p * 1.08)), 2)
             else:
                 entry_low = round(sig_p * 0.98, 2)
                 entry_high = round(sig_p * 1.03, 2)
@@ -1236,14 +1236,14 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             archetype_match = int(
                 pd.notna(live_stage2) and int(live_stage2) == 1
                 and pd.notna(pct_from_52wh) and float(pct_from_52wh) >= -15.0
-                and pd.notna(pct_above_ema20) and -2.0 <= float(pct_above_ema20) <= 6.0
+                and pd.notna(pct_above_ema20) and -2.0 <= float(pct_above_ema20) <= 8.0
                 and age_days <= 45
             )
 
             mom2_val = pd.to_numeric(r.get("Mom2"), errors="coerce")
             is_stretched = bool(
-                (pd.notna(pct_above_ema20) and pct_above_ema20 > 6.0)
-                or (pd.notna(mom2_val) and float(mom2_val) > 20.0)
+                (pd.notna(pct_above_ema20) and pct_above_ema20 > 8.0)
+                or (pd.notna(mom2_val) and float(mom2_val) > 25.0)
             )
 
             # Climax Reversal Danger Flag: extended winner + heavy vol + weak intraday close
