@@ -356,3 +356,36 @@ def test_sector_pulse_nudge_and_feature_cols_unchanged(tmp_path):
     assert "Sector: Nifty IT Lean In (+6)" in rec_df.loc["SWEET", "Rationale"]
     assert "Sector: Nifty Pharma Lean In (+4)" in rec_df.loc["LEAN", "Rationale"]
     assert "Sector: Nifty Realty Avoid (-6)" in rec_df.loc["AVOID", "Rationale"]
+
+
+def test_holistic_stretch_8pct_and_6m_sl12(tmp_path):
+    from src.recommendation_engine import HORIZON_CONFIG
+
+    cfg6 = HORIZON_CONFIG["6M"]
+    assert cfg6["sl_pct"] == 12.0
+    assert cfg6["sl_min"] == 10.0 and cfg6["sl_max"] == 14.0
+
+    db_path = _create_mock_db(tmp_path)
+    conn = sqlite3.connect(db_path)
+    pd.DataFrame([
+        {"SYMBOL": "IN8", "COMPANY_NAME": "In8 Ltd", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11"},
+        {"SYMBOL": "ST9", "COMPANY_NAME": "St9 Ltd", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11"},
+    ]).to_sql("STOCK_DETAILS", conn, if_exists="replace", index=False)
+    # 20ema = 100.0 -> IN8 close 107.5 (+7.5% <= +8%), ST9 close 109.0 (+9.0% > +8%)
+    pd.DataFrame([
+        {"SYMBOL": "IN8", "Close": 107.5, "20ema": 100.0, "Date": "2026-12-11"},
+        {"SYMBOL": "ST9", "Close": 109.0, "20ema": 100.0, "Date": "2026-12-11"},
+    ]).to_sql("STOCK_PRICES", conn, if_exists="replace", index=False)
+    pd.DataFrame([
+        {"Symbol": "IN8", "Date": "2026-12-10", "Close": 105.0, "RSI": 60.0, "AD_Slope": 0.08, "Avg_Volume_Spike": 1.3, "Accum_Score": 80.0, "Signal_Stage": "Steady Accumulation"},
+        {"Symbol": "ST9", "Date": "2026-12-10", "Close": 105.0, "RSI": 60.0, "AD_Slope": 0.08, "Avg_Volume_Spike": 1.3, "Accum_Score": 80.0, "Signal_Stage": "Steady Accumulation"},
+    ]).to_sql("SIGNAL_ACCUMULATION_STEADY", conn, if_exists="replace", index=False)
+    conn.commit()
+    conn.close()
+
+    rec_df = generate_recommendations(db_path).set_index("Symbol")
+    assert rec_df.loc["IN8", "Pct_Above_EMA20"] == 7.5
+    assert rec_df.loc["IN8", "Trade_Status"] != "STRETCHED — WAIT BASE"
+    assert rec_df.loc["ST9", "Pct_Above_EMA20"] == 9.0
+    assert rec_df.loc["ST9", "Trade_Status"] == "STRETCHED — WAIT BASE"
+    assert rec_df.loc["ST9", "Action"] == "HOLD"

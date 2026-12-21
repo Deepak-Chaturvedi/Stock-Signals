@@ -18,7 +18,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=32" />
+  <link rel="stylesheet" href="style.css?v=33" />
 </head>
 
 <body>
@@ -35,9 +35,9 @@
     </div>
 
     <nav class="nav-tabs" aria-label="Primary Navigation">
-      <button id="tabRecs" class="nav-tab active" onclick="switchView('recommendations')">Recommendations</button>
-      <button id="tabSignals" class="nav-tab" onclick="switchView('signals')">All Signals</button>
-      <button id="tabPortfolio" class="nav-tab" onclick="switchView('portfolio')">My Portfolio</button>
+      <button id="tabRecs" class="nav-tab active" onclick="switchView('recommendations')">Picks</button>
+      <button id="tabSignals" class="nav-tab" onclick="switchView('signals')">Signals</button>
+      <button id="tabPortfolio" class="nav-tab" onclick="switchView('portfolio')">Portfolio</button>
     </nav>
 
     <div class="header-right">
@@ -178,9 +178,9 @@
         <div id="portfolioTimeframeGroup" class="control-group" style="display:none;">
           <span class="control-label">Timeframe</span>
           <div id="portfolioTimeframeSelector" class="pill-group">
-            <button data-ptf="ALL" class="active">All Time</button>
-            <button data-ptf="CUR_FY">Current FY</button>
-            <button data-ptf="PREV_FY">Prev FY</button>
+            <button data-ptf="ALL" class="active" title="All Time">All</button>
+            <button data-ptf="CUR_FY" title="Current Financial Year">CY</button>
+            <button data-ptf="PREV_FY" title="Previous Financial Year">PY</button>
             <button data-ptf="1Y">1Y</button>
             <button data-ptf="YTD">YTD</button>
             <button data-ptf="6M">6M</button>
@@ -234,7 +234,7 @@
             <button data-paction="EXIT">Exit</button>
             <button data-paction="BOOK PROFIT">Book Profit</button>
             <button data-paction="REDUCE">Reduce</button>
-            <button data-paction="PYRAMID">Pyramid / Add</button>
+            <button data-paction="PYRAMID">Pyramid</button>
             <button data-paction="HOLD">Hold</button>
           </div>
         </div>
@@ -380,11 +380,11 @@
               <dt>BELOW ENTRY &mdash; WEAK</dt><dd>Price slipped below <code>Entry_Zone_Low</code> or &gt;2% under 20 EMA &mdash; wait for buyers to reclaim the zone before buying.</dd>
               <dt>BROKEN TREND</dt><dd>Price fell below live 50 EMA and/or 200 EMA with negative return (&le; -4% or &lt; 0% below both) &mdash; downgraded to <strong>SELL</strong>.</dd>
               <dt>WEAK RS &mdash; LAGGARD</dt><dd>Stock is more than 35% below its 52-week high &mdash; weak relative strength, avoid chasing laggards.</dd>
-              <dt>STRETCHED &mdash; WAIT BASE</dt><dd>Price is &gt;6% above its 20 EMA (or 2M momentum &gt;20%) &mdash; wait for a base/pullback rather than chasing.</dd>
+              <dt>STRETCHED &mdash; WAIT BASE</dt><dd>Price is &gt;8% above its 20 EMA (or 2M momentum &gt;25%) &mdash; wait for a base/pullback rather than chasing.</dd>
               <dt>EXTENDED &mdash; WAIT</dt><dd>Price moved above <code>Entry_Zone_High</code> &mdash; wait for a pullback into the Entry Zone.</dd>
               <dt>TARGET 1 / BREAKEVEN / TRENDING</dt><dd><code>TARGET 1 HIT &mdash; TRAIL</code> (book 40%), <code>BREAKEVEN TRAIL</code> (touched T1, protect entry), <code>TRENDING &mdash; TRAIL</code> (past max hold but still &gt;+2%).</dd>
               <dt>STOP / TRAIL / TIME / BEARISH</dt><dd><code>STOP HIT</code> (SL breached), <code>TRAIL STOP HIT</code> (pulled back Trail % from peak after T1), <code>TIME STOP</code> (flat &le;+2% past Max Hold), <code>BEARISH SIGNAL</code> (Death Cross).</dd>
-              <dt>&#127919; Big-Winner Archetype</dt><dd>Binary badge (on/off &mdash; no other values) shown when a stock matches all 4 historical big-winner traits live: <strong>Stage-2 &check;</strong>, within <strong>15% of 52W High</strong>, near <strong>20 EMA (-2% to +6%)</strong>, and signal &le; <strong>45d old</strong>.</dd>
+              <dt>&#127919; Big-Winner Archetype</dt><dd>Binary badge (on/off &mdash; no other values) shown when a stock matches all 4 historical big-winner traits live: <strong>Stage-2 &check;</strong>, within <strong>15% of 52W High</strong>, near <strong>20 EMA (-2% to +8%)</strong>, and signal &le; <strong>45d old</strong>.</dd>
               <dt>&#128257; Sequence Tags</dt><dd><code>Early &rarr; Steady</code> (+boost), <code>Early &harr; Golden</code> (+boost), <code>Golden Repeat</code> (caution), or <code>Over-Clustered</code> (&ge;3 prior signals in 60d, penalty).</dd>
               <dt>&#9888;&#65039; Climax Reversal</dt><dd>Warning when a +15% winner sees a &ge;2.5x volume spike, closes in the bottom 25% of the day&rsquo;s range, and finishes &ge;5% off the intraday high.</dd>
             </dl>
@@ -395,7 +395,7 @@
             <dl class="glossary-list">
               <dt>Stage-2 &check; / &cross;</dt><dd>Minervini-style uptrend check: <code>Close &gt; 20 EMA &gt; 50 EMA &gt; 200 EMA</code> and a rising 200 EMA over the last 20 trading days.</dd>
               <dt>EMA (20 / 50 / 100 / 200)</dt><dd>Exponential Moving Averages: 20 EMA tracks short-term swing support, 50 EMA medium-term trend, 200 EMA long-term trend.</dd>
-              <dt>vs 20EMA %</dt><dd>How far the current price sits above or below its live 20 EMA (ideal fresh buys are within -2% to +6%).</dd>
+              <dt>vs 20EMA %</dt><dd>How far the current price sits above or below its live 20 EMA (ideal fresh buys are within -2% to +8%).</dd>
               <dt>52WH %</dt><dd>Distance below the 52-week high (e.g., <code>-5%</code> means near highs; leaders within <code>-10%</code> historically show highest Profit Factor).</dd>
               <dt>VCR (10/50)</dt><dd>Volatility Contraction Ratio (<code>ATR 10 / ATR 50</code>). Values &le; <code>0.85</code> show tight price coiling before a breakout.</dd>
               <dt>A/D &uarr; / &darr;</dt><dd>Accumulation/Distribution Line trend over 20 days and vs. its 50 EMA &mdash; tracks whether volume is closing near daily highs (buying) or lows (selling).</dd>
@@ -423,10 +423,10 @@
             <dl class="glossary-list">
               <dt>Exit</dt><dd>Sell 100% &mdash; stop-loss breached, trailing stop hit, Death Cross, or dead capital.</dd>
               <dt>Book Profit</dt><dd>Target 1 hit &mdash; sell ~40% to lock gains and trail Stop-Loss on the rest.</dd>
-              <dt>Reduce</dt><dd>Trim 50% (or excess weight) &mdash; down &ge;6% without a bullish signal, Climax Reversal, or position &gt;15% of capital.</dd>
-              <dt>Pyramid / Add</dt><dd>Staged add-on (max 2 adds) &mdash; buy ₹50K&ndash;₹1L more (up to 12% cap) at +6% / +14%, or earlier at &ge;+2% if a fresh Buy/Archetype signal fires within +6% of 20 EMA; never average down.</dd>
+              <dt>Reduce</dt><dd>Trim excess weight &mdash; Climax Reversal, LT Dead Capital, Stalling / Over-Invested, or winner drifted &gt;12% (trimmed back to 10%).</dd>
+              <dt>Pyramid</dt><dd>Staged dynamic add-on (max 2 adds, +2.5% of equity each) up to an <strong>8% hard buy cap</strong>, limited to <strong>4 Core Winners (&gt;5% weight)</strong> and <strong>&le;30% per sector</strong>; triggers at +6% / +14% or &ge;+2% on a fresh Buy/Archetype signal within +8% of 20 EMA.</dd>
               <dt>Hold</dt><dd>No action needed &mdash; keep GTT Stop-Loss active and let the trend work.</dd>
-              <dt>Pilot &amp; Pyramiding</dt><dd>Start with a ₹50K pilot (~0.1% / ₹5,000 max risk per trade at -10% SL), then add ₹50K&ndash;₹1L in up to 2 staged pyramids (3 buys max) as the trade proves itself.</dd>
+              <dt>Pilot &amp; Pyramiding</dt><dd>Dynamic equity-% sizing (scales automatically from ₹50L to ₹1Cr+): <strong>3% pilot</strong> (<code>BUY</code>) or <strong>5% high-conviction pilot</strong> (<code>STRONG BUY</code> / Archetype), up to <strong>Max 18 holdings</strong>, then +2.5% pyramids capped at 8% (max 4 Core Winners &gt;5%).</dd>
               <dt>Portfolio Outlook (1M/3M/6M)</dt><dd>Projected Bear / Base / Bull portfolio range over 1M, 3M, and 6M using each holding&rsquo;s model score, expected net return, and Market Mood.</dd>
               <dt>XIRR</dt><dd>Extended Internal Rate of Return &mdash; your true annualized return accounting for the exact dates and rupee sizes of every buy, sell, and dividend.</dd>
               <dt>Benchmark Alpha (PME)</dt><dd>Lot-matched Public Market Equivalent comparison: invests the exact same rupee amount into Nifty 500 or Nifty 50 on every buy date and redeems on every sell date. <code>Alpha = Portfolio XIRR &minus; Benchmark XIRR</code>.</dd>
@@ -443,8 +443,7 @@
               <dt>Stop Hit</dt><dd>Price closed at or below your Stop-Loss level.</dd>
               <dt>Trail Stop Hit</dt><dd>Stock hit Target 1 and then pulled back by your trailing stop % from peak.</dd>
               <dt>Time Stop</dt><dd>Swing trade (&le;90d) stayed flat (&le;+2%) past Max Hold &mdash; rotate dead capital.</dd>
-              <dt>Early Warning</dt><dd>Down &ge;6% with no bullish signal &mdash; trim 50% before hitting full -10% SL.</dd>
-              <dt>Overweight &gt;15%</dt><dd>Single stock exceeds 15% of total capital &mdash; trim back under cap.</dd>
+              <dt>Overweight &gt;12%</dt><dd>Winner drifted above 12% of total capital &mdash; soft-trim excess back to 10%.</dd>
               <dt>LT Dead Capital</dt><dd>Held &ge;1 year and still negative with no bullish signal.</dd>
               <dt>Stalling / Over-Invested</dt><dd>Swing holding (&gt;45d) with &lt;3% gain and no bullish signal while your portfolio is over-invested for the current market mood &mdash; trim 50% to raise cash.</dd>
               <dt>No LTP</dt><dd>Latest price missing in DB and CSV &mdash; upload a Holdings CSV with LTP or run daily update.</dd>
@@ -522,9 +521,9 @@
   <!-- Scripts -->
   <script src="queries.js?v=11"></script>
   <script src="db.js?v=5"></script>
-  <script src="portfolio.js?v=27"></script>
+  <script src="portfolio.js?v=28"></script>
   <script src="script.js?v=12"></script>
-  <script src="recommendations.js?v=54"></script>
+  <script src="recommendations.js?v=56"></script>
 
 </body>
 </html>
