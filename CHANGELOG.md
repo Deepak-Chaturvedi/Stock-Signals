@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.10] - 2026-12-22
+
+### Added
+- **Monthly `STOCK_DETAILS` Fundamentals Cache (`src/refresh_stock_fundamentals.py`):** Idempotently added 10 columns directly on `STOCK_DETAILS` (`MCap`, `Capitalization`, `PE`, `PB`, `EPS`, `PS`, `debtToEquity`, `CashperShare`, `beta`, `META_UPDATED_DATE`) — zero new tables, **+0.26 MB** DB size, **2,620 / 2,620 (100%)** NSE stocks populated in `data/stocks.db` (`workers=2`, `pause_sec=0.8` defaults with zero rate limits).
+- **Monthly Fundamentals GitHub Actions Workflow (`.github/workflows/refresh_fundamentals.yml`):** Scheduled monthly (`0 15 1 * *`, 1st of every month at 8:30 PM IST) with manual `workflow_dispatch` (`force`, `max_age_days` inputs), committing updated `data/stocks.db` via `secrets.PAT_TOKEN`.
+- **Unit Tests (`tests/test_fundamentals_cache.py`, `tests/test_recommendation_engine.py`):** Added tests for idempotent column creation, TTL skip/refresh, zero-Yahoo cache hits in `generate_ema_signals()`, `optimize_db.py` column preservation, and matured-signal skipping + incremental extreme updates in `generate_signal_returns()`.
+
+### Changed / Performance
+- **Fast EMA Signal Generation (`src/ema_signal.py`, `notebooks/Stock_signals_execution_daily.ipynb`):** ~9–10 min → **~2–5 sec** by reading cached fundamentals from `STOCK_DETAILS` (fetching only uncached symbols), computing live `currentPrice` / `upFrom52wlow` / `PricetoCash` / `PBXPE` from `stock_df`, pre-filtering to crossover tickers before CMO/AD, removing the dead merge loop, and fixing the all-`NaN` `Date_1`/`Date_2` comparison bug.
+- **Fast Signal Returns (`src/signal_returns.py`):** ~7+ min → **~15–25 sec** by vectorizing `Updated_Signal_Price` fallback and `ret_sinceSignal_perc`, skipping already-matured pre-420d signals in `generate_signal_returns()`, and incrementally updating `ret_sinceSignal_max`/`dd` and split adjustments for preserved rows.
+- **Stock List Reload Protection (`src/modules/get_indian_stocks.py`):** Updated `preserve_cols` to carry all 10 new fundamental columns across future NSE/BSE reloads.
+
 ## [1.4.9] - 2026-12-22
 
 ### Fixed

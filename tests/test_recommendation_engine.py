@@ -438,3 +438,75 @@ def test_signal_returns_ignores_nan_close_and_heals_from_stock_prices(tmp_path):
     assert str(healed.iloc[0]["current_date"])[:10] == "2026-12-21"
     assert round(float(healed.iloc[0]["ret_sinceSignal"]), 2) == 4.96
     assert healed.iloc[0]["ret_sinceSignal_perc"] == "5%"
+
+
+def test_generate_signal_returns_skips_matured_and_updates_since_signal_extremes(tmp_path):
+    from src.signal_returns import generate_signal_returns
+
+    db_path = str(tmp_path / "skip_matured.db")
+    conn = sqlite3.connect(db_path)
+
+    pd.DataFrame([
+        {"Symbol": "OLDCO", "Date": "2023-06-01", "Close": 100.0, "AD_Slope": 0.1, "Avg_Volume_Spike": 1.5, "Signal_Stage": "Steady Accumulation"},
+        {"Symbol": "NEWCO", "Date": "2026-12-10", "Close": 200.0, "AD_Slope": 0.1, "Avg_Volume_Spike": 1.6, "Signal_Stage": "Steady Accumulation"},
+    ]).to_sql("SIGNAL_ACCUMULATION_STEADY", conn, index=False)
+
+    pd.DataFrame(columns=["Symbol", "date_2", "signal_2", "Price_2", "upFrom52wlow", "Vol2", "Date_1", "Vol1"]).to_sql(
+        "SIGNAL_EMA_CROSS", conn, index=False
+    )
+
+    # STOCK_PRICES: OLDCO hits a new high (250.0 vs prior max 180.0); NEWCO is at 210.0
+    pd.DataFrame([
+        {"SYMBOL": "OLDCO", "Close": 250.0, "Date": "2026-12-22", "UPDATE_DATE": "2026-12-22"},
+        {"SYMBOL": "NEWCO", "Close": 210.0, "Date": "2026-12-22", "UPDATE_DATE": "2026-12-22"},
+    ]).to_sql("STOCK_PRICES", conn, index=False)
+
+    # Pre-populate matured 2023 signal in SIGNAL_RETURNS
+    pd.DataFrame([{
+        "Symbol": "OLDCO",
+        "Signal_Type": "Steady Accumulation",
+        "Signal_date": "2023-06-01",
+        "Signal_Price": 100.0,
+        "Updated_Signal_Price": 100.0,
+        "Signal_Rank": 1,
+        "ret_1m": 12.5,
+        "ret_1y": 45.0,
+        "ret_sinceSignal": 80.0,
+        "ret_sinceSignal_perc": "80%",
+        "ret_sinceSignal_max": 80.0,
+        "ret_sinceSignal_max_price": 180.0,
+        "ret_sinceSignal_max_date": "2026-06-01",
+        "ret_sinceSignal_dd": -10.0,
+        "ret_sinceSignal_dd_price": 90.0,
+        "ret_sinceSignal_dd_date": "2023-07-01",
+        "current_price": 180.0,
+        "current_date": "2026-12-18",
+    }]).to_sql("SIGNAL_RETURNS", conn, index=False)
+    conn.commit()
+    conn.close()
+
+    # stock_df only covers Dec 2026 (OLDCO 2023-06-01 < stock_df_min_date)
+    stock_df = pd.DataFrame([
+        {"Symbol": "NEWCO", "Date": "2026-12-10", "Close": 200.0, "20ema": 195.0},
+        {"Symbol": "NEWCO", "Date": "2026-12-22", "Close": 210.0, "20ema": 200.0},
+        {"Symbol": "OLDCO", "Date": "2026-12-10", "Close": 220.0, "20ema": 210.0},
+        {"Symbol": "OLDCO", "Date": "2026-12-22", "Close": 250.0, "20ema": 230.0},
+    ])
+
+    ok, out = generate_signal_returns(db_path, stock_df)
+    assert ok is True
+    out = out.set_index("Symbol")
+
+    # Matured OLDCO keeps locked ret_1m/ret_1y, updates current_price & new max
+    assert out.loc["OLDCO", "ret_1m"] == 12.5
+    assert out.loc["OLDCO", "ret_1y"] == 45.0
+    assert out.loc["OLDCO", "current_price"] == 250.0
+    assert out.loc["OLDCO", "ret_sinceSignal"] == 150.0
+    assert out.loc["OLDCO", "ret_sinceSignal_max"] == 150.0
+    assert out.loc["OLDCO", "ret_sinceSignal_max_price"] == 250.0
+    assert str(out.loc["OLDCO", "ret_sinceSignal_max_date"])[:10] == "2026-12-22"
+    assert out.loc["OLDCO", "ret_sinceSignal_dd_price"] == 90.0  # unchanged
+
+    # Active NEWCO is computed normally
+    assert out.loc["NEWCO", "current_price"] == 210.0
+    assert out.loc["NEWCO", "ret_sinceSignal"] == 5.0
