@@ -207,10 +207,49 @@ def get_stock_metadata(symbols, sleep_time=1.5, max_retries=3, cache_path=None):
 # ============================================================
 # FINAL WRAPPER FUNCTION
 # ============================================================
-def generate_ema_signals(df, analysis_period=30, vol_thresh=1.5, output_period=30): # fno=None)
+def _compute_live_price_snapshot(df, symbols):
+    """Compute live currentPrice and upFrom52wlow directly from stock_df."""
+    sym_set = {str(s).strip().upper() for s in symbols if str(s).strip()}
+    if not sym_set or df is None or df.empty:
+        return pd.DataFrame(columns=["SYMBOL", "currentPrice", "upFrom52wlow"])
+
+    sub = df.copy()
+    if "Symbol" not in sub.columns:
+        sub["Symbol"] = sub["Ticker"].astype(str).str.replace(".NS", "", regex=False)
+    sub["_sym"] = sub["Symbol"].astype(str).str.strip().str.upper()
+    sub = sub[sub["_sym"].isin(sym_set)].copy()
+    if sub.empty:
+        return pd.DataFrame(columns=["SYMBOL", "currentPrice", "upFrom52wlow"])
+
+    sub["Close"] = pd.to_numeric(sub["Close"], errors="coerce")
+    sub = sub[sub["Close"].notna() & (sub["Close"] > 0)].sort_values("Date")
+    if sub.empty:
+        return pd.DataFrame(columns=["SYMBOL", "currentPrice", "upFrom52wlow"])
+
+    rows = []
+    for sym, grp in sub.groupby("_sym"):
+        tail = grp.tail(252)
+        cur_p = float(tail["Close"].iloc[-1])
+        low_col = pd.to_numeric(tail["Low"], errors="coerce") if "Low" in tail.columns else tail["Close"]
+        high_col = pd.to_numeric(tail["High"], errors="coerce") if "High" in tail.columns else tail["Close"]
+        low_52w = float(low_col.min()) if low_col.notna().any() else cur_p
+        high_52w = float(high_col.max()) if high_col.notna().any() else cur_p
+        span = high_52w - low_52w
+        up_from_low = (cur_p - low_52w) / span if span > 0 else np.nan
+        rows.append({
+            "SYMBOL": sym,
+            "currentPrice": cur_p,
+            "upFrom52wlow": up_from_low,
+        })
+    return pd.DataFrame(rows)
+
+
+def generate_ema_signals(df, analysis_period=30, vol_thresh=1.5, output_period=30, db_path=None):
     """
     Full EMA signal generation pipeline.
-    Returns: long_stocks, short_stocks, ema_df_final
+    When db_path is provided, reads cached monthly fundamentals from STOCK_DETAILS
+    (fetching only missing symbols) and computes live currentPrice / upFrom52wlow
+    from df. Returns: long_stocks, short_stocks, ema_df_final
     """
     start_dt = (datetime.datetime.today() - datetime.timedelta(days=analysis_period)).strftime("%Y-%m-%d")
     end_dt = pd.Timestamp.today().strftime("%Y-%m-%d")
@@ -219,27 +258,68 @@ def generate_ema_signals(df, analysis_period=30, vol_thresh=1.5, output_period=3
     price_cross = get_ema_signal(df, start_dt, end_dt, "Close", "200ema", "Price_gt_200ema", "Price_lt_200ema", 2)
     golden_cross = get_ema_signal(df, start_dt, end_dt, "50ema", "200ema", "Golden cross", "Death cross", vol_thresh)
 
-    # --- Step 2: Momentum + AD ---
-    cmo_df = calculate_cmo(df)
-    ad_df = calculate_ad(df)
+    if price_cross.empty and golden_cross.empty:
+        empty = pd.DataFrame()
+        return empty, empty, empty
+
+    # Ensure expected columns exist if one side is empty
+    sig_cols = ["Ticker", "signal", "Date", "Price", "Volume", "7dAvgVol", "30dAvgVol", "Symbol", "7dratio", "30dratio", "volume_change"]
+    if price_cross.empty:
+        price_cross = pd.DataFrame(columns=sig_cols)
+    if golden_cross.empty:
+        golden_cross = pd.DataFrame(columns=sig_cols)
+
+    # --- Step 2: Momentum + AD (pre-filtered to crossover tickers only) ---
+    cross_tickers = set()
+    if not price_cross.empty:
+        cross_tickers.update(price_cross["Ticker"].dropna().unique().tolist())
+    if not golden_cross.empty:
+        cross_tickers.update(golden_cross["Ticker"].dropna().unique().tolist())
+    sub_df = df[df["Ticker"].isin(cross_tickers)].copy() if cross_tickers else df
+
+    cmo_df = calculate_cmo(sub_df)
+    ad_df = calculate_ad(sub_df)
 
     # Add Chande Momentum Oscillator (CMO) to signals
     price_cross = price_cross.merge(cmo_df[["Ticker", "Date", "CMO"]], on=["Ticker", "Date"], how="left")
     golden_cross = golden_cross.merge(cmo_df[["Ticker", "Date", "CMO"]], on=["Ticker", "Date"], how="left")
 
-
-    for s in [price_cross, golden_cross]:
-        s.merge(cmo_df[["Ticker", "Date", "CMO"]], on=["Ticker", "Date"], how="left")
-
     ema_signal = pd.merge(price_cross, golden_cross, on="Symbol", how="outer", suffixes=("_1", "_2"))
     ema_signal = ema_signal.merge(ad_df, left_on=["Date_2", "Symbol"], right_on=["Date", "Symbol"], how="left")
-    ema_signal.drop(columns=["Date"], inplace=True)
+    if "Date" in ema_signal.columns:
+        ema_signal.drop(columns=["Date"], inplace=True)
 
-    # print(ema_signal.columns)
+    # --- Step 3: Metadata (STOCK_DETAILS monthly cache when db_path is provided) ---
+    sig_symbols = ema_signal["Symbol"].dropna().unique().tolist()
+    if db_path and str(db_path).strip():
+        try:
+            from refresh_stock_fundamentals import refresh_missing_fundamentals
+        except ImportError:
+            from src.refresh_stock_fundamentals import refresh_missing_fundamentals
 
-    # --- Step 3: Metadata ---
-    # --- Step 3: Metadata ---
-    meta_df = get_stock_metadata(ema_signal.Symbol.unique())
+        fund_df = refresh_missing_fundamentals(db_path, sig_symbols)
+        live_df = _compute_live_price_snapshot(sub_df, sig_symbols)
+        if fund_df.empty:
+            meta_df = live_df.copy()
+            for col in ("MCap", "Capitalization", "PE", "PB", "EPS", "PS", "debtToEquity", "CashperShare", "beta", "META_UPDATED_DATE"):
+                meta_df[col] = np.nan
+        else:
+            meta_df = pd.merge(live_df, fund_df, on="SYMBOL", how="outer")
+
+        today_str = pd.Timestamp.today().strftime("%Y-%m-%d")
+        meta_df["MCapCrore"] = pd.to_numeric(meta_df.get("MCap"), errors="coerce")
+        meta_df["trailingPE"] = pd.to_numeric(meta_df.get("PE"), errors="coerce")
+        meta_df["priceToBook"] = pd.to_numeric(meta_df.get("PB"), errors="coerce")
+        meta_df["trailingEps"] = pd.to_numeric(meta_df.get("EPS"), errors="coerce")
+        meta_df["priceToSalesTrailing12Months"] = pd.to_numeric(meta_df.get("PS"), errors="coerce")
+        meta_df["totalCashPerShare"] = pd.to_numeric(meta_df.get("CashperShare"), errors="coerce")
+        meta_df["debtToEquity"] = pd.to_numeric(meta_df.get("debtToEquity"), errors="coerce")
+        meta_df["beta"] = pd.to_numeric(meta_df.get("beta"), errors="coerce")
+        meta_df["PricetoCash"] = pd.to_numeric(meta_df.get("currentPrice"), errors="coerce") / meta_df["totalCashPerShare"].replace(0, np.nan)
+        meta_df["update_date"] = meta_df["META_UPDATED_DATE"].fillna(today_str) if "META_UPDATED_DATE" in meta_df.columns else today_str
+    else:
+        meta_df = get_stock_metadata(sig_symbols)
+
     # Expected columns for the merge
     join_vars = [
         "SYMBOL", "currentPrice", "Capitalization", "MCapCrore", "upFrom52wlow", "debtToEquity",
@@ -279,12 +359,9 @@ def generate_ema_signals(df, analysis_period=30, vol_thresh=1.5, output_period=3
     else:
         ema_df = ema_signal.merge(meta_df[join_vars], how="left", left_on="Symbol", right_on="SYMBOL")
 
-    # --- Step 4: Filtering ---
-    # ema_df = ema_df.dropna(subset=["trailingEps", "marketCap"])
-    # ema_df = ema_df[(ema_df["trailingEps"] > 0) & (ema_df["debtToEquity"] <= 2.0) & (ema_df["MCapCrore"] >= 200)]
-    # ema_df = ema_df[ema_df["trailingPE"] <= 100].drop_duplicates()
-
-    ema_df.drop(ema_df[ema_df['MCapCrore'] < 200].index, inplace=True, axis=0) # Market cap should be more than 200 Cr
+    # --- Step 4: Filtering (keep NaN MCap safe when metadata was unavailable) ---
+    mcap_num = pd.to_numeric(ema_df["MCapCrore"], errors="coerce")
+    ema_df = ema_df[mcap_num.isna() | (mcap_num >= 200)].copy()
 
     # --- Step 5: Add FnO flag ---
     # if fno is not None:
@@ -328,7 +405,7 @@ def generate_ema_signals(df, analysis_period=30, vol_thresh=1.5, output_period=3
 
 
     cutoff = (datetime.datetime.today() - datetime.timedelta(days=output_period)).strftime("%Y-%m-%d")
-    rec_df = ema_df[(ema_df["Date_1"] >= cutoff) | (ema_df["Date_2"] >= cutoff)]
+    rec_df = ema_df[(ema_df["Date_1"].fillna("") >= cutoff) | (ema_df["Date_2"].fillna("") >= cutoff)]
 
     long_stocks = rec_df[(rec_df["signal_2"] == "Golden cross") | (rec_df["signal_1"] == "Price_gt_200ema")]
     short_stocks = rec_df[ #(rec_df["FnO"] == "Yes") &

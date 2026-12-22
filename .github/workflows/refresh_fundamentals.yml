@@ -1,0 +1,66 @@
+name: Refresh Stock Fundamentals (Monthly)
+
+on:
+  schedule:
+    - cron: "0 15 1 * *"  # 1st of every month at 15:00 UTC (8:30 PM IST)
+  workflow_dispatch:      # Manual trigger on demand
+    inputs:
+      force:
+        description: "Force refresh all NSE stocks regardless of META_UPDATED_DATE"
+        required: false
+        type: boolean
+        default: false
+      max_age_days:
+        description: "Refresh stocks older than N days"
+        required: false
+        type: string
+        default: "25"
+
+permissions:
+  contents: write
+
+jobs:
+  refresh-fundamentals:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+
+    - name: Refresh STOCK_DETAILS fundamentals
+      run: |
+        export PYTHONPATH="${PYTHONPATH}:${GITHUB_WORKSPACE}/src"
+        EXTRA_ARGS=""
+        if [ "${{ inputs.force }}" = "true" ]; then
+          EXTRA_ARGS="--force"
+        fi
+        python src/refresh_stock_fundamentals.py --max-age-days "${{ inputs.max_age_days || '25' }}" --workers 2 --pause-sec 0.8 $EXTRA_ARGS
+
+    - name: Commit and push updated SQLite database
+      env:
+        PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
+      run: |
+        git config --global user.name "github-actions"
+        git config --global user.email "github-actions@github.com"
+
+        git add data/stocks.db
+
+        if ! git diff --cached --quiet; then
+          git commit -m "Auto-update STOCK_DETAILS fundamentals"
+          git remote set-url origin https://x-access-token:${PAT_TOKEN}@github.com/${{ github.repository }}.git
+          git push origin HEAD:main
+        else
+          echo "No fundamentals changes detected — skipping commit."
+        fi

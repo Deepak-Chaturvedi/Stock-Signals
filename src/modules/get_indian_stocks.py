@@ -120,7 +120,12 @@ def get_indian_stocks(data_folder="../data/securities", db_path="../data/stocks.
         existing_cols = {
             r[1] for r in conn.execute("PRAGMA table_info(STOCK_DETAILS)").fetchall()
         }
-        preserve_cols = [c for c in ("SECTOR", "INDUSTRY", "PULSE_INDEX") if c in existing_cols]
+        preserve_candidates = (
+            "SECTOR", "INDUSTRY", "PULSE_INDEX",
+            "MCap", "Capitalization", "PE", "PB", "EPS", "PS",
+            "debtToEquity", "CashperShare", "beta", "META_UPDATED_DATE",
+        )
+        preserve_cols = [c for c in preserve_candidates if c in existing_cols]
         if preserve_cols:
             sel_cols = ", ".join(f'MAX("{c}") AS "{c}"' for c in preserve_cols)
             meta_df = pd.read_sql_query(

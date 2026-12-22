@@ -1,4 +1,5 @@
 import sqlite3
+import numpy as np
 import pandas as pd
 
 # ============================================================
@@ -399,9 +400,8 @@ def calculate_returns(merged_df):
     merged_df["Updated_Signal_Price"] = pd.to_numeric(merged_df["Updated_Signal_Price"], errors="coerce")
 
     # If Updated_Signal_Price is missing use Signal_Price instead for those records and then drop any remaining NaNs
-    merged_df["Updated_Signal_Price"] = merged_df.apply(
-        lambda row: row["Signal_Price"] if pd.isna(row["Updated_Signal_Price"]) else row["Updated_Signal_Price"],
-        axis=1
+    merged_df["Updated_Signal_Price"] = merged_df["Updated_Signal_Price"].fillna(
+        pd.to_numeric(merged_df["Signal_Price"], errors="coerce")
     )
     merged_df = merged_df.dropna(subset=["Updated_Signal_Price"])
 
@@ -449,11 +449,13 @@ def calculate_returns(merged_df):
     returns_df["Updated_Signal_Price"] = pd.to_numeric(returns_df["Updated_Signal_Price"], errors="coerce")
 
     # ret_sinceSignal_perc (kept for compatibility; horizon *_perc duplicates are omitted)
-    returns_df["ret_sinceSignal_perc"] = returns_df.apply(
-        lambda row: round((row["current_price"] / row["Updated_Signal_Price"] - 1) * 100, 2)
-        if pd.notna(row["current_price"]) and pd.notna(row["Updated_Signal_Price"]) and row["Updated_Signal_Price"] != 0
-        else pd.NA,
-        axis=1
+    cur_p = pd.to_numeric(returns_df["current_price"], errors="coerce")
+    usp = pd.to_numeric(returns_df["Updated_Signal_Price"], errors="coerce")
+    valid = cur_p.notna() & usp.notna() & (usp != 0)
+    returns_df["ret_sinceSignal_perc"] = np.where(
+        valid,
+        ((cur_p / usp - 1.0) * 100.0).round(2),
+        np.nan,
     )
 
     # print(returns_df.columns)
@@ -682,8 +684,12 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
             for sp_dt, factor in split_events[sym]:
                 if sp_dt > prev_cur_dt and factor > 0:
                     row["Updated_Signal_Price"] = float(row["Updated_Signal_Price"]) / factor
+                    for ext_col in ("ret_sinceSignal_max_price", "ret_sinceSignal_dd_price"):
+                        ext_val = row.get(ext_col)
+                        if ext_val is not None and pd.notna(ext_val) and float(ext_val) > 0:
+                            row[ext_col] = float(ext_val) / factor
 
-        # Refresh current_price & ret_sinceSignal from STOCK_PRICES if available
+        # Refresh current_price, ret_sinceSignal & since-signal extremes from STOCK_PRICES if available
         if sym in sp_map:
             sp_close, sp_dt = sp_map[sym]
             if not prev_cur_dt or sp_dt >= prev_cur_dt or pd.isna(row.get("current_price")):
@@ -692,9 +698,24 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
                     row["current_date"] = sp_dt
                 usp = row.get("Updated_Signal_Price") or row.get("Signal_Price")
                 if usp is not None and pd.notna(usp) and float(usp) > 0:
-                    ret_pct = round(((sp_close - float(usp)) / float(usp)) * 100.0, 2)
+                    usp_f = float(usp)
+                    ret_pct = round(((sp_close - usp_f) / usp_f) * 100.0, 2)
                     row["ret_sinceSignal"] = ret_pct
                     row["ret_sinceSignal_perc"] = f"{round(ret_pct)}%"
+
+                    cur_max_p = pd.to_numeric(row.get("ret_sinceSignal_max_price"), errors="coerce")
+                    if pd.isna(cur_max_p) or sp_close > float(cur_max_p):
+                        row["ret_sinceSignal_max"] = ret_pct
+                        row["ret_sinceSignal_max_price"] = sp_close
+                        if sp_dt:
+                            row["ret_sinceSignal_max_date"] = sp_dt
+
+                    cur_dd_p = pd.to_numeric(row.get("ret_sinceSignal_dd_price"), errors="coerce")
+                    if pd.isna(cur_dd_p) or sp_close < float(cur_dd_p):
+                        row["ret_sinceSignal_dd"] = ret_pct
+                        row["ret_sinceSignal_dd_price"] = sp_close
+                        if sp_dt:
+                            row["ret_sinceSignal_dd_date"] = sp_dt
 
         merged_rows.append(row)
         preserved_cnt += 1
@@ -794,11 +815,40 @@ def generate_signal_returns(db_path, stock_df):
 
         returns_df = pd.DataFrame()
         if stock_df is not None and not stock_df.empty:
-            merged_df = merge_signals_with_prices(signals_df, stock_df)
-            if not merged_df.empty:
-                updated_signal_price_df = updated_signal_price(merged_df, stock_df)
-                if not updated_signal_price_df.empty:
-                    returns_df = calculate_returns(updated_signal_price_df)
+            signals_to_compute = signals_df
+            if "Date" in stock_df.columns:
+                stock_df_min_dt = pd.to_datetime(stock_df["Date"], errors="coerce").min()
+                if pd.notna(stock_df_min_dt):
+                    try:
+                        ex_keys_df = pd.read_sql_query(
+                            "SELECT Symbol, Signal_Type, Signal_date FROM SIGNAL_RETURNS",
+                            conn,
+                        )
+                        existing_keys = set(_make_signal_key(ex_keys_df)) if not ex_keys_df.empty else set()
+                    except Exception:
+                        existing_keys = set()
+
+                    if existing_keys:
+                        sig_keys = _make_signal_key(signals_df)
+                        sig_dts = pd.to_datetime(signals_df["Signal_date"], errors="coerce")
+                        need_compute = (sig_dts >= stock_df_min_dt) | pd.Series(
+                            [k not in existing_keys for k in sig_keys],
+                            index=signals_df.index,
+                        )
+                        skipped_matured = int((~need_compute).sum())
+                        signals_to_compute = signals_df.loc[need_compute].copy()
+                        print(
+                            f"⚡ Skipped {skipped_matured} already-matured signals "
+                            f"(< {stock_df_min_dt.strftime('%Y-%m-%d')}); "
+                            f"computing {len(signals_to_compute)} active signals."
+                        )
+
+            if not signals_to_compute.empty:
+                merged_df = merge_signals_with_prices(signals_to_compute, stock_df)
+                if not merged_df.empty:
+                    updated_signal_price_df = updated_signal_price(merged_df, stock_df)
+                    if not updated_signal_price_df.empty:
+                        returns_df = calculate_returns(updated_signal_price_df)
 
         df = _upsert_signal_returns(conn, signals_df, returns_df, stock_df)
         if not df.empty:
