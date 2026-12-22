@@ -394,59 +394,197 @@ def apply_incremental_delivery_ema(df, deliv_map, mto_date_str):
     return out
 
 
-def fetch_stock_data(tickers, raw_data_needed=365, interval="1d"):
+def _stack_yf_download(data, batch_tickers):
     """
-    Fetch stock data from Yahoo Finance for the given tickers,
-    calculate EMAs and rolling volume averages.
+    Normalize a yfinance download() result (MultiIndex or flat single-ticker)
+    into long-format rows and immediately drop phantom NaN/non-positive Close rows.
+    """
+    if data is None or data.empty:
+        return pd.DataFrame()
 
-    Args:
-        tickers (list[str] or str): List of tickers or single ticker symbol.
-        raw_data_needed (int): Number of days of history to fetch.
-        interval (str): Data interval (default: '1d').
+    price_fields = {"Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends", "Stock Splits"}
+    frames = []
 
-    Returns:
-        pd.DataFrame: DataFrame containing price, EMAs, volume averages, etc.
+    if isinstance(data.columns, pd.MultiIndex):
+        lvl0 = set(str(x) for x in data.columns.get_level_values(0).unique())
+        lvl1 = set(str(x) for x in data.columns.get_level_values(1).unique())
+        if lvl0 & price_fields:
+            # Layout: (Field, Ticker)
+            for t in data.columns.get_level_values(1).unique():
+                sub = data.xs(t, axis=1, level=1).copy()
+                if "Close" not in sub.columns:
+                    continue
+                sub["Ticker"] = str(t)
+                frames.append(sub.reset_index())
+        elif lvl1 & price_fields:
+            # Layout: (Ticker, Field)
+            for t in data.columns.get_level_values(0).unique():
+                sub = data[t].copy()
+                if "Close" not in sub.columns:
+                    continue
+                sub["Ticker"] = str(t)
+                frames.append(sub.reset_index())
+        else:
+            return pd.DataFrame()
+    else:
+        sub = data.copy()
+        if "Close" not in sub.columns:
+            return pd.DataFrame()
+        t_name = str(batch_tickers[0]) if batch_tickers else "UNKNOWN"
+        sub["Ticker"] = t_name
+        frames.append(sub.reset_index())
+
+    if not frames:
+        return pd.DataFrame()
+
+    long_df = pd.concat(frames, ignore_index=True, sort=False)
+    if "Date" not in long_df.columns:
+        dt_col = long_df.columns[0]
+        long_df = long_df.rename(columns={dt_col: "Date"})
+
+    dt_series = pd.to_datetime(long_df["Date"], errors="coerce")
+    if dt_series.dt.tz is not None:
+        dt_series = dt_series.dt.tz_localize(None)
+    long_df["Date"] = dt_series
+
+    long_df["Close"] = pd.to_numeric(long_df["Close"], errors="coerce")
+    long_df = long_df[long_df["Date"].notna() & long_df["Close"].notna() & (long_df["Close"] > 0)].copy()
+    if long_df.empty:
+        return pd.DataFrame()
+
+    keep_cols = ["Date", "Ticker", "Open", "High", "Low", "Close", "Volume"]
+    for opt_col in ("Dividends", "Stock Splits"):
+        if opt_col in long_df.columns:
+            keep_cols.append(opt_col)
+    present_cols = [c for c in keep_cols if c in long_df.columns]
+    return long_df[present_cols].reset_index(drop=True)
+
+
+def fetch_stock_data(
+    tickers,
+    raw_data_needed=365,
+    interval="1d",
+    batch_size=100,
+    pause_sec=1.5,
+    threads=8,
+    timeout=20,
+):
+    """
+    Fetch stock data strictly from Yahoo Finance (yfinance 1.3.0) in rate-limit-safe
+    batches, omitting `end` so Yahoo returns up to the latest available trading day
+    without exclusive-date clipping. Runs one retry pass for both missing and stale
+    tickers before computing technical indicators.
     """
     if isinstance(tickers, str):
         tickers = [tickers]
+    tickers = [str(t).strip() for t in tickers if str(t).strip()]
+    if not tickers:
+        return pd.DataFrame()
 
     logger.info(f"📈 Fetching data for {len(tickers)} tickers...")
 
-    start = pd.Timestamp.today() - datetime.timedelta(days=raw_data_needed)
-    end = pd.Timestamp.today()
+    start_str = (pd.Timestamp.today() - datetime.timedelta(days=raw_data_needed)).strftime("%Y-%m-%d")
 
-    logger.info(f"Fetching data from {start.date()} to {end.date()}")
+    logger.info(f"Fetching data from {start_str} to latest available (batch_size={batch_size}, threads={threads}, timeout={timeout})")
     start_time = time.perf_counter()
 
-    try:
-        if yf is None:
-            raise ImportError("yfinance is not available in this Python environment.")
-        data = yf.download(tickers, start=start, end=end, threads=True, interval=interval, auto_adjust=True, actions=True)
-    except Exception as e:
-        logger.error(f"Error downloading data: {e}")
+    if yf is None:
+        logger.error("yfinance is not available in this Python environment.")
         return pd.DataFrame()
 
-    elapsed = time.perf_counter() - start_time
-    logger.info(f"✅ Download completed in {elapsed:.2f} seconds")
+    def _download_batches(ticker_list, chunk_size, sleep_s, n_threads):
+        chunks = []
+        seen = set()
+        total_chunks = (len(ticker_list) + chunk_size - 1) // chunk_size
+        for i in range(0, len(ticker_list), chunk_size):
+            batch = ticker_list[i:i + chunk_size]
+            try:
+                raw = yf.download(
+                    batch,
+                    start=start_str,
+                    interval=interval,
+                    threads=n_threads,
+                    timeout=timeout,
+                    progress=False,
+                    auto_adjust=True,
+                    actions=True,
+                )
+                stacked = _stack_yf_download(raw, batch)
+                if not stacked.empty:
+                    chunks.append(stacked)
+                    seen.update(stacked["Ticker"].astype(str).unique().tolist())
+            except Exception as e:
+                logger.warning(f"Batch download error ({len(batch)} tickers): {e}")
+            if sleep_s > 0 and i + chunk_size < len(ticker_list):
+                time.sleep(sleep_s)
+        logger.info(f"Fetched {len(seen)}/{len(ticker_list)} tickers across {total_chunks} batch(es).")
+        return chunks, seen
 
-    # Handle case: no data fetched
-    if data.empty:
+    all_chunks, received = _download_batches(
+        tickers, max(1, int(batch_size)), float(pause_sec), threads
+    )
+
+    missing = [t for t in tickers if t not in received]
+    stale = []
+    if all_chunks:
+        pass1_df = pd.concat(all_chunks, ignore_index=True, sort=False)
+        pass1_dt = pd.to_datetime(pass1_df["Date"], errors="coerce")
+        if pass1_dt.notna().any():
+            max_dates = pass1_df.assign(_dt=pass1_dt).groupby("Ticker")["_dt"].max()
+            latest_market_date = max_dates.max()
+            latest_cnt = int((max_dates == latest_market_date).sum())
+            min_threshold = max(1, min(20, int(np.ceil(0.05 * len(max_dates)))))
+            if latest_cnt >= min_threshold:
+                stale_set = set(max_dates[max_dates < latest_market_date].index.astype(str).tolist())
+                stale = [t for t in tickers if t in stale_set]
+
+    retry_tickers = []
+    retry_seen_list = set()
+    for t in missing + stale:
+        if t not in retry_seen_list:
+            retry_seen_list.add(t)
+            retry_tickers.append(t)
+
+    if retry_tickers:
+        retry_size = min(40, max(1, int(batch_size)))
+        retry_threads = min(4, int(threads)) if isinstance(threads, int) and not isinstance(threads, bool) else 4
+        retry_sleep = max(float(pause_sec), 2.0)
+        logger.info(
+            f"🔁 Retrying {len(retry_tickers)} tickers ({len(missing)} missing, {len(stale)} stale) "
+            f"in batches of {retry_size} (threads={retry_threads}, pause={retry_sleep}s)..."
+        )
+        retry_chunks, retry_seen = _download_batches(
+            retry_tickers, retry_size, retry_sleep, retry_threads
+        )
+        if retry_chunks:
+            all_chunks.extend(retry_chunks)
+            missing_recovered = len([t for t in missing if t in retry_seen])
+            stale_recovered = 0
+            if stale:
+                retry_df = pd.concat(retry_chunks, ignore_index=True, sort=False)
+                retry_max = retry_df.assign(_dt=pd.to_datetime(retry_df["Date"], errors="coerce")).groupby("Ticker")["_dt"].max()
+                stale_recovered = int((retry_max.reindex(stale) == latest_market_date).fillna(False).sum())
+            logger.info(
+                f"✅ Retry recovered {missing_recovered}/{len(missing)} missing and "
+                f"{stale_recovered}/{len(stale)} stale tickers."
+            )
+            received.update(retry_seen)
+
+    elapsed = time.perf_counter() - start_time
+    logger.info(f"✅ Download completed in {elapsed:.2f} seconds ({len(received)}/{len(tickers)} tickers)")
+
+    if not all_chunks:
         logger.warning("No data returned by yfinance.")
         return pd.DataFrame()
 
-    # Stack multi-index DataFrame into long format
-    df = (
-        data.stack()
-        .reset_index()
-        .rename(columns={"level_1": "Ticker"})
-        .sort_values(["Ticker", "Date"])
-    )
+    df = pd.concat(all_chunks, ignore_index=True, sort=False)
+    df["Close"] = pd.to_numeric(df["Close"], errors="coerce")
+    df = df[df["Close"].notna() & (df["Close"] > 0)].copy()
+    df = df.sort_values(["Ticker", "Date"]).drop_duplicates(subset=["Ticker", "Date"], keep="last")
+    df["Symbol"] = df["Ticker"].astype(str).str.replace(".NS", "", regex=False)
 
     # --- Technical indicators & structural features ---
     df = compute_technical_features(df)
-
-    # Clean up symbol names
-    df["Symbol"] = df["Ticker"].str.replace(".NS", "", regex=False)
 
     df.reset_index(drop=True, inplace=True)
     logger.info(f"📊 Final dataset: {len(df):,} rows from {df['Date'].min().date()} to {df['Date'].max().date()}")
@@ -475,6 +613,7 @@ def update_current_stock_prices(db_path, stock_df_latest, include_delivery=True)
         "AD_Rising_20d", "AD_OK", "CMF_60", "UD_Vol_50", "Eff_20",
     ]
 
+    conn = None
     try:
         conn = sqlite3.connect(db_path)
         # Read the latest STOCK_DETAILS snapshot across all exchanges, preferring BOTH/NSE over BSE
@@ -483,15 +622,20 @@ def update_current_stock_prices(db_path, stock_df_latest, include_delivery=True)
             conn,
         )
 
-        # Take the latest available non-null Close row per Symbol
-        df_latest = stock_df_latest.dropna(subset=["Close"]).copy()
-        df_latest["Date"] = pd.to_datetime(df_latest["Date"], errors="coerce")
-        df_latest["_sym_upper"] = df_latest["Symbol"].astype(str).str.strip().str.upper()
-        df_latest = (
-            df_latest.sort_values("Date")
-            .groupby("_sym_upper", as_index=False)
-            .last()
-        )
+        # Take the latest available non-null positive Close row per Symbol
+        df_latest = stock_df_latest.copy() if stock_df_latest is not None else pd.DataFrame()
+        if not df_latest.empty:
+            df_latest["Close"] = pd.to_numeric(df_latest["Close"], errors="coerce")
+            df_latest = df_latest[df_latest["Close"].notna() & (df_latest["Close"] > 0)].copy()
+            df_latest["Date"] = pd.to_datetime(df_latest["Date"], errors="coerce")
+            df_latest["_sym_upper"] = df_latest["Symbol"].astype(str).str.strip().str.upper()
+            df_latest = (
+                df_latest.sort_values("Date")
+                .groupby("_sym_upper", as_index=False)
+                .last()
+            )
+        else:
+            df_latest = pd.DataFrame(columns=["_sym_upper", "Date", "Close"])
 
         stock_details["_sym_upper"] = stock_details["SYMBOL"].astype(str).str.strip().str.upper()
         ex_prio = {"BOTH": 0, "NSE": 1, "BSE": 2}
@@ -499,12 +643,13 @@ def update_current_stock_prices(db_path, stock_df_latest, include_delivery=True)
         stock_details = stock_details.sort_values("_ex_prio").drop_duplicates(subset=["_sym_upper"])
 
         # Join the latest stock prices
+        today_str = datetime.datetime.now().strftime("%Y-%m-%d")
         joined_df = pd.merge(stock_details, df_latest, on="_sym_upper", how="inner")
         base_cols = ['ISIN_NUMBER', 'SYMBOL', 'EXCHANGE', 'Date', 'Open', 'High', 'Low', 'Close', 'Volume']
         present_tech = [c for c in extra_tech_cols if c in joined_df.columns]
         joined_df = joined_df[base_cols + present_tech].copy()
         joined_df['Date'] = pd.to_datetime(joined_df['Date'], errors='coerce').dt.strftime('%Y-%m-%d %H:%M:%S')
-        joined_df['UPDATE_DATE'] = datetime.datetime.now().strftime('%Y-%m-%d')
+        joined_df['UPDATE_DATE'] = today_str
         joined_df = joined_df[joined_df['Close'].notna()].drop_duplicates(subset=['SYMBOL'])
 
         deliv_map, mto_date_str = ({}, None)
@@ -525,13 +670,25 @@ def update_current_stock_prices(db_path, stock_df_latest, include_delivery=True)
             existing_df["_sym_upper"] = existing_df["SYMBOL"].astype(str).str.strip().str.upper()
             joined_df["_sym_upper"] = joined_df["SYMBOL"].astype(str).str.strip().str.upper()
             present_dcols = [c for c in deliv_state_cols if c in existing_df.columns]
-            if present_dcols:
+            if present_dcols and not joined_df.empty:
                 state_lookup = existing_df[["_sym_upper"] + present_dcols].drop_duplicates(subset=["_sym_upper"], keep="last")
                 joined_df = joined_df.merge(state_lookup, on="_sym_upper", how="left")
-            merged_df = pd.concat([existing_df, joined_df], ignore_index=True)
-            merged_df = merged_df.drop_duplicates(subset=["_sym_upper"], keep="last").drop(columns=["_sym_upper"])
+
+            # Date-monotonicity guard: never let an older bar overwrite a newer existing Date
+            existing_df["_dt_sort"] = pd.to_datetime(existing_df["Date"], errors="coerce").dt.strftime("%Y-%m-%d").fillna("")
+            existing_df["_src_prio"] = 0
+            joined_df["_dt_sort"] = pd.to_datetime(joined_df["Date"], errors="coerce").dt.strftime("%Y-%m-%d").fillna("")
+            joined_df["_src_prio"] = 1
+
+            merged_df = pd.concat([existing_df, joined_df], ignore_index=True, sort=False)
+            merged_df = (
+                merged_df.sort_values(["_sym_upper", "_dt_sort", "_src_prio"])
+                .drop_duplicates(subset=["_sym_upper"], keep="last")
+                .drop(columns=["_sym_upper", "_dt_sort", "_src_prio"])
+                .reset_index(drop=True)
+            )
         else:
-            merged_df = joined_df
+            merged_df = joined_df.reset_index(drop=True)
 
         if include_delivery and deliv_map and mto_date_str:
             merged_df = apply_incremental_delivery_ema(merged_df, deliv_map, mto_date_str)
@@ -542,6 +699,7 @@ def update_current_stock_prices(db_path, stock_df_latest, include_delivery=True)
         logger.error(f"Error updating STOCK_PRICES: {e}")
         raise
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
     logger.info(f"📊 STOCK_PRICES table updated for : {df_latest['Date'].max().date() if not df_latest.empty else 'N/A'}")

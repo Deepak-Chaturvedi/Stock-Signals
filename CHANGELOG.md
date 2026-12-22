@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.9] - 2026-12-22
+
+### Fixed
+- **`yfinance == 1.3.0` Price Fetching & Stale-Bar Recovery (`src/get_stocks_data.py`):** Switched `fetch_stock_data()` to rate-limit-safe batching (`batch_size=100`, `threads=8`, `timeout=20`, `pause_sec=1.5`), omitted the exclusive `end` cutoff so Yahoo Finance returns up to the latest trading day, added a retry pass for both missing and stale tickers (`batch_size<=40`, `threads=4`), stripped phantom `Close=NaN` / `<= 0` rows from `actions=True` (`_stack_yf_download`), and added a date-monotonicity guard in `update_current_stock_prices()`.
+- **`NaN` Close Hardening & Healing (`src/signal_returns.py`, `src/accumulation_signal.py`):** Filtered out null/non-positive `Close` rows before signal return merges and accumulation detection, selected the last valid non-null `Price` row in `compute_returns()`, and updated `_upsert_signal_returns()` to heal null/stale `current_price` values from `STOCK_PRICES` (restoring 2,410 live stocks and clearing 7,282 `NULL` `SIGNAL_RETURNS.current_price` rows).
+
+### Added
+- **Notebook Web JSON Export Cell (`notebooks/Stock_signals_execution_daily.ipynb`):** Added a final cell calling `export_web_data.export_web_data(db_path=Path(db_path))` so manual notebook runs automatically refresh `docs/data/web_core.json` and `docs/data/web_signals.json`.
+- **Unit Tests (`tests/test_delivery_and_export.py`, `tests/test_accumulation_signal.py`, `tests/test_recommendation_engine.py`):** Added tests covering phantom `NaN` close stripping, batched fetching with missing/stale retry and omitted `end`, monotonic `STOCK_PRICES` updates, `SIGNAL_RETURNS` healing, and trailing `NaN` handling in `detect_gradual_accumulation()`.
+
+### Data
+- **Refreshed Local Database & Web Exports (`data/stocks.db`, `docs/data/web_core.json`, `docs/data/web_signals.json`):** Updated from the verified `2026-12-22` run (2,410 stocks on `2026-12-22`, `PRIVISCL` = `4132.6`, `0` `NULL` `SIGNAL_RETURNS.current_price` rows).
+
 ## [1.4.8] - 2026-12-21
 
 ### Added

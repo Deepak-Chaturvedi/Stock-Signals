@@ -389,3 +389,52 @@ def test_holistic_stretch_8pct_and_6m_sl12(tmp_path):
     assert rec_df.loc["ST9", "Pct_Above_EMA20"] == 9.0
     assert rec_df.loc["ST9", "Trade_Status"] == "STRETCHED — WAIT BASE"
     assert rec_df.loc["ST9", "Action"] == "HOLD"
+
+
+def test_signal_returns_ignores_nan_close_and_heals_from_stock_prices(tmp_path):
+    from src.signal_returns import merge_signals_with_prices, updated_signal_price, calculate_returns
+
+    signals_df = pd.DataFrame([{
+        "Symbol": "PRIVISCL",
+        "Signal_date": "2026-12-18",
+        "Signal_Type": "Steady Accumulation",
+        "Signal_Price": 3983.3,
+        "Signal_Rank": 1,
+    }])
+    stock_df = pd.DataFrame([
+        {"Symbol": "PRIVISCL", "Date": "2026-12-18", "Close": 3983.3, "20ema": 3800.0},
+        {"Symbol": "PRIVISCL", "Date": "2026-12-21", "Close": np.nan, "20ema": np.nan},
+    ])
+    merged = merge_signals_with_prices(signals_df, stock_df)
+    usp = updated_signal_price(merged, stock_df)
+    ret_df = calculate_returns(usp)
+    assert len(ret_df) == 1
+    assert pd.notna(ret_df.iloc[0]["current_price"])
+    assert round(float(ret_df.iloc[0]["current_price"]), 2) == 3983.3
+
+    # Verify _upsert_signal_returns heals a refreshed row whose current_price is None or older than STOCK_PRICES
+    db_path = str(tmp_path / "heal.db")
+    conn = sqlite3.connect(db_path)
+    pd.DataFrame([
+        {"SYMBOL": "PRIVISCL", "Close": 4181.0, "Date": "2026-12-21"}
+    ]).to_sql("STOCK_PRICES", conn, index=False)
+
+    stale_returns = pd.DataFrame([{
+        "Symbol": "PRIVISCL",
+        "Signal_Type": "Steady Accumulation",
+        "Signal_date": "2026-12-18",
+        "Signal_Price": 3983.3,
+        "Updated_Signal_Price": 3983.3,
+        "Signal_Rank": 1,
+        "current_price": None,
+        "current_date": "2026-12-18",
+        "ret_sinceSignal": None,
+        "ret_sinceSignal_perc": None,
+    }])
+    healed = _upsert_signal_returns(conn, pd.DataFrame(), stale_returns, pd.DataFrame())
+    conn.close()
+    assert len(healed) == 1
+    assert round(float(healed.iloc[0]["current_price"]), 2) == 4181.0
+    assert str(healed.iloc[0]["current_date"])[:10] == "2026-12-21"
+    assert round(float(healed.iloc[0]["ret_sinceSignal"]), 2) == 4.96
+    assert healed.iloc[0]["ret_sinceSignal_perc"] == "5%"
