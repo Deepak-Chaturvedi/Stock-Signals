@@ -106,6 +106,8 @@ def merge_signals_with_prices(signals_df, stock_df):
     if "20ema" in stock_df.columns:
         keep_cols.append("20ema")
     format_stock_df = stock_df[keep_cols].copy()
+    format_stock_df["Close"] = pd.to_numeric(format_stock_df["Close"], errors="coerce")
+    format_stock_df = format_stock_df[format_stock_df["Close"].notna() & (format_stock_df["Close"] > 0)].copy()
     format_stock_df["Date"] = pd.to_datetime(format_stock_df["Date"])
 
     # ✅ FIX: Ensure Signal_Price is numeric before merge
@@ -356,7 +358,8 @@ def compute_returns(group):
     # =========================
     # 4️⃣ CURRENT RETURN (keep this)
     # =========================
-    last_row = group.iloc[-1]
+    valid_prices = group[group["Price"].notna()]
+    last_row = valid_prices.iloc[-1] if not valid_prices.empty else group.iloc[-1]
     last_price = pd.to_numeric(last_row["Price"], errors="coerce")
 
     if pd.notna(last_price) and pd.notna(sig_price) and sig_price != 0:
@@ -645,6 +648,24 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
             for scol, sval in s_feats.items():
                 if scol not in new_row or pd.isna(new_row.get(scol)):
                     new_row[scol] = sval
+        sym = key[0]
+        if sym in sp_map:
+            sp_close, sp_dt = sp_map[sym]
+            cur_p = pd.to_numeric(new_row.get("current_price"), errors="coerce")
+            cur_dt = str(new_row.get("current_date") or "")[:10]
+            if (pd.isna(cur_p) or cur_p <= 0) or (sp_dt and (not cur_dt or sp_dt > cur_dt)):
+                new_row["current_price"] = sp_close
+                if sp_dt:
+                    new_row["current_date"] = sp_dt
+                elif cur_dt:
+                    new_row["current_date"] = cur_dt
+                usp = new_row.get("Updated_Signal_Price")
+                if usp is None or pd.isna(usp) or float(usp) <= 0:
+                    usp = new_row.get("Signal_Price")
+                if usp is not None and pd.notna(usp) and float(usp) > 0:
+                    ret_pct = round(((sp_close - float(usp)) / float(usp)) * 100.0, 2)
+                    new_row["ret_sinceSignal"] = ret_pct
+                    new_row["ret_sinceSignal_perc"] = f"{round(ret_pct)}%"
         merged_rows.append(new_row)
         refreshed_cnt += 1
 

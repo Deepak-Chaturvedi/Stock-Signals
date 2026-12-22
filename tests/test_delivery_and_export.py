@@ -200,3 +200,127 @@ def test_sectors_export_and_optimize_preserves_columns(tmp_path):
         "TCS": ["IT", "Nifty IT"],
         "HDFCBANK": ["Banking", "Nifty Bank"],
     }
+
+
+def test_stack_yf_download_drops_phantom_nan_close_rows():
+    from get_stocks_data import _stack_yf_download
+
+    dates = pd.to_datetime(["2026-12-18", "2026-12-21"])
+    cols = pd.MultiIndex.from_product(
+        [["Open", "High", "Low", "Close", "Volume", "Dividends", "Stock Splits"], ["PRIVISCL.NS", "ABB.NS"]]
+    )
+    data = pd.DataFrame(
+        [
+            [3950.0, 7000.0, 4000.0, 7080.0, 3940.0, 6950.0, 3983.3, 7050.0, 10000.0, 20000.0, 0.0, 0.0, 0.0, 0.0],
+            [np.nan, 7060.0, np.nan, 7120.0, np.nan, 7000.0, np.nan, 7100.0, np.nan, 21000.0, 0.0, 0.0, 0.0, 0.0],
+        ],
+        index=dates,
+        columns=cols,
+    )
+    data.index.name = "Date"
+
+    stacked = _stack_yf_download(data, ["PRIVISCL.NS", "ABB.NS"])
+    priv = stacked[stacked["Ticker"] == "PRIVISCL.NS"]
+    abb = stacked[stacked["Ticker"] == "ABB.NS"]
+    assert len(priv) == 1
+    assert priv.iloc[0]["Close"] == 3983.3
+    assert len(abb) == 2
+    assert abb["Close"].notna().all()
+
+
+def test_fetch_stock_data_batches_retries_missing_and_stale(monkeypatch):
+    import get_stocks_data as gsd
+
+    calls = []
+
+    def _fake_download(batch, start, **kwargs):
+        calls.append({
+            "batch": list(batch),
+            "start": start,
+            "has_end": "end" in kwargs,
+            "threads": kwargs.get("threads"),
+            "timeout": kwargs.get("timeout"),
+        })
+        if len(calls) == 1:
+            # Drop CCC.NS (missing) and return only 2026-12-18 for PRIVISCL.NS (stale)
+            fresh = [t for t in batch if t not in ("CCC.NS", "PRIVISCL.NS")]
+            d18 = pd.to_datetime(["2026-12-18"])
+            d21 = pd.to_datetime(["2026-12-18", "2026-12-21"])
+            cols = pd.MultiIndex.from_product([["Open", "High", "Low", "Close", "Volume"], fresh + ["PRIVISCL.NS"]])
+            row18 = [100.0] * (len(fresh) + 1) + [102.0] * (len(fresh) + 1) + [99.0] * (len(fresh) + 1) + ([101.0] * len(fresh) + [3983.3]) + [5000.0] * (len(fresh) + 1)
+            row21 = [101.0] * len(fresh) + [np.nan] + [103.0] * len(fresh) + [np.nan] + [100.0] * len(fresh) + [np.nan] + [102.0] * len(fresh) + [np.nan] + [5500.0] * len(fresh) + [np.nan]
+            df = pd.DataFrame([row18, row21], index=d21, columns=cols)
+            df.index.name = "Date"
+            return df
+        # Retry pass recovers CCC.NS and fresh 2026-12-21 bar for PRIVISCL.NS
+        d21 = pd.to_datetime(["2026-12-18", "2026-12-21"])
+        cols = pd.MultiIndex.from_product([["Open", "High", "Low", "Close", "Volume"], list(batch)])
+        vals18 = [100.0] * len(batch) + [102.0] * len(batch) + [99.0] * len(batch) + [3983.3 if t == "PRIVISCL.NS" else 101.0 for t in batch] + [5000.0] * len(batch)
+        vals21 = [101.0] * len(batch) + [105.0] * len(batch) + [100.0] * len(batch) + [4181.0 if t == "PRIVISCL.NS" else 104.0 for t in batch] + [6000.0] * len(batch)
+        df = pd.DataFrame([vals18, vals21], index=d21, columns=cols)
+        df.index.name = "Date"
+        return df
+
+    class _FakeYF:
+        download = staticmethod(_fake_download)
+
+    monkeypatch.setattr(gsd, "yf", _FakeYF)
+
+    tickers = [f"A{i}.NS" for i in range(20)] + ["PRIVISCL.NS", "CCC.NS"]
+    out = gsd.fetch_stock_data(
+        tickers,
+        raw_data_needed=30,
+        batch_size=30,
+        pause_sec=0.0,
+        threads=8,
+        timeout=20,
+    )
+    assert len(calls) == 2
+    assert calls[0]["has_end"] is False
+    assert calls[0]["threads"] == 8
+    assert calls[0]["timeout"] == 20
+    assert calls[1]["threads"] == 4
+    assert set(calls[1]["batch"]) == {"CCC.NS", "PRIVISCL.NS"}
+
+    priv_rows = out[out["Symbol"] == "PRIVISCL"].sort_values("Date")
+    assert len(priv_rows) == 2
+    assert priv_rows.iloc[-1]["Close"] == 4181.0
+    assert priv_rows.iloc[-1]["Date"] == pd.Timestamp("2026-12-21")
+
+    ccc_rows = out[out["Symbol"] == "CCC"].sort_values("Date")
+    assert len(ccc_rows) == 2
+    assert ccc_rows.iloc[-1]["Close"] == 104.0
+
+
+def test_update_current_stock_prices_monotonic_guard(tmp_path):
+    import get_stocks_data as gsd
+
+    db_path = str(tmp_path / "prices.db")
+    conn = sqlite3.connect(db_path)
+    pd.DataFrame([
+        {"ISIN_NUMBER": "INE001A01018", "SYMBOL": "ABB", "COMPANY_NAME": "ABB India", "EXCHANGE": "BOTH", "UPDATE_DATE": "2026-12-20"},
+        {"ISIN_NUMBER": "INE959A01019", "SYMBOL": "PRIVISCL", "COMPANY_NAME": "Privi Speciality", "EXCHANGE": "BOTH", "UPDATE_DATE": "2026-12-20"},
+    ]).to_sql("STOCK_DETAILS", conn, index=False)
+    pd.DataFrame([
+        {"ISIN_NUMBER": "INE001A01018", "SYMBOL": "ABB", "EXCHANGE": "BOTH", "Date": "2026-12-21 00:00:00", "Open": 7000.0, "High": 7120.0, "Low": 6990.0, "Close": 7100.0, "Volume": 20000.0, "High_52W": 7500.0, "Pct_From_52WH": -5.33, "UPDATE_DATE": "2026-12-21"},
+        {"ISIN_NUMBER": "INE959A01019", "SYMBOL": "PRIVISCL", "EXCHANGE": "BOTH", "Date": "2026-12-18 00:00:00", "Open": 3950.0, "High": 4000.0, "Low": 3940.0, "Close": 3983.3, "Volume": 12000.0, "High_52W": 4100.0, "Pct_From_52WH": -2.85, "UPDATE_DATE": "2026-12-20"},
+    ]).to_sql("STOCK_PRICES", conn, index=False)
+    conn.commit()
+    conn.close()
+
+    # Pass an OLDER 2026-12-18 bar for ABB (must NOT regress existing 2026-12-21 row)
+    # and a NEWER 2026-12-21 bar for PRIVISCL (must update existing 2026-12-18 row)
+    incoming_df = pd.DataFrame([
+        {"Date": pd.Timestamp("2026-12-18"), "Symbol": "ABB", "Open": 6900.0, "High": 7000.0, "Low": 6890.0, "Close": 6950.0, "Volume": 10000.0},
+        {"Date": pd.Timestamp("2026-12-21"), "Symbol": "PRIVISCL", "Open": 4000.0, "High": 4200.0, "Low": 3980.0, "Close": 4181.0, "Volume": 50000.0},
+    ])
+
+    gsd.update_current_stock_prices(db_path, incoming_df, include_delivery=False)
+
+    conn2 = sqlite3.connect(db_path)
+    res = pd.read_sql("SELECT SYMBOL, Date, Close FROM STOCK_PRICES ORDER BY SYMBOL", conn2).set_index("SYMBOL")
+    conn2.close()
+    assert str(res.loc["ABB", "Date"])[:10] == "2026-12-21"
+    assert res.loc["ABB", "Close"] == 7100.0
+    assert str(res.loc["PRIVISCL", "Date"])[:10] == "2026-12-21"
+    assert res.loc["PRIVISCL", "Close"] == 4181.0

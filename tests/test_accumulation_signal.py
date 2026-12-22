@@ -84,3 +84,17 @@ def test_one_time_spike_rejected():
     assert not res.empty
     filtered = filter_accumulation(res)
     assert filtered.empty
+
+
+def test_detect_gradual_accumulation_ignores_trailing_nan_close():
+    df = _make_price_series(n_days=100, daily_drift=0.003, spike_only_last_day=False)
+    phantom = df.iloc[[-1]].copy()
+    phantom["Date"] = phantom["Date"] + pd.Timedelta(days=1)
+    phantom["Close"] = np.nan
+    df_with_nan = pd.concat([df, phantom], ignore_index=True)
+
+    res = detect_gradual_accumulation(df_with_nan)
+    assert not res.empty
+    assert pd.notna(res.iloc[0]["Close"])
+    assert res.iloc[0]["Close"] == float(df.iloc[-1]["Close"])
+    assert res.iloc[0]["Date"] == df.iloc[-1]["Date"]

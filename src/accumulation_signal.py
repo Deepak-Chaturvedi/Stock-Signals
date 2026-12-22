@@ -64,7 +64,9 @@ def detect_gradual_accumulation(df_all,
     min_rows = max(ad_window + 10, 35)
 
     for symbol, df in df_all.groupby('Symbol'):
-        df = df.sort_values('Date').copy()
+        df = df.copy()
+        df['Close'] = pd.to_numeric(df['Close'], errors='coerce')
+        df = df[df['Close'].notna() & (df['Close'] > 0)].sort_values('Date')
 
         if len(df) < min_rows:
             continue
