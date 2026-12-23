@@ -327,26 +327,35 @@ def test_parse_nse_deals_csv_filters_groups_and_dedupes():
         "23-DEC-2026,TINY,Tiny Ltd,UNKNOWN RETAIL,BUY,1000,100.00,-",
         # Superstar small deal (must be kept!)
         "23-DEC-2026,KEDIASTK,Kedia Pick Ltd,VIJAY KEDIA,BUY,10000,500.00,-",
-        # Institutional >= 10 Cr overlapping with block.csv (must dedupe & label Block)
+        # Institutional >= 10 Cr grouped into 1 card labeled NSE Bulk
         "23-DEC-2026,RPEL,Raghav Productivity Enh L,TATA AIA LIFE INSURANCE COMPANY LIMITED,BUY,697677,1720.00,-",
         "23-DEC-2026,RPEL,Raghav Productivity Enh L,ABU DHABI INVESTMENT AUTHORITY,BUY,233700,1720.00,-",
+        # Duplicate row (must dedupe)
+        "23-DEC-2026,RPEL,Raghav Productivity Enh L,TATA AIA LIFE INSURANCE COMPANY LIMITED,BUY,697677,1720.00,-",
         # Institutional sell >= 10 Cr
         "23-DEC-2026,SILL,Silverton Ltd,GOLDMAN SACHS BANK EUROPE SE,SELL,1450000,71.70,-",
     ])
-    block_csv = "\n".join([
-        "Date,Symbol,Security Name,Client Name,Buy/Sell,Quantity Traded,Trade Price / Wght. Avg. Price",
-        "23-DEC-2026,RPEL,Raghav Productivity Enh L,TATA AIA LIFE INSURANCE COMPANY LIMITED,BUY,697677,1720.00",
-    ])
-    items = fn.parse_nse_deals_csv(bulk_csv, block_csv)
+    items = fn.parse_nse_deals_csv(bulk_csv)
     by_sym = {it["_seed_syms"][0]: it for it in items}
     assert set(by_sym.keys()) == {"KEDIASTK", "RPEL", "SILL"}
     assert by_sym["KEDIASTK"]["side"] == "BUY"
+    assert by_sym["KEDIASTK"]["s"] == "NSE Bulk"
     assert "SMART_MONEY" in by_sym["KEDIASTK"]["cat"]
-    assert by_sym["RPEL"]["s"] == "NSE Block"
+    assert by_sym["RPEL"]["s"] == "NSE Bulk"
     assert by_sym["RPEL"]["side"] == "BUY"
     assert "buy" in by_sym["RPEL"]["t"].lower()
     assert by_sym["SILL"]["side"] == "SELL"
     assert by_sym["SILL"]["s"] == "NSE Bulk"
+
+
+def test_load_existing_news_drops_legacy_nse_block(tmp_path):
+    news_file = tmp_path / "web_news.json"
+    news_file.write_text(
+        '{"items":[{"s":"NSE Block","t":"Legacy block"},{"s":"NSE Bulk","t":"Keep bulk"},{"s":"LiveMint","t":"Keep news"}]}',
+        encoding="utf-8",
+    )
+    loaded = fn.load_existing_news(news_file)
+    assert [it["s"] for it in loaded] == ["NSE Bulk", "LiveMint"]
 
 
 def test_fetch_news_does_not_touch_stocks_db():
