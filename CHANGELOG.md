@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.12] - 2026-12-24
+
+### Added
+- **Zerodha-Pulse-Style News Tab (`src/fetch_news.py`, `docs/news.js`, `docs/data/web_news.json`):** Zero-DB-bloat, stdlib-only news aggregator reading `data/stocks.db` strictly in read-only mode (`?mode=ro`) and serving Indian financial RSS feeds (Economic Times, LiveMint, Business Standard, BusinessLine, Google News India, targeted top-30 Picks & Superstar Investor queries) with Pulse-style headline deduplication, 48H **Trending** strip, 90-day / 1,200-item rolling history, and CSV export.
+- **4 Official NSE Corporate Filings RSS Feeds (`src/fetch_news.py`):** Pulls `Online_announcements.xml`, `Corporate_action.xml`, `Financial_Results.xml`, and `Board_Meetings.xml` (JSON API fallback), keying dedupe on `(url, headline)` so distinct companies sharing NSE index URLs are preserved.
+- **Grouped `Smart Money` Tracker (`src/fetch_news.py`, `docs/news.js`):** Fetches NSE daily public `bulk.csv` and `block.csv`, drops intraday round-trips, deduplicates bulk/block overlaps, applies Option A filters (Superstar Investors any size, Institutions/MFs/FIIs `≥ ₹10 Cr`, mega deals `≥ ₹25 Cr`), and groups into **1 card per `(date, symbol)`** with green **`BUY`** / red **`SELL`** badges.
+- **4×/Day Automated News Workflow (`.github/workflows/refresh_news.yml`):** Scheduled at **9:00 AM, 12:00 PM, 3:00 PM, and 9:00 PM IST** (`cron: "30 3,6,9,15 * * *"`), zero `pip install`, concurrency guard, and `git pull --rebase` before pushing `docs/data/web_news.json`.
+- **Cross-Tab News Integrations (`docs/news.js`, `docs/recommendations.js`, `docs/script.js`, `docs/portfolio.js`):** Background `warmNewsIndex()` loader, 7D clickable inline SVG catalyst/news icons on **Picks**, **Signals**, and **Portfolio**, 1-row **`Holdings in the News`** strip with URL-styled **`News`** pill inside Portfolio Insights, collapsible **`Recent News & Filings`** inside the Stock 360° Drawer (auto-expanded when clicking an inline news icon), confluence Action/Score tooltips & `STRONG BUY` highlight on News ticker chips, Market Pulse verdicts (`Lean In`/`Neutral`/`Avoid`) in the News `Sector` dropdown, and unread indicator dot on the **`News`** nav tab.
+- **Stock 360° Drawer Fundamentals Line (`src/export_web_data.py`, `docs/db.js`, `docs/recommendations.js`):** Exports compact `[Capitalization, MCap_Cr, PE, PB, Debt_pct]` for **2,609** stocks into `web_core.json` (0 KB DB growth) and displays a matching muted `11px` line below Sector (`Large Cap · ₹16.6L Cr · P/E 20 · P/B 1.8 · Debt 44%`).
+- **Active Tab Persistence (`docs/recommendations.js`):** Remembers the active tab (`Picks`, `Signals`, `Portfolio`, `News`) in `localStorage` across page refreshes.
+- **Unit Tests (`tests/test_fetch_news.py`):** 12 unit tests covering RSS 2.0/Atom parsing, `&` XML sanitization, NSE announcements & action/results RSS, short-word/ambiguous entity guards, catalyst tagging, bulk/block Smart Money grouping, rolling dedupe/prune, and read-only `stocks.db` check.
+
+### Changed
+- **News UI & Unified Iconography (`docs/index.html`, `docs/style.css`, `docs/news.js`):** Single-row Feed bar (`All | Picks | Signals | Portfolio | Smart Money | NSE Filings | Catalysts`) + Sector + Range (`1D | 7D | 30D | All`), contextual `Catalysts` sub-bar shown only when active, reused top header `Updated:` pill for News sync time, unified Lucide-style inline SVG icons across desktop & mobile nav/filters, removed redundant Refresh button, and 2-line clamped Pulse cards.
+- **Compact `Action Needed Today` (`docs/portfolio.js`):** Impact-sorted within each bucket (`Exit`/`Reduce` by `CurrentValue`, `Book Profit` by `PnlRs`, `Pyramid` by `PnlPct`), guaranteeing ≥2 items per active bucket and hard-capped at **10** compact chips with hover hints and `+N more` counter.
+- **Cache Busting (`docs/index.html`, `docs/sw.js`):** Bumped asset versions (`style.css?v=49`, `db.js?v=9`, `portfolio.js?v=36`, `script.js?v=15`, `news.js?v=17`, `recommendations.js?v=68`, `sw.js` → `stock-signals-ui-v62`).
+
+### Fixed
+- **Signals Tabulator Alignment (`docs/script.js`):** Removed `minWidth: undefined` which broke Tabulator 5.5.2 `fitDataStretch` column widths.
+- **Git Tracking for News Payload (`.gitignore`):** Added `!docs/data/web_news.json` so `docs/data/web_news.json` is tracked locally and by GitHub Actions.
+- **Empty-Fetch Overwrite Guard & Pacing (`src/fetch_news.py`):** Preserves existing `web_news.json` if a fetch returns `0` items, strips `INFORMED` / `MARKETS` / `DOLLAR` / `NSE` / `BSE` false positives, and paces Google News batches by `0.5s` to prevent `429` errors.
+
 ## [1.4.11] - 2026-12-23
 
 ### Added

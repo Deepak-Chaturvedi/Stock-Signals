@@ -166,6 +166,10 @@ function buildSignalColumns(sampleRow) {
       frozen: c === "Symbol",
       formatter: cell => {
         const val = cell.getValue();
+        if (c === "Symbol" && val) {
+          const nb = window.getNewsBadgeHtml ? ` ${window.getNewsBadgeHtml(val)}` : "";
+          return `${val}${nb}`;
+        }
         if (typeof val === "string" && val.includes("%")) {
           const num = parseFloat(val.replace(/[^\d.-]/g, ""));
           if (num > 0) return `<span class="positive">${val}</span>`;
@@ -193,7 +197,7 @@ function renderSignalsCards(rows) {
     return `
       <div class="stock-card" onclick="window.openStockDrawer && window.openStockDrawer('${d["Symbol"]}')">
         <div class="card-top">
-          <div class="card-sym">${d["Symbol"]}</div>
+          <div class="card-sym">${d["Symbol"]} ${window.getNewsBadgeHtml ? window.getNewsBadgeHtml(d["Symbol"]) : ""}</div>
           <span class="status-pill status-neutral">${d["Signal Type"]}</span>
         </div>
         <div class="card-sub">${d["Company Name"] || d["Symbol"]}${secStr} • ${d["Signal Date"]}</div>

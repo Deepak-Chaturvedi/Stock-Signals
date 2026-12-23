@@ -1,0 +1,50 @@
+name: Refresh News Feed
+
+on:
+  schedule:
+    # 9:00 AM, 12:00 PM, 3:00 PM, 9:00 PM IST (UTC +05:30)
+    - cron: "30 3,6,9,15 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: news-refresh
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  refresh-news:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Fetch news and NSE filings (stdlib only)
+        run: python src/fetch_news.py
+
+      - name: Commit and push updated news JSON
+        env:
+          PAT_TOKEN: ${{ secrets.PAT_TOKEN }}
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+
+          if ! git diff --quiet -- docs/data/web_news.json || [ -n "$(git ls-files --others --exclude-standard docs/data/web_news.json)" ]; then
+            git add docs/data/web_news.json
+            git commit -m "Auto-update news feed"
+            git remote set-url origin https://x-access-token:${PAT_TOKEN}@github.com/${{ github.repository }}.git
+            git pull --rebase origin main
+            git push origin HEAD:main
+          else
+            echo "No news updates detected — skipping commit."
+          fi
