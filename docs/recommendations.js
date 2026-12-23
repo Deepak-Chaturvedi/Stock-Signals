@@ -287,10 +287,9 @@ function _renderLastUpdatedPill(val) {
     el.textContent = "Updated: N/A";
     return;
   }
-  const formatted = new Date(val).toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short"
-  });
+  const formatted = window.StockDB.formatLastUpdated
+    ? window.StockDB.formatLastUpdated(val)
+    : new Date(val).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
   const src = window.StockDB.getSourceLabel ? window.StockDB.getSourceLabel() : "";
   el.textContent = src ? `${formatted} (${src})` : `Updated: ${formatted}`;
 }
@@ -306,7 +305,7 @@ async function loadRecommendationsFromDB() {
   cachedLastUpdated = core.lastUpdated || null;
   cachedKiteMap = core.kiteTokens || {};
   cachedSectors = core.sectors || {};
-  _renderLastUpdatedPill(core.lastUpdated);
+  _renderLastUpdatedPill(core.lastUpdatedAt || core.lastUpdated);
   dbLoaded = true;
 
   renderRegimeBanner();
@@ -556,7 +555,7 @@ function statusPillFormatter(cell) {
   if (v.includes("ENTRY ZONE")) cls = "status-entry";
   else if (v.includes("TARGET 1")) cls = "status-target";
   else if (v.includes("STOP HIT") || v.includes("BEARISH") || v.includes("BROKEN TREND")) cls = "status-stop";
-  else if (v.includes("EXTENDED") || v.includes("TIME STOP") || v.includes("BELOW ENTRY") || v.includes("STRETCHED") || v.includes("WEAK RS")) cls = "status-warn";
+  else if (v.includes("EXTENDED") || v.includes("TIME STOP") || v.includes("BELOW ENTRY") || v.includes("PULLBACK") || v.includes("STRETCHED") || v.includes("WEAK RS")) cls = "status-warn";
   return `<span class="status-pill ${cls}">${v}</span>`;
 }
 
@@ -955,6 +954,18 @@ function _getStatusGuidance(rec, p, snap = null) {
       return { cls: "guide-good", text: `Inside the buy zone with valid R:R — eligible for a pilot entry (keep GTT stop at ${slStr}).` };
     }
     return { cls: "guide-warn", text: "Inside entry zone, but model edge is marginal — wait for a higher-conviction setup." };
+  }
+  if (st.includes("STRETCHED — BUY")) {
+    return { cls: "guide-warn", text: `Strong setup despite being stretched above live 20 EMA${vs20 ? ` (${vs20})` : ""} (penalized in rank) — eligible for a smaller pilot or wait for a pullback toward ${ema20Str} (SL ${slStr}).` };
+  }
+  if (st.includes("EXTENDED — BUY")) {
+    return { cls: "guide-warn", text: `Strong setup despite trading above Entry Zone High (${entryHighStr}) (penalized in rank) — eligible for a smaller pilot or wait for a pullback into ₹${p._EntryZone} (SL ${slStr}).` };
+  }
+  if (st.includes("PULLBACK — BUY")) {
+    return { cls: "guide-warn", text: `Strong setup pulling back below Entry Zone Low (${entryLowStr}) (penalized in rank) — eligible for a smaller pilot or wait for reclaim of ${entryLowStr} (SL ${slStr}).` };
+  }
+  if (st.includes("WEAK RS — BUY")) {
+    return { cls: "guide-warn", text: `High-conviction setup despite being >35% below its 52-week high (heavily penalized in rank) — keep position small (SL ${slStr}).` };
   }
   if (st.includes("BELOW ENTRY")) {
     return { cls: "guide-warn", text: `Slipped below entry support (${entryLowStr}) — wait for buyers to reclaim ${entryLowStr} before buying.` };

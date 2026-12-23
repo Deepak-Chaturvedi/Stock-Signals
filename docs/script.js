@@ -41,10 +41,9 @@ function updateHeaderLastUpdated(val) {
     el.textContent = "Updated: N/A";
     return;
   }
-  const formatted = new Date(val).toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short"
-  });
+  const formatted = window.StockDB.formatLastUpdated
+    ? window.StockDB.formatLastUpdated(val)
+    : new Date(val).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
   const src = window.StockDB.getSourceLabel();
   el.textContent = src ? `${formatted} (${src})` : `Updated: ${formatted}`;
 }
@@ -82,7 +81,9 @@ async function ensureSignalsLoaded() {
         .sort();
       sigMaxDate = dates.length ? new Date(dates[dates.length - 1]) : new Date();
       signalsLoaded = true;
-      const lu = window.StockDB.getLastUpdatedValue && window.StockDB.getLastUpdatedValue();
+      const lu =
+        (window.StockDB.getLastUpdatedAtValue && window.StockDB.getLastUpdatedAtValue()) ||
+        (window.StockDB.getLastUpdatedValue && window.StockDB.getLastUpdatedValue());
       if (lu) updateHeaderLastUpdated(lu);
       return allSignalsRows;
     })().catch(err => {

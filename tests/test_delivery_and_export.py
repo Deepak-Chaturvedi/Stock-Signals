@@ -265,6 +265,7 @@ def test_fetch_stock_data_batches_retries_missing_and_stale(monkeypatch):
         download = staticmethod(_fake_download)
 
     monkeypatch.setattr(gsd, "yf", _FakeYF)
+    monkeypatch.setattr(gsd, "fetch_latest_nse_bhavcopy", lambda *a, **kw: (pd.DataFrame(), None))
 
     tickers = [f"A{i}.NS" for i in range(20)] + ["PRIVISCL.NS", "CCC.NS"]
     out = gsd.fetch_stock_data(
@@ -318,9 +319,163 @@ def test_update_current_stock_prices_monotonic_guard(tmp_path):
     gsd.update_current_stock_prices(db_path, incoming_df, include_delivery=False)
 
     conn2 = sqlite3.connect(db_path)
-    res = pd.read_sql("SELECT SYMBOL, Date, Close FROM STOCK_PRICES ORDER BY SYMBOL", conn2).set_index("SYMBOL")
+    res = pd.read_sql("SELECT SYMBOL, Date, Close, UPDATE_DATE FROM STOCK_PRICES ORDER BY SYMBOL", conn2).set_index("SYMBOL")
     conn2.close()
     assert str(res.loc["ABB", "Date"])[:10] == "2026-12-21"
     assert res.loc["ABB", "Close"] == 7100.0
+    assert str(res.loc["ABB", "UPDATE_DATE"]) == "2026-12-21"
     assert str(res.loc["PRIVISCL", "Date"])[:10] == "2026-12-21"
     assert res.loc["PRIVISCL", "Close"] == 4181.0
+    assert "T" in str(res.loc["PRIVISCL", "UPDATE_DATE"])
+    assert str(res.loc["PRIVISCL", "UPDATE_DATE"]).endswith("+05:30")
+
+
+def test_parse_nse_bhavcopy_csv_series_priority_and_cleaning():
+    from get_stocks_data import parse_nse_bhavcopy_csv
+
+    csv_text = "\n".join([
+        "SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE, LAST_PRICE, CLOSE_PRICE, AVG_PRICE, TTL_TRD_QNTY, TURNOVER_LACS, NO_OF_TRADES, DELIV_QTY, DELIV_PER",
+        " RELIANCE , BE , 22-Dec-2026 , 1200, 1205, 1210, 1195, 1208, 1208.00, 1204, 1000, 12, 100, 500, 50.0",
+        " RELIANCE , EQ , 22-Dec-2026 , 1235.5, 1234.6, 1237.5, 1219.2, 1235.0, 1235.00, 1227.06, 9876543, 121191, 200000, 5000000, 50.6",
+        " TCS , N1 , 22-Dec-2026 , 1000, 1000, 1000, 1000, 1000, 1000.00, 1000, 100, 1, 1, 100, 100.0",
+        " INFY , EQ , 22-Dec-2026 , 1115.0, 0, 1100.0, 1200.0, 1118.1, 1118.10, 1111.79, -50, 1, 10, 10, 10.0",
+        " BADCLOSE , EQ , 22-Dec-2026 , 100, 100, 100, 100, 0, 0, 0, 100, 0, 0, 0, 0",
+        " BADDATE , EQ , not-a-date , 100, 100, 100, 100, 100, 100, 100, 100, 0, 0, 0, 0",
+        " SMALLCO , BZ , 22-Dec-2026 , 40, 41, 42, 39, 41.5, 41.50, 40.5, 12345, 5, 25, 10000, 81.0",
+    ])
+    parsed = parse_nse_bhavcopy_csv(csv_text.encode("utf-8"))
+    expected_cols = [
+        "Date", "Ticker", "Open", "High", "Low", "Close",
+        "Volume", "Dividends", "Stock Splits", "Symbol",
+    ]
+    assert list(parsed.columns) == expected_cols
+    assert set(parsed["Symbol"].tolist()) == {"RELIANCE", "INFY", "SMALLCO"}
+
+    by_sym = parsed.set_index("Symbol")
+    # EQ must beat BE for RELIANCE
+    rel = by_sym.loc["RELIANCE"]
+    assert rel["Ticker"] == "RELIANCE.NS"
+    assert rel["Date"] == pd.Timestamp("2026-12-22")
+    assert rel["Open"] == 1234.6
+    assert rel["High"] == 1237.5
+    assert rel["Low"] == 1219.2
+    assert rel["Close"] == 1235.0
+    assert rel["Volume"] == 9876543.0
+    assert rel["Dividends"] == 0.0
+    assert rel["Stock Splits"] == 0.0
+
+    # INFY integrity repairs: Open=0 -> Close, High >= max(O,C), Low <= min(O,C), Volume clipped >= 0
+    infy = by_sym.loc["INFY"]
+    assert infy["Open"] == 1118.1
+    assert infy["High"] >= 1118.1
+    assert infy["Low"] <= 1118.1
+    assert infy["Volume"] == 0.0
+
+
+def test_fetch_stock_data_bhavcopy_overlay_skips_stale_retry(monkeypatch):
+    import get_stocks_data as gsd
+
+    calls = []
+
+    def _fake_download(batch, start, **kwargs):
+        calls.append(list(batch))
+        # Simulate Yahoo having 2026-12-22 for 20 tickers, but stale 2026-12-21 for STALE1.NS
+        # and a 2026-12-22 intraday bar with Dividend=2.5 for FRESH0.NS
+        d21 = pd.to_datetime(["2026-12-21"])
+        d22 = pd.to_datetime(["2026-12-21", "2026-12-22"])
+        cols = pd.MultiIndex.from_product([["Open", "High", "Low", "Close", "Volume", "Dividends", "Stock Splits"], list(batch)])
+        row21 = []
+        row22 = []
+        for field in ["Open", "High", "Low", "Close", "Volume", "Dividends", "Stock Splits"]:
+            for t in batch:
+                if field == "Dividends":
+                    row21.append(0.0)
+                    row22.append(2.5 if t == "A0.NS" else np.nan if t == "STALE1.NS" else 0.0)
+                elif field == "Stock Splits":
+                    row21.append(0.0)
+                    row22.append(0.0 if t != "STALE1.NS" else np.nan)
+                elif field == "Volume":
+                    row21.append(1000.0)
+                    row22.append(500.0 if t != "STALE1.NS" else np.nan)
+                else:
+                    row21.append(100.0)
+                    row22.append(101.0 if t != "STALE1.NS" else np.nan)
+        df = pd.DataFrame([row21, row22], index=d22, columns=cols)
+        df.index.name = "Date"
+        return df
+
+    class _FakeYF:
+        download = staticmethod(_fake_download)
+
+    bhav_df = pd.DataFrame([
+        {
+            "Date": pd.Timestamp("2026-12-22"),
+            "Ticker": "STALE1.NS",
+            "Open": 102.0, "High": 108.0, "Low": 101.0, "Close": 107.5,
+            "Volume": 99000.0, "Dividends": 0.0, "Stock Splits": 0.0, "Symbol": "STALE1",
+        },
+        {
+            "Date": pd.Timestamp("2026-12-22"),
+            "Ticker": "A0.NS",
+            "Open": 102.0, "High": 106.0, "Low": 100.0, "Close": 105.0,
+            "Volume": 50000.0, "Dividends": 0.0, "Stock Splits": 0.0, "Symbol": "A0",
+        },
+    ])
+
+    monkeypatch.setattr(gsd, "yf", _FakeYF)
+    monkeypatch.setattr(gsd, "fetch_latest_nse_bhavcopy", lambda *a, **kw: (bhav_df, "2026-12-22"))
+
+    tickers = [f"A{i}.NS" for i in range(20)] + ["STALE1.NS"]
+    out = gsd.fetch_stock_data(
+        tickers,
+        raw_data_needed=30,
+        batch_size=30,
+        pause_sec=0.0,
+        threads=4,
+        timeout=10,
+    )
+    # Only 1 Yahoo download call — stale retry for STALE1.NS must be skipped!
+    assert len(calls) == 1
+
+    s1 = out[out["Symbol"] == "STALE1"].sort_values("Date")
+    assert len(s1) == 2
+    assert s1.iloc[-1]["Date"] == pd.Timestamp("2026-12-22")
+    assert s1.iloc[-1]["Close"] == 107.5
+    assert s1.iloc[-1]["Volume"] == 99000.0
+    assert pd.notna(s1.iloc[-1]["20ema"])
+
+    # A0.NS gets Bhavcopy EOD OHLCV while preserving Yahoo's Dividend=2.5
+    a0 = out[(out["Symbol"] == "A0") & (out["Date"] == pd.Timestamp("2026-12-22"))].iloc[0]
+    assert a0["Close"] == 105.0
+    assert a0["Volume"] == 50000.0
+    assert a0["Dividends"] == 2.5
+
+
+def test_export_web_data_last_updated_at_ist(tmp_path):
+    import json
+    from export_web_data import _get_last_updated_at_ist
+
+    # Uses exact recorded intraday fetch time on same trading day before 15:30 IST
+    assert _get_last_updated_at_ist("2026-12-23", "2026-12-23T10:19:00+05:30") == "2026-12-23T10:19:00+05:30"
+    # Same day fetched at/after market close -> capped at 15:30 IST
+    assert _get_last_updated_at_ist("2026-12-23", "2026-12-23T18:45:00+05:30") == "2026-12-23T15:30:00+05:30"
+    # Prior trading day (e.g. overnight GH Actions run) -> always 15:30 IST of bar date
+    assert _get_last_updated_at_ist("2026-12-22", "2026-12-23T01:45:00+05:30") == "2026-12-22T15:30:00+05:30"
+    # Legacy plain YYYY-MM-DD -> 15:30 IST
+    assert _get_last_updated_at_ist("2026-12-23", "2026-12-23") == "2026-12-23T15:30:00+05:30"
+    assert _get_last_updated_at_ist(None, None) is None
+
+    db_path = tmp_path / "lu.db"
+    out_dir = tmp_path / "out"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE STOCK_PRICES (SYMBOL TEXT, Close REAL, Date TEXT, UPDATE_DATE TEXT)")
+    conn.execute("INSERT INTO STOCK_PRICES VALUES ('TCS', 2533.0, '2026-12-23 00:00:00', '2026-12-23T10:19:00+05:30')")
+    conn.commit()
+    conn.close()
+
+    export_web_data(db_path=db_path, out_dir=out_dir)
+    core = json.loads((out_dir / "web_core.json").read_text(encoding="utf-8"))
+    sigs = json.loads((out_dir / "web_signals.json").read_text(encoding="utf-8"))
+    assert core["lastUpdated"] == "2026-12-23"
+    assert core["lastUpdatedAt"] == "2026-12-23T10:19:00+05:30"
+    assert sigs["lastUpdatedAt"] == "2026-12-23T10:19:00+05:30"

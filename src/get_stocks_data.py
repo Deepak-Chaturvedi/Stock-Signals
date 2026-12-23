@@ -178,6 +178,129 @@ def parse_nse_mto_text(text):
     return deliv_map
 
 
+def parse_nse_bhavcopy_csv(raw_bytes_or_text):
+    """
+    Parse an NSE Full Bhavcopy CSV (sec_bhavdata_full_DDMMYYYY.csv) strictly
+    in-memory into the exact OHLCV schema produced by fetch_stock_data().
+    Filters to equity series with priority EQ > BE > BZ > SM > ST and applies
+    data-integrity guards to dates, prices, and volume.
+    """
+    out_cols = [
+        "Date", "Ticker", "Open", "High", "Low", "Close",
+        "Volume", "Dividends", "Stock Splits", "Symbol",
+    ]
+    if raw_bytes_or_text is None:
+        return pd.DataFrame(columns=out_cols)
+    try:
+        if isinstance(raw_bytes_or_text, (bytes, bytearray)):
+            if not raw_bytes_or_text:
+                return pd.DataFrame(columns=out_cols)
+            bdf = pd.read_csv(io.BytesIO(raw_bytes_or_text))
+        else:
+            if not str(raw_bytes_or_text).strip():
+                return pd.DataFrame(columns=out_cols)
+            bdf = pd.read_csv(io.StringIO(str(raw_bytes_or_text)))
+    except Exception:
+        return pd.DataFrame(columns=out_cols)
+
+    if bdf.empty:
+        return pd.DataFrame(columns=out_cols)
+
+    bdf.columns = [str(c).strip() for c in bdf.columns]
+    required = {"SYMBOL", "SERIES", "DATE1", "CLOSE_PRICE"}
+    if not required.issubset(set(bdf.columns)):
+        return pd.DataFrame(columns=out_cols)
+
+    series_prio = {"EQ": 0, "BE": 1, "BZ": 2, "SM": 3, "ST": 4}
+    bdf = bdf.copy()
+    bdf["SYMBOL"] = bdf["SYMBOL"].astype(str).str.strip().str.upper()
+    bdf["SERIES"] = bdf["SERIES"].astype(str).str.strip().str.upper()
+    bdf = bdf[bdf["SYMBOL"].ne("") & bdf["SERIES"].isin(series_prio)].copy()
+    if bdf.empty:
+        return pd.DataFrame(columns=out_cols)
+
+    bdf["_sprio"] = bdf["SERIES"].map(series_prio).astype(int)
+    bdf = bdf.sort_values(["SYMBOL", "_sprio"]).drop_duplicates(subset=["SYMBOL"], keep="first")
+
+    dt_series = pd.to_datetime(bdf["DATE1"].astype(str).str.strip(), errors="coerce")
+    if getattr(dt_series.dt, "tz", None) is not None:
+        dt_series = dt_series.dt.tz_localize(None)
+    dt_series = dt_series.dt.normalize()
+
+    close_s = pd.to_numeric(bdf["CLOSE_PRICE"], errors="coerce").astype("float64")
+    open_s = pd.to_numeric(bdf["OPEN_PRICE"], errors="coerce").astype("float64") if "OPEN_PRICE" in bdf.columns else pd.Series(np.nan, index=bdf.index, dtype="float64")
+    high_s = pd.to_numeric(bdf["HIGH_PRICE"], errors="coerce").astype("float64") if "HIGH_PRICE" in bdf.columns else pd.Series(np.nan, index=bdf.index, dtype="float64")
+    low_s = pd.to_numeric(bdf["LOW_PRICE"], errors="coerce").astype("float64") if "LOW_PRICE" in bdf.columns else pd.Series(np.nan, index=bdf.index, dtype="float64")
+    vol_s = pd.to_numeric(bdf["TTL_TRD_QNTY"], errors="coerce").astype("float64") if "TTL_TRD_QNTY" in bdf.columns else pd.Series(0.0, index=bdf.index, dtype="float64")
+
+    valid_mask = dt_series.notna() & close_s.notna() & (close_s > 0)
+    if not valid_mask.any():
+        return pd.DataFrame(columns=out_cols)
+
+    bdf = bdf.loc[valid_mask].copy()
+    dt_series = dt_series.loc[valid_mask]
+    close_s = close_s.loc[valid_mask]
+    open_s = open_s.loc[valid_mask]
+    high_s = high_s.loc[valid_mask]
+    low_s = low_s.loc[valid_mask]
+    vol_s = vol_s.loc[valid_mask].fillna(0.0).clip(lower=0.0)
+
+    open_s = open_s.where(open_s.notna() & (open_s > 0), close_s)
+    oc_max = pd.concat([open_s, close_s], axis=1).max(axis=1)
+    oc_min = pd.concat([open_s, close_s], axis=1).min(axis=1)
+    high_s = high_s.where(high_s.notna() & (high_s > 0), oc_max)
+    low_s = low_s.where(low_s.notna() & (low_s > 0), oc_min)
+    high_s = pd.concat([high_s, oc_max], axis=1).max(axis=1)
+    low_s = pd.concat([low_s, oc_min], axis=1).min(axis=1)
+
+    sym_s = bdf["SYMBOL"].astype(str)
+    out = pd.DataFrame({
+        "Date": dt_series.values,
+        "Ticker": (sym_s + ".NS").values,
+        "Open": open_s.astype("float64").values,
+        "High": high_s.astype("float64").values,
+        "Low": low_s.astype("float64").values,
+        "Close": close_s.astype("float64").values,
+        "Volume": vol_s.astype("float64").values,
+        "Dividends": np.zeros(len(bdf), dtype="float64"),
+        "Stock Splits": np.zeros(len(bdf), dtype="float64"),
+        "Symbol": sym_s.values,
+    })
+    out["Date"] = pd.to_datetime(out["Date"], errors="coerce").dt.normalize()
+    return out.reset_index(drop=True)
+
+
+def fetch_latest_nse_bhavcopy(max_lookback_days=7, timeout=12):
+    """
+    Failsafe in-memory fetch of the latest NSE Full Bhavcopy CSV
+    (sec_bhavdata_full_DDMMYYYY.csv). Never writes any file to disk.
+    Returns (bhav_df, 'YYYY-MM-DD') or (empty DataFrame, None) on error.
+    """
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "*/*",
+        "Referer": "https://www.nseindia.com/",
+    }
+    today = datetime.date.today()
+    for offset in range(max_lookback_days + 1):
+        dt = today - datetime.timedelta(days=offset)
+        if dt.weekday() >= 5:
+            continue
+        url = f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{dt.strftime('%d%m%Y')}.csv"
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw_bytes = resp.read()
+            bhav_df = parse_nse_bhavcopy_csv(raw_bytes)
+            if not bhav_df.empty:
+                dt_str = dt.strftime("%Y-%m-%d")
+                logger.info(f"📦 Fetched NSE Bhavcopy EOD prices for {len(bhav_df)} stocks ({dt_str}, in-memory).")
+                return bhav_df, dt_str
+        except Exception:
+            continue
+    return pd.DataFrame(), None
+
+
 def fetch_latest_nse_delivery_with_date(max_lookback_days=7, timeout=8):
     """
     Failsafe fetch of NSE daily MTO (Security-wise Deliverable Positions) %
@@ -468,12 +591,15 @@ def fetch_stock_data(
     pause_sec=1.5,
     threads=8,
     timeout=20,
+    include_bhavcopy=True,
 ):
     """
-    Fetch stock data strictly from Yahoo Finance (yfinance 1.3.0) in rate-limit-safe
+    Fetch stock data from Yahoo Finance (yfinance 1.3.0) in rate-limit-safe
     batches, omitting `end` so Yahoo returns up to the latest available trading day
-    without exclusive-date clipping. Runs one retry pass for both missing and stale
-    tickers before computing technical indicators.
+    without exclusive-date clipping. Overlays the official NSE Full Bhavcopy EOD
+    bar in-memory (zero files written to disk) before computing technical
+    indicators, and skips redundant stale-ticker Yahoo retries when Bhavcopy
+    already covers those `.NS` tickers for the latest trading day.
     """
     if isinstance(tickers, str):
         tickers = [tickers]
@@ -524,8 +650,23 @@ def fetch_stock_data(
         tickers, max(1, int(batch_size)), float(pause_sec), threads
     )
 
+    bhav_df = pd.DataFrame()
+    bhav_date_str = None
+    bhav_ts = None
+    bhav_tickers = set()
+    requested_set = set(tickers)
+    has_ns_tickers = any(t.upper().endswith(".NS") for t in tickers)
+    if include_bhavcopy and has_ns_tickers:
+        raw_bhav, bhav_date_str = fetch_latest_nse_bhavcopy()
+        if not raw_bhav.empty and bhav_date_str:
+            bhav_df = raw_bhav[raw_bhav["Ticker"].isin(requested_set)].copy()
+            if not bhav_df.empty:
+                bhav_ts = pd.Timestamp(bhav_date_str).normalize()
+                bhav_tickers = set(bhav_df["Ticker"].astype(str).tolist())
+
     missing = [t for t in tickers if t not in received]
     stale = []
+    latest_market_date = None
     if all_chunks:
         pass1_df = pd.concat(all_chunks, ignore_index=True, sort=False)
         pass1_dt = pd.to_datetime(pass1_df["Date"], errors="coerce")
@@ -537,6 +678,17 @@ def fetch_stock_data(
             if latest_cnt >= min_threshold:
                 stale_set = set(max_dates[max_dates < latest_market_date].index.astype(str).tolist())
                 stale = [t for t in tickers if t in stale_set]
+
+    stale_skipped_bhav = 0
+    if stale and bhav_ts is not None and bhav_tickers and (latest_market_date is None or bhav_ts >= latest_market_date):
+        kept_stale = [t for t in stale if t not in bhav_tickers]
+        stale_skipped_bhav = len(stale) - len(kept_stale)
+        stale = kept_stale
+        if stale_skipped_bhav > 0:
+            logger.info(
+                f"⚡ Skipping Yahoo stale retry for {stale_skipped_bhav} .NS ticker(s) "
+                f"covered by NSE Bhavcopy ({bhav_date_str})."
+            )
 
     retry_tickers = []
     retry_seen_list = set()
@@ -560,7 +712,7 @@ def fetch_stock_data(
             all_chunks.extend(retry_chunks)
             missing_recovered = len([t for t in missing if t in retry_seen])
             stale_recovered = 0
-            if stale:
+            if stale and latest_market_date is not None:
                 retry_df = pd.concat(retry_chunks, ignore_index=True, sort=False)
                 retry_max = retry_df.assign(_dt=pd.to_datetime(retry_df["Date"], errors="coerce")).groupby("Ticker")["_dt"].max()
                 stale_recovered = int((retry_max.reindex(stale) == latest_market_date).fillna(False).sum())
@@ -573,13 +725,44 @@ def fetch_stock_data(
     elapsed = time.perf_counter() - start_time
     logger.info(f"✅ Download completed in {elapsed:.2f} seconds ({len(received)}/{len(tickers)} tickers)")
 
-    if not all_chunks:
-        logger.warning("No data returned by yfinance.")
+    if not all_chunks and bhav_df.empty:
+        logger.warning("No data returned by yfinance or NSE Bhavcopy.")
         return pd.DataFrame()
 
-    df = pd.concat(all_chunks, ignore_index=True, sort=False)
+    df = pd.concat(all_chunks, ignore_index=True, sort=False) if all_chunks else pd.DataFrame()
+    if not df.empty:
+        df["Date"] = pd.to_datetime(df["Date"], errors="coerce").dt.normalize()
+        df["Close"] = pd.to_numeric(df["Close"], errors="coerce")
+        df = df[df["Date"].notna() & df["Close"].notna() & (df["Close"] > 0)].copy()
+        df = df.sort_values(["Ticker", "Date"]).drop_duplicates(subset=["Ticker", "Date"], keep="last")
+
+    # Overlay official NSE Bhavcopy EOD rows before computing technical features
+    if not bhav_df.empty and bhav_ts is not None:
+        if not df.empty:
+            # Preserve any non-zero Dividends / Stock Splits reported by Yahoo for the same (Ticker, Date)
+            same_day_yf = df[df["Date"] == bhav_ts]
+            if not same_day_yf.empty:
+                for ca_col in ("Dividends", "Stock Splits"):
+                    if ca_col in same_day_yf.columns:
+                        ca_vals = pd.to_numeric(same_day_yf[ca_col], errors="coerce").fillna(0.0)
+                        nonzero = ca_vals[ca_vals != 0.0]
+                        if not nonzero.empty:
+                            ca_map = dict(zip(same_day_yf.loc[nonzero.index, "Ticker"].astype(str), nonzero.values))
+                            mapped = bhav_df["Ticker"].astype(str).map(ca_map)
+                            bhav_df[ca_col] = mapped.fillna(0.0).astype("float64")
+            for col in ("Dividends", "Stock Splits"):
+                if col not in df.columns:
+                    df[col] = 0.0
+            bhav_aligned = bhav_df.reindex(columns=[c for c in df.columns if c in bhav_df.columns] + [c for c in bhav_df.columns if c not in df.columns])
+            df = pd.concat([df, bhav_aligned], ignore_index=True, sort=False)
+        else:
+            df = bhav_df.copy()
+
+        df = df.drop_duplicates(subset=["Ticker", "Date"], keep="last")
+        logger.info(f"✅ Overlaid NSE Bhavcopy EOD prices for {len(bhav_df)} .NS ticker(s) ({bhav_date_str}).")
+
     df["Close"] = pd.to_numeric(df["Close"], errors="coerce")
-    df = df[df["Close"].notna() & (df["Close"] > 0)].copy()
+    df = df[df["Date"].notna() & df["Close"].notna() & (df["Close"] > 0)].copy()
     df = df.sort_values(["Ticker", "Date"]).drop_duplicates(subset=["Ticker", "Date"], keep="last")
     df["Symbol"] = df["Ticker"].astype(str).str.replace(".NS", "", regex=False)
 
@@ -642,14 +825,16 @@ def update_current_stock_prices(db_path, stock_df_latest, include_delivery=True)
         stock_details["_ex_prio"] = stock_details["EXCHANGE"].astype(str).str.strip().str.upper().map(ex_prio).fillna(3)
         stock_details = stock_details.sort_values("_ex_prio").drop_duplicates(subset=["_sym_upper"])
 
-        # Join the latest stock prices
-        today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+        # Join the latest stock prices and stamp exact IST fetch timestamp
+        fetched_at_ist = datetime.datetime.now(
+            datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        ).strftime("%Y-%m-%dT%H:%M:00+05:30")
         joined_df = pd.merge(stock_details, df_latest, on="_sym_upper", how="inner")
         base_cols = ['ISIN_NUMBER', 'SYMBOL', 'EXCHANGE', 'Date', 'Open', 'High', 'Low', 'Close', 'Volume']
         present_tech = [c for c in extra_tech_cols if c in joined_df.columns]
         joined_df = joined_df[base_cols + present_tech].copy()
         joined_df['Date'] = pd.to_datetime(joined_df['Date'], errors='coerce').dt.strftime('%Y-%m-%d %H:%M:%S')
-        joined_df['UPDATE_DATE'] = today_str
+        joined_df['UPDATE_DATE'] = fetched_at_ist
         joined_df = joined_df[joined_df['Close'].notna()].drop_duplicates(subset=['SYMBOL'])
 
         deliv_map, mto_date_str = ({}, None)
@@ -693,8 +878,16 @@ def update_current_stock_prices(db_path, stock_df_latest, include_delivery=True)
         if include_delivery and deliv_map and mto_date_str:
             merged_df = apply_incremental_delivery_ema(merged_df, deliv_map, mto_date_str)
 
+        merged_dt_str = pd.to_datetime(merged_df["Date"], errors="coerce").dt.strftime("%Y-%m-%d").fillna("")
+        latest_merged_dt = merged_dt_str[merged_dt_str != ""].max() if (merged_dt_str != "").any() else "N/A"
+        at_latest_cnt = int((merged_dt_str == latest_merged_dt).sum()) if latest_merged_dt != "N/A" else 0
+        older_cnt = int(len(merged_df) - at_latest_cnt)
+
         merged_df.to_sql("STOCK_PRICES", conn, if_exists="replace", index=False)
-        logger.info(f"✅ STOCK_PRICES table updated successfully ({len(joined_df)} refreshed, {len(merged_df)} total symbols).")
+        logger.info(
+            f"✅ STOCK_PRICES table updated successfully "
+            f"({at_latest_cnt} at {latest_merged_dt}, {older_cnt} older, {len(merged_df)} total symbols)."
+        )
     except Exception as e:
         logger.error(f"Error updating STOCK_PRICES: {e}")
         raise
@@ -702,4 +895,4 @@ def update_current_stock_prices(db_path, stock_df_latest, include_delivery=True)
         if conn is not None:
             conn.close()
 
-    logger.info(f"📊 STOCK_PRICES table updated for : {df_latest['Date'].max().date() if not df_latest.empty else 'N/A'}")
+    logger.info(f"📊 STOCK_PRICES table updated for : {latest_merged_dt}")

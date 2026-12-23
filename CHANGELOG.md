@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.11] - 2026-12-23
+
+### Added
+- **In-Memory NSE Full Bhavcopy EOD Overlay (`src/get_stocks_data.py`):** Added `parse_nse_bhavcopy_csv()` and `fetch_latest_nse_bhavcopy()` to overlay official NSE Bhavcopy EOD prices strictly in memory (zero CSV files written to disk), closing Yahoo Finance's overnight `.NS` settlement gap. Skips redundant stale `.NS` Yahoo retries when Bhavcopy covers the latest trading day while preserving non-zero Yahoo `Dividends` and `Stock Splits`.
+- **Exact Stock-Fetch IST Timestamp (`src/get_stocks_data.py`, `src/export_web_data.py`, `docs/db.js`, `docs/recommendations.js`, `docs/script.js`):** Stamped `STOCK_PRICES.UPDATE_DATE` with the exact IST ISO timestamp when prices are fetched (no new tables/columns), exported `lastUpdatedAt` alongside `lastUpdated` (`YYYY-MM-DD`) in `docs/data/web_core.json` and `web_signals.json`, and formatted the header pill as `23 Dec, 10:19 AM` / `22 Dec, 3:30 PM` (always IST without printing `"IST"`, capping at `3:30 PM` after market close or for prior trading days).
+
+### Changed
+- **Soft-Weighted Entry Penalties (`src/recommendation_engine.py`, `docs/recommendations.js`):** Replaced hard `HOLD` vetoes for stretched (`>8%` above 20 EMA), extended, below-entry, weak-RS (`<-35%` vs 52W High), and marginal-R:R (`1.0–1.5`) setups with backtest-tuned probability penalties (`Knee=8%, -1.0pp/%, cap -15pp`; removed `Mom2 > 25%` hard veto; 2022–2026 Holistic MTM `+93.2% → +126.4%`, CAGR `15.9% → 20.0%`, MaxDD `-19.3% → -16.7%`, Calmar `0.82 → 1.20`). Ultra-strong penalized setups can now earn `BUY` / `STRONG BUY` (within the Top-5% cap and `Priority_Rank`) with amber caution statuses (`STRETCHED — BUY`, `EXTENDED — BUY`, `PULLBACK — BUY`, `WEAK RS — BUY`) and tailored guidance. Lifecycle/risk hard exits remain unchanged.
+- **Accurate Price-Update Logging & Cache Busting (`src/get_stocks_data.py`, `docs/index.html`, `docs/sw.js`):** Reported exact latest-date vs. older symbol counts in `update_current_stock_prices()`, and bumped static asset cache versions (`db.js?v=6`, `script.js?v=13`, `recommendations.js?v=57`, `sw.js` → `stock-signals-ui-v36`).
+
+### Fixed
+- **Pandas 2.2 `Date_1`/`Date_2` Accessor Fix (`src/ema_signal.py`):** Wrapped `Date_1`/`Date_2` in `pd.to_datetime(..., errors="coerce")` before `.dt.strftime("%Y-%m-%d")` to prevent `AttributeError` when a column is all-`NaN` object dtype.
+- **Bytecode Ignore & Untrack (`.gitignore`):** Added universal `__pycache__/`, `*.py[cod]`, and `*$py.class` ignore rules and untracked all 6 previously tracked `.pyc` files from git.
+
+### Tests & Data
+- **Unit Tests (`tests/test_delivery_and_export.py`, `tests/test_recommendation_engine.py`):** Added/updated tests for Bhavcopy parsing and overlay, exact IST fetch timestamps, soft-weighted entry penalties, and `live_rr` boundaries (**31 passed**).
+- **Refreshed Local Data (`data/stocks.db`, `docs/data/web_core.json`, `docs/data/web_signals.json`):** Updated from the `2026-12-23` run (`2,511` stocks at `2026-12-23`, `1,686` recommendations, `lastUpdatedAt: "2026-12-23T10:19:00+05:30"`).
+
 ## [1.4.10] - 2026-12-22
 
 ### Added

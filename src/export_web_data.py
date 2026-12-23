@@ -10,13 +10,14 @@ from __future__ import annotations
 import gzip
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT_DIR / "data" / "stocks.db"
 OUT_DIR = ROOT_DIR / "docs" / "data"
 SIGNALS_MIN_DATE = "2025-01-01"
+IST = timezone(timedelta(hours=5, minutes=30))
 
 QUERY_RECOMMENDATIONS = """
 SELECT
@@ -295,6 +296,58 @@ def _get_last_updated(cur: sqlite3.Cursor) -> str | None:
     return None
 
 
+def _get_price_fetched_at(cur: sqlite3.Cursor, last_updated: str | None) -> str | None:
+    """Return the latest recorded STOCK_PRICES.UPDATE_DATE for the latest bar date."""
+    queries = []
+    if last_updated:
+        queries.append(
+            (
+                "SELECT MAX(UPDATE_DATE) FROM STOCK_PRICES WHERE DATE(Date) = ? AND UPDATE_DATE IS NOT NULL",
+                (str(last_updated)[:10],),
+            )
+        )
+    queries.append(
+        ("SELECT MAX(UPDATE_DATE) FROM STOCK_PRICES WHERE UPDATE_DATE IS NOT NULL", ())
+    )
+    for sql, params in queries:
+        try:
+            row = cur.execute(sql, params).fetchone()
+            if row and row[0]:
+                val = str(row[0]).strip()
+                if val:
+                    return val
+        except sqlite3.Error:
+            continue
+    return None
+
+
+def _get_last_updated_at_ist(
+    last_updated: str | None,
+    fetched_at: str | None = None,
+) -> str | None:
+    """Return ISO-8601 IST timestamp representing when market price data is as of.
+
+    - Uses the recorded STOCK_PRICES.UPDATE_DATE fetch timestamp when it falls on
+      the same trading date before 15:30 IST (intraday fetch).
+    - Otherwise (at/after 15:30 IST, prior trading day, or legacy plain YYYY-MM-DD),
+      uses 15:30 IST market close time.
+    """
+    if not last_updated:
+        return None
+    date_str = str(last_updated)[:10]
+    if fetched_at:
+        raw = str(fetched_at).strip()
+        if "T" in raw or (" " in raw and ":" in raw):
+            try:
+                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                dt_ist = dt.replace(tzinfo=IST) if dt.tzinfo is None else dt.astimezone(IST)
+                if dt_ist.strftime("%Y-%m-%d") == date_str and (dt_ist.hour, dt_ist.minute) < (15, 30):
+                    return dt_ist.strftime("%Y-%m-%dT%H:%M:00+05:30")
+            except ValueError:
+                pass
+    return f"{date_str}T15:30:00+05:30"
+
+
 def _write_compact_json(path: Path, payload: dict) -> tuple[int, int]:
     raw_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     path.write_bytes(raw_bytes)
@@ -312,6 +365,7 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
     try:
         cur = conn.cursor()
         last_updated = _get_last_updated(cur)
+        fetched_at = _get_price_fetched_at(cur, last_updated)
 
         prices: dict[str, float] = {}
         try:
@@ -345,11 +399,13 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         conn.close()
 
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    last_updated_at = _get_last_updated_at_ist(last_updated, fetched_at)
 
     core_payload = {
         "version": 1,
         "generatedAt": generated_at,
         "lastUpdated": last_updated,
+        "lastUpdatedAt": last_updated_at,
         "prices": prices,
         "kiteTokens": kite_tokens,
         "sectors": sectors_map,
@@ -363,6 +419,7 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         "version": 1,
         "minDate": SIGNALS_MIN_DATE,
         "lastUpdated": last_updated,
+        "lastUpdatedAt": last_updated_at,
         "signals": signals,
     }
 
