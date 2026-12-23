@@ -372,8 +372,8 @@ def generate_ema_signals(df, analysis_period=30, vol_thresh=1.5, output_period=3
     #     ema_df["FnO"] = "No"
 
     # --- Step 6: Split final sets ---
-    ema_df["Date_1"] = ema_df["Date_1"].dt.strftime("%Y-%m-%d")
-    ema_df["Date_2"] = ema_df["Date_2"].dt.strftime("%Y-%m-%d")
+    ema_df["Date_1"] = pd.to_datetime(ema_df["Date_1"], errors="coerce").dt.strftime("%Y-%m-%d")
+    ema_df["Date_2"] = pd.to_datetime(ema_df["Date_2"], errors="coerce").dt.strftime("%Y-%m-%d")
 
     ema_df['trailingPE'] = pd.to_numeric(ema_df['trailingPE'], errors='coerce')
     ema_df['priceToBook'] = pd.to_numeric(ema_df['priceToBook'], errors='coerce')

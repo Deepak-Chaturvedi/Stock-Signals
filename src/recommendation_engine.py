@@ -797,34 +797,52 @@ def evaluate_live_status_and_action(
     if live_broken_trend or (days_since_signal > 15 and ret_pct <= -6.0):
         return "BROKEN TREND", "SELL", "Exit / Skip"
 
-    if (entry_zone_low is not None and pd.notna(entry_zone_low) and current_price < float(entry_zone_low)) or (
-        pct_above_ema20 is not None and pd.notna(pct_above_ema20) and float(pct_above_ema20) < -2.0
-    ):
-        return "BELOW ENTRY — WEAK", "HOLD", "Wait Reclaim"
+    # Determine soft entry-condition flags (no hard HOLD veto; penalties applied to prob/score)
+    is_weak_rs = pct_from_52wh is not None and pd.notna(pct_from_52wh) and float(pct_from_52wh) < -35.0
+    is_below_entry = (
+        (entry_zone_low is not None and pd.notna(entry_zone_low) and current_price < float(entry_zone_low))
+        or (pct_above_ema20 is not None and pd.notna(pct_above_ema20) and float(pct_above_ema20) < -2.0)
+    )
+    is_extended = current_price > entry_zone_high
 
-    if pct_from_52wh is not None and pd.notna(pct_from_52wh) and float(pct_from_52wh) < -35.0:
-        return "WEAK RS — LAGGARD", "HOLD", "Avoid Laggard"
-
-    if is_stretched:
-        return "STRETCHED — WAIT BASE", "HOLD", "Wait Base"
-
-    if current_price > entry_zone_high:
-        return "EXTENDED — WAIT", "HOLD", "Wait Pullback"
-
-    # Live Risk:Reward from Current_Price (never chase if upside to T1 is used up)
+    # Live Risk:Reward from Current_Price (softened floor 1.0; penalty between 1.0 and 1.5)
     if current_price > sl_price and t1_price > current_price:
         live_rr = (t1_price - current_price) / (current_price - sl_price)
         eff_rr = min(float(rr_ratio), float(live_rr))
     else:
         eff_rr = float(rr_ratio)
 
-    # Inside Entry Zone
-    if score >= strong_buy_thresh and eff_rr >= 1.5 and exp_net_ret >= 1.5:
-        return "IN ENTRY ZONE", "STRONG BUY", "Full Size"
-    if score >= 65.0 and eff_rr >= 1.5 and exp_net_ret >= 0.5:
-        return "IN ENTRY ZONE", "BUY", "Half Size"
+    def _entry_status_and_size(is_buy, default_size):
+        if is_buy:
+            if is_stretched:
+                return "STRETCHED — BUY", "Half (Stretched)"
+            if is_extended:
+                return "EXTENDED — BUY", "Half (Extended)"
+            if is_below_entry:
+                return "PULLBACK — BUY", "Half (Below Entry)"
+            if is_weak_rs:
+                return "WEAK RS — BUY", "Small (Weak RS)"
+            return "IN ENTRY ZONE", default_size
+        if is_below_entry:
+            return "BELOW ENTRY — WEAK", "Wait Reclaim"
+        if is_weak_rs:
+            return "WEAK RS — LAGGARD", "Avoid Laggard"
+        if is_stretched:
+            return "STRETCHED — WAIT BASE", "Wait Base"
+        if is_extended:
+            return "EXTENDED — WAIT", "Wait Pullback"
+        return "IN ENTRY ZONE", default_size
+
+    # Evaluate Action using post-penalty score, exp_net_ret, and softened eff_rr >= 1.0 floor
+    if score >= strong_buy_thresh and eff_rr >= 1.0 and exp_net_ret >= 1.5:
+        st_lbl, sz_lbl = _entry_status_and_size(True, "Full Size")
+        return st_lbl, "STRONG BUY", sz_lbl
+    if score >= 65.0 and eff_rr >= 1.0 and exp_net_ret >= 0.5:
+        st_lbl, sz_lbl = _entry_status_and_size(True, "Half Size")
+        return st_lbl, "BUY", sz_lbl
     if score >= 45.0:
-        return "IN ENTRY ZONE", "HOLD", "Wait / Small"
+        st_lbl, sz_lbl = _entry_status_and_size(False, "Wait / Small")
+        return st_lbl, "HOLD", sz_lbl
     return "WEAK EDGE", "SELL", "Exit / Skip"
 
 
@@ -1240,11 +1258,33 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 and age_days <= 45
             )
 
-            mom2_val = pd.to_numeric(r.get("Mom2"), errors="coerce")
-            is_stretched = bool(
-                (pd.notna(pct_above_ema20) and pct_above_ema20 > 8.0)
-                or (pd.notna(mom2_val) and float(mom2_val) > 25.0)
+            is_stretched = bool(pd.notna(pct_above_ema20) and float(pct_above_ema20) > 8.0)
+
+            # Soft entry-timing & RS probability penalties (replaces hard HOLD vetoes)
+            stretch_pen = min(0.15, max(0.0, (float(pct_above_ema20) - 8.0) * 0.010)) if pd.notna(pct_above_ema20) else 0.0
+            ext_pen_prob = min(0.10, max(0.0, (float(ret_pct) - 8.0) * 0.006)) if pd.notna(ret_pct) else 0.0
+            up_ext_pen = max(stretch_pen, ext_pen_prob)
+
+            below_ema_pen = min(0.15, max(0.0, (-2.0 - float(pct_above_ema20)) * 0.015)) if pd.notna(pct_above_ema20) else 0.0
+            below_zone_pen = (
+                min(0.12, max(0.0, (1.0 - cur_p / float(entry_low)) * 100.0) * 0.012)
+                if (entry_low > 0 and cur_p < entry_low)
+                else 0.0
             )
+            below_pen = max(below_ema_pen, below_zone_pen)
+
+            laggard_pen = 0.15 if (pd.notna(pct_from_52wh) and float(pct_from_52wh) < -35.0) else 0.0
+            entry_prob_pen = min(0.25, up_ext_pen + below_pen + laggard_pen)
+
+            entry_pen_notes = []
+            if up_ext_pen > 0:
+                lbl = "Stretched" if is_stretched else "Extended"
+                entry_pen_notes.append(f", {lbl} -{up_ext_pen * 100.0:.1f}pp")
+            if below_pen > 0:
+                entry_pen_notes.append(f", BelowEntry -{below_pen * 100.0:.1f}pp")
+            if laggard_pen > 0:
+                entry_pen_notes.append(f", WeakRS -{laggard_pen * 100.0:.1f}pp")
+            entry_pen_note = "".join(entry_pen_notes)
 
             # Climax Reversal Danger Flag: extended winner + heavy vol + weak intraday close
             cur_high = pd.to_numeric(r.get("Current_High"), errors="coerce")
@@ -1287,8 +1327,12 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
 
             per_h = {}
             for h_key, cfg in HORIZON_CONFIG.items():
-                prob_w = float(horizon_probs[h_key][pos])
-                exp_net = round(float(horizon_exp[h_key][pos]), 2)
+                base_prob = float(horizon_probs[h_key][pos])
+                prob_w = float(np.clip(base_prob - entry_prob_pen, 0.01, 0.99))
+                mdl = models.get(h_key)
+                avg_w = mdl["avg_win"] if mdl else cfg["t1_pct"]
+                avg_l = mdl["avg_loss"] if mdl else cfg["sl_pct"]
+                exp_net = round(float(prob_w * avg_w - (1.0 - prob_w) * avg_l), 2)
 
                 # Signal quality adjustment (stronger weight for Accum_Score & AD_Consistency)
                 if "Accumulation" in st:
@@ -1311,10 +1355,16 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 elif regime == "NEUTRAL" and h_key == "1M":
                     regime_adj = -2.0
 
-                # Extension penalty for chasing
-                ext_pen = 0.0
-                if ret_pct > 15.0:
-                    ext_pen = min(25.0, (ret_pct - 15.0) * 0.8)
+                sym_hist_h = get_symbol_matured_history(sym_lookup, sym, sdt, st, cfg["days"])
+                levels = _calibrate_stock_levels(sig_p, h_key, h_stats_st, sym_hist_h)
+
+                # Soft R:R penalty between 1.0 and 1.5 (replaces hard 1.5 cliff)
+                if cur_p > levels["sl_price"] and levels["t1_price"] > cur_p:
+                    live_rr = (levels["t1_price"] - cur_p) / (cur_p - levels["sl_price"])
+                    eff_rr = min(float(levels["rr_ratio"]), float(live_rr))
+                else:
+                    eff_rr = float(levels["rr_ratio"])
+                rr_pen = min(10.0, max(0.0, (1.5 - eff_rr) * 20.0))
 
                 # Smooth asymptotic S-curve scoring (eliminates 100.0 clumping)
                 raw_z = (
@@ -1324,15 +1374,12 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                     + (live_struct_adj * 0.08)
                     + (regime_adj * 0.08)
                     + (seq_adj * 0.07)
-                    - (ext_pen * 0.06)
                     - (dd_pen * 0.10)
                     - (liq_pen * 0.06)
                     - (flow_pen * 0.08)
+                    - (rr_pen * 0.08)
                 )
                 score_h = round(float(np.clip(98.0 / (1.0 + np.exp(-raw_z)), 2.0, 98.0)), 1)
-
-                sym_hist_h = get_symbol_matured_history(sym_lookup, sym, sdt, st, cfg["days"])
-                levels = _calibrate_stock_levels(sig_p, h_key, h_stats_st, sym_hist_h)
 
                 sb_thresh = calibrated_thresholds.get(h_key, 80.0)
                 status_h, action_h, size_h = evaluate_live_status_and_action(
@@ -1381,7 +1428,7 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             conf_str = f", {seq_tag}" if seq_tag else (", Confluence" if sym_hist_1m["has_confluence_14d"] else "")
             rationale = (
                 f"{st} | Best {best_h} (Exp {best['exp_net']:+.1f}%, {best['status']}, "
-                f"{age_days}d ago{prior_str}{conf_str}{sector_note})"
+                f"{age_days}d ago{prior_str}{conf_str}{sector_note}{entry_pen_note})"
             )
 
             rows.append({
@@ -1456,10 +1503,8 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
 
         rec_df = pd.DataFrame(rows)
         if not rec_df.empty:
-            # Top 5% cap of actionable (IN ENTRY ZONE) BUY/STRONG BUY setups (all qualification rules still apply)
-            actionable_count = int(
-                (rec_df["Action"].isin(["STRONG BUY", "BUY"]) & (rec_df["Trade_Status"] == "IN ENTRY ZONE")).sum()
-            )
+            # Top 5% cap of actionable BUY/STRONG BUY setups (including ultra-strong soft-penalized setups)
+            actionable_count = int(rec_df["Action"].isin(["STRONG BUY", "BUY"]).sum())
             sb_cap = max(1, int(np.ceil(0.05 * actionable_count)))
             sb_idx = rec_df[rec_df["Action"] == "STRONG BUY"].sort_values(
                 ["Confidence_Score", "Expected_Net_Return_Pct", "Days_Since_Signal"],
@@ -1477,7 +1522,7 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
 
             # Assign strict Priority_Rank (1, 2, 3...) to actionable BUY / STRONG BUY picks
             rec_df["Priority_Rank"] = pd.NA
-            actionable_mask = rec_df["Action"].isin(["STRONG BUY", "BUY"]) & (rec_df["Trade_Status"] == "IN ENTRY ZONE")
+            actionable_mask = rec_df["Action"].isin(["STRONG BUY", "BUY"])
             if actionable_mask.any():
                 act_df = rec_df.loc[actionable_mask].copy()
                 act_df["_is_sb"] = (act_df["Action"] == "STRONG BUY").astype(int)

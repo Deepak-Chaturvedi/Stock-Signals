@@ -162,9 +162,16 @@ def test_live_status_and_action_transitions():
     st, act, _ = evaluate_live_status_and_action("Golden cross", 85.0, 3.0, 100.0, 101.0, 103.0, 120.0, 89.0, 10.0, 2.0, 2, 90)
     assert st == "IN ENTRY ZONE" and act == "STRONG BUY"
 
-    # 2. Extended above Entry Zone -> downgraded to HOLD
-    st, act, _ = evaluate_live_status_and_action("Golden cross", 85.0, 3.0, 100.0, 106.0, 103.0, 120.0, 89.0, 10.0, 2.0, 5, 90)
-    assert st == "EXTENDED — WAIT" and act == "HOLD"
+    # 2. Extended above Entry Zone:
+    #    - with live R:R >= 1.0 (t1=126, cur=106, sl=89 => live_rr=1.18) and ultra-strong score -> EXTENDED — BUY / STRONG BUY
+    st, act, sz = evaluate_live_status_and_action("Golden cross", 85.0, 3.0, 100.0, 106.0, 103.0, 126.0, 89.0, 10.0, 2.0, 5, 90)
+    assert st == "EXTENDED — BUY" and act == "STRONG BUY" and sz == "Half (Extended)"
+    #    - with live R:R < 1.0 (t1=120 => live_rr=0.82) -> HOLD
+    st, act, sz = evaluate_live_status_and_action("Golden cross", 85.0, 3.0, 100.0, 106.0, 103.0, 120.0, 89.0, 10.0, 2.0, 5, 90)
+    assert st == "EXTENDED — WAIT" and act == "HOLD" and sz == "Wait Pullback"
+    #    - marginal score -> HOLD
+    st, act, sz = evaluate_live_status_and_action("Golden cross", 55.0, 0.2, 100.0, 106.0, 103.0, 126.0, 89.0, 10.0, 2.0, 5, 90)
+    assert st == "EXTENDED — WAIT" and act == "HOLD" and sz == "Wait Pullback"
 
     # 3. Target 1 Hit -> BOOK PROFIT
     st, act, _ = evaluate_live_status_and_action("Golden cross", 85.0, 3.0, 100.0, 122.0, 103.0, 120.0, 89.0, 10.0, 2.0, 20, 90)
@@ -178,9 +185,11 @@ def test_live_status_and_action_transitions():
     st, act, _ = evaluate_live_status_and_action("Golden cross", 70.0, 1.0, 100.0, 100.5, 103.0, 120.0, 89.0, 10.0, 2.0, 95, 90)
     assert st == "TIME STOP" and act == "SELL"
 
-    # 6. Stretched above 20 EMA -> STRETCHED — WAIT BASE
-    st, act, _ = evaluate_live_status_and_action("Steady Accumulation", 88.0, 4.0, 100.0, 101.0, 103.0, 135.0, 85.0, 15.0, 2.3, 1, 180, is_stretched=True)
-    assert st == "STRETCHED — WAIT BASE" and act == "HOLD"
+    # 6. Stretched above 20 EMA: ultra-strong stays STRONG BUY (STRETCHED — BUY); marginal drops to HOLD
+    st, act, sz = evaluate_live_status_and_action("Steady Accumulation", 88.0, 4.0, 100.0, 101.0, 103.0, 135.0, 85.0, 15.0, 2.3, 1, 180, is_stretched=True)
+    assert st == "STRETCHED — BUY" and act == "STRONG BUY" and sz == "Half (Stretched)"
+    st, act, sz = evaluate_live_status_and_action("Steady Accumulation", 58.0, 0.2, 100.0, 101.0, 103.0, 135.0, 85.0, 15.0, 2.3, 1, 180, is_stretched=True)
+    assert st == "STRETCHED — WAIT BASE" and act == "HOLD" and sz == "Wait Base"
 
 
 def test_ordered_sequence_features():
@@ -266,17 +275,29 @@ def test_parin_broken_trend_and_below_entry_gates():
     )
     assert st == "BROKEN TREND" and act == "SELL"
 
-    # 2. Below entry zone low (not broken trend yet) -> BELOW ENTRY — WEAK / HOLD
+    # 2. Below entry zone low (not broken trend yet): high-score -> PULLBACK — BUY; marginal -> HOLD
     st, act, _ = evaluate_live_status_and_action(
         "Steady Accumulation", 85.0, 4.0, 723.4, 690.0, 759.57, 976.59, 614.89,
         15.0, 2.33, 10, 180, entry_zone_low=706.68, live_broken_trend=False,
         pct_from_52wh=-12.0, pct_above_ema20=-1.0,
     )
+    assert st == "PULLBACK — BUY" and act == "STRONG BUY"
+    st, act, _ = evaluate_live_status_and_action(
+        "Steady Accumulation", 55.0, 0.2, 723.4, 690.0, 759.57, 976.59, 614.89,
+        15.0, 2.33, 10, 180, entry_zone_low=706.68, live_broken_trend=False,
+        pct_from_52wh=-12.0, pct_above_ema20=-1.0,
+    )
     assert st == "BELOW ENTRY — WEAK" and act == "HOLD"
 
-    # 3. Weak RS (>35% off 52W High) -> WEAK RS — LAGGARD / HOLD
+    # 3. Weak RS (>35% off 52W High): high-score -> WEAK RS — BUY; marginal -> HOLD
     st, act, _ = evaluate_live_status_and_action(
         "Steady Accumulation", 85.0, 4.0, 100.0, 101.0, 103.0, 135.0, 85.0,
+        15.0, 2.33, 5, 180, entry_zone_low=98.0, live_broken_trend=False,
+        pct_from_52wh=-40.0, pct_above_ema20=1.0,
+    )
+    assert st == "WEAK RS — BUY" and act == "STRONG BUY"
+    st, act, _ = evaluate_live_status_and_action(
+        "Steady Accumulation", 55.0, 0.2, 100.0, 101.0, 103.0, 135.0, 85.0,
         15.0, 2.33, 5, 180, entry_zone_low=98.0, live_broken_trend=False,
         pct_from_52wh=-40.0, pct_above_ema20=1.0,
     )
@@ -370,25 +391,33 @@ def test_holistic_stretch_8pct_and_6m_sl12(tmp_path):
     pd.DataFrame([
         {"SYMBOL": "IN8", "COMPANY_NAME": "In8 Ltd", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11"},
         {"SYMBOL": "ST9", "COMPANY_NAME": "St9 Ltd", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11"},
+        {"SYMBOL": "ST25", "COMPANY_NAME": "St25 Ltd", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11"},
     ]).to_sql("STOCK_DETAILS", conn, if_exists="replace", index=False)
-    # 20ema = 100.0 -> IN8 close 107.5 (+7.5% <= +8%), ST9 close 109.0 (+9.0% > +8%)
+    # 20ema = 100.0 -> IN8 close 107.5 (+7.5% <= +8%), ST9 close 109.0 (+9.0%), ST25 close 125.0 (+25.0%)
     pd.DataFrame([
         {"SYMBOL": "IN8", "Close": 107.5, "20ema": 100.0, "Date": "2026-12-11"},
         {"SYMBOL": "ST9", "Close": 109.0, "20ema": 100.0, "Date": "2026-12-11"},
+        {"SYMBOL": "ST25", "Close": 125.0, "20ema": 100.0, "Date": "2026-12-11"},
     ]).to_sql("STOCK_PRICES", conn, if_exists="replace", index=False)
     pd.DataFrame([
         {"Symbol": "IN8", "Date": "2026-12-10", "Close": 105.0, "RSI": 60.0, "AD_Slope": 0.08, "Avg_Volume_Spike": 1.3, "Accum_Score": 80.0, "Signal_Stage": "Steady Accumulation"},
         {"Symbol": "ST9", "Date": "2026-12-10", "Close": 105.0, "RSI": 60.0, "AD_Slope": 0.08, "Avg_Volume_Spike": 1.3, "Accum_Score": 80.0, "Signal_Stage": "Steady Accumulation"},
+        {"Symbol": "ST25", "Date": "2026-12-10", "Close": 105.0, "RSI": 60.0, "AD_Slope": 0.08, "Avg_Volume_Spike": 1.3, "Accum_Score": 80.0, "Signal_Stage": "Steady Accumulation"},
     ]).to_sql("SIGNAL_ACCUMULATION_STEADY", conn, if_exists="replace", index=False)
     conn.commit()
     conn.close()
 
     rec_df = generate_recommendations(db_path).set_index("Symbol")
     assert rec_df.loc["IN8", "Pct_Above_EMA20"] == 7.5
-    assert rec_df.loc["IN8", "Trade_Status"] != "STRETCHED — WAIT BASE"
     assert rec_df.loc["ST9", "Pct_Above_EMA20"] == 9.0
-    assert rec_df.loc["ST9", "Trade_Status"] == "STRETCHED — WAIT BASE"
-    assert rec_df.loc["ST9", "Action"] == "HOLD"
+    assert rec_df.loc["ST25", "Pct_Above_EMA20"] == 25.0
+    # Soft stretch penalty strictly lowers Expected_Net_Return_Pct and Confidence_Score for stretched twins
+    assert rec_df.loc["IN8", "Expected_Net_Return_Pct"] > rec_df.loc["ST9", "Expected_Net_Return_Pct"]
+    assert rec_df.loc["ST9", "Expected_Net_Return_Pct"] > rec_df.loc["ST25", "Expected_Net_Return_Pct"]
+    assert rec_df.loc["IN8", "Confidence_Score"] > rec_df.loc["ST9", "Confidence_Score"]
+    assert "Stretched -" in rec_df.loc["ST9", "Rationale"]
+    assert "Stretched -" in rec_df.loc["ST25", "Rationale"]
+    assert "Stretched -" not in rec_df.loc["IN8", "Rationale"]
 
 
 def test_signal_returns_ignores_nan_close_and_heals_from_stock_prices(tmp_path):

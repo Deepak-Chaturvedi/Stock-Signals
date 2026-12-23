@@ -12,6 +12,7 @@
   let signalsPromise = null;
   let cachedSignals = null;
   let cachedLastUpdated = null;
+  let cachedLastUpdatedAt = null;
   let resolvedSourceLabel = "";
 
   function openIDB() {
@@ -297,6 +298,33 @@
     }
   }
 
+  function formatLastUpdated(val) {
+    if (!val) return "";
+    const raw = String(val);
+    if (raw.includes("T")) {
+      const d = new Date(raw);
+      if (isNaN(d.getTime())) return raw;
+      const datePart = d.toLocaleDateString("en-IN", {
+        day: "numeric",
+        month: "short",
+        timeZone: "Asia/Kolkata",
+      });
+      const timePart = d.toLocaleTimeString("en-IN", {
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+        timeZone: "Asia/Kolkata",
+      }).toUpperCase();
+      return `${datePart}, ${timePart}`;
+    }
+    const d = new Date(raw);
+    if (isNaN(d.getTime())) return raw;
+    return d.toLocaleDateString("en-IN", {
+      day: "numeric",
+      month: "short",
+    });
+  }
+
   async function loadCore() {
     if (cachedCore) return cachedCore;
     if (!corePromise) {
@@ -304,8 +332,10 @@
         try {
           const json = await fetchJsonWithFallback("data/web_core.json");
           cachedLastUpdated = json.lastUpdated || null;
+          cachedLastUpdatedAt = json.lastUpdatedAt || null;
           cachedCore = {
             lastUpdated: cachedLastUpdated,
+            lastUpdatedAt: cachedLastUpdatedAt,
             prices: json.prices || {},
             kiteTokens: json.kiteTokens || {},
             sectors: json.sectors || {},
@@ -324,8 +354,10 @@
             if (r.Symbol && r.Instrument_Token) kiteTokens[r.Symbol] = r.Instrument_Token;
           });
           cachedLastUpdated = getLastUpdated(db);
+          cachedLastUpdatedAt = cachedLastUpdated ? `${String(cachedLastUpdated).slice(0, 10)}T15:30:00+05:30` : null;
           cachedCore = {
             lastUpdated: cachedLastUpdated,
+            lastUpdatedAt: cachedLastUpdatedAt,
             prices: getPriceMap(db),
             kiteTokens,
             sectors: loadSectorsMapFromDb(db),
@@ -350,6 +382,9 @@
           const json = await fetchJsonWithFallback("data/web_signals.json");
           if (json.lastUpdated && !cachedLastUpdated) {
             cachedLastUpdated = json.lastUpdated;
+          }
+          if (json.lastUpdatedAt && !cachedLastUpdatedAt) {
+            cachedLastUpdatedAt = json.lastUpdatedAt;
           }
           cachedSignals = unpackTable(json.signals);
           return cachedSignals;
@@ -379,6 +414,8 @@
     getPriceMap,
     getLastUpdated,
     getLastUpdatedValue: () => cachedLastUpdated,
+    getLastUpdatedAtValue: () => cachedLastUpdatedAt,
+    formatLastUpdated,
     getSourceLabel: () => resolvedSourceLabel,
   };
 })(window);
