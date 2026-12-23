@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.13] - 2026-12-24
+
+### Changed
+- **Bulk-Only `Smart Money` Sourcing (`src/fetch_news.py`, `docs/data/web_news.json`, `tests/test_fetch_news.py`):** Removed NSE `block.csv` fetching so `Smart Money` now sources only NSE Bulk Deals (`bulk.csv`) and Superstar Investors; `load_existing_news()` automatically purges any legacy `"NSE Block"` records on refresh. Updated unit tests (`44 passed`).
+- **Cache Busting (`docs/index.html`, `docs/sw.js`):** Bumped `style.css?v=50` and `sw.js` → `stock-signals-ui-v63`.
+
+### Fixed
+- **Single-Line Navigation Tabs (`docs/style.css`):** Switched `.mobile-bottom-nav` from a 4-column grid to a single-row flex bar (`flex-wrap: nowrap`) so all 5 tabs (`Picks`, `Signals`, `Portfolio`, `News`, `Info`) stay on one line on mobile, and added `flex-wrap: nowrap` / `white-space: nowrap` to desktop `.nav-tabs` / `.nav-tab`.
+
 ## [1.4.12] - 2026-12-24
 
 ### Added

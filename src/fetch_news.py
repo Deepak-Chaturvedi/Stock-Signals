@@ -79,7 +79,6 @@ RSS_FEEDS: list[tuple[str, str]] = [
 ]
 
 NSE_BULK_URL = "https://nsearchives.nseindia.com/content/equities/bulk.csv"
-NSE_BLOCK_URL = "https://nsearchives.nseindia.com/content/equities/block.csv"
 
 SUPERSTAR_RE = re.compile(
     r"\b(vijay\s+kedia|vijay\s+kishanlal\s+kedia|kedia\s+securities|ashish\s+kacholia|"
@@ -768,43 +767,41 @@ def _fmt_price(px: float) -> str:
 
 def parse_nse_deals_csv(
     bulk_text: str,
-    block_text: str,
     stocks: dict[str, dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Parse NSE bulk & block CSVs into grouped 1-card-per-(date, symbol) Smart Money items."""
+    """Parse NSE bulk CSV into grouped 1-card-per-(date, symbol) Smart Money items."""
     raw_rows: list[dict[str, Any]] = []
-    for deal_type, text in (("Block", block_text), ("Bulk", bulk_text)):
-        if not text:
+    if not bulk_text:
+        return []
+    reader = csv.DictReader(io.StringIO(bulk_text.lstrip("\ufeff")))
+    for row in reader:
+        clean_row = {str(k or "").strip(): str(v or "").strip() for k, v in row.items()}
+        sym = clean_row.get("Symbol", "").upper()
+        client = clean_row.get("Client Name", "").strip()
+        side = clean_row.get("Buy/Sell", "").upper()
+        date_str = clean_row.get("Date", "").strip()
+        if not sym or not client or side not in {"BUY", "SELL"} or not date_str:
             continue
-        reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
-        for row in reader:
-            clean_row = {str(k or "").strip(): str(v or "").strip() for k, v in row.items()}
-            sym = clean_row.get("Symbol", "").upper()
-            client = clean_row.get("Client Name", "").strip()
-            side = clean_row.get("Buy/Sell", "").upper()
-            date_str = clean_row.get("Date", "").strip()
-            if not sym or not client or side not in {"BUY", "SELL"} or not date_str:
-                continue
-            try:
-                qty = float(clean_row.get("Quantity Traded", "0").replace(",", ""))
-                px = float(clean_row.get("Trade Price / Wght. Avg. Price", "0").replace(",", ""))
-            except ValueError:
-                continue
-            if qty <= 0 or px <= 0:
-                continue
-            raw_rows.append(
-                {
-                    "date_str": date_str,
-                    "sym": sym,
-                    "company": clean_row.get("Security Name", "").strip(),
-                    "client": client,
-                    "side": side,
-                    "qty": qty,
-                    "px": px,
-                    "val_cr": (qty * px) / 1e7,
-                    "deal_type": deal_type,
-                }
-            )
+        try:
+            qty = float(clean_row.get("Quantity Traded", "0").replace(",", ""))
+            px = float(clean_row.get("Trade Price / Wght. Avg. Price", "0").replace(",", ""))
+        except ValueError:
+            continue
+        if qty <= 0 or px <= 0:
+            continue
+        raw_rows.append(
+            {
+                "date_str": date_str,
+                "sym": sym,
+                "company": clean_row.get("Security Name", "").strip(),
+                "client": client,
+                "side": side,
+                "qty": qty,
+                "px": px,
+                "val_cr": (qty * px) / 1e7,
+                "deal_type": "Bulk",
+            }
+        )
 
     if not raw_rows:
         return []
@@ -817,14 +814,12 @@ def parse_nse_deals_csv(
         r for r in raw_rows if len(sides_map[(r["date_str"], r["sym"], r["client"].upper())]) == 1
     ]
 
-    # 2. Deduplicate overlapping rows across block.csv and bulk.csv (prefer Block label)
+    # 2. Deduplicate identical rows
     deduped: dict[tuple[str, str, str, str, int], dict[str, Any]] = {}
     for r in delivery:
         key = (r["date_str"], r["sym"], r["client"].upper(), r["side"], int(round(r["qty"])))
         if key not in deduped:
             deduped[key] = r
-        elif r["deal_type"] == "Block":
-            deduped[key]["deal_type"] = "Block"
 
     # 3. Option A Smart Money filter
     kept: list[dict[str, Any]] = []
@@ -847,9 +842,8 @@ def parse_nse_deals_csv(
     for (date_str, sym), rows in grouped.items():
         buys = [r for r in rows if r["side"] == "BUY"]
         sells = [r for r in rows if r["side"] == "SELL"]
-        has_block = any(r["deal_type"] == "Block" for r in rows)
-        deal_label = "Block Deal" if has_block else "Bulk Deal"
-        source = "NSE Block" if has_block else "NSE Bulk"
+        deal_label = "Bulk Deal"
+        source = "NSE Bulk"
         company = rows[0]["company"] or ((stocks or {}).get(sym) or {}).get("name", "")
 
         def _names_summary(side_rows: list[dict[str, Any]]) -> str:
@@ -915,19 +909,13 @@ def fetch_nse_smart_money_deals(
     stocks: dict[str, dict[str, str]] | None = None,
     timeout: int = FETCH_TIMEOUT_SEC,
 ) -> list[dict[str, Any]]:
-    """Fetch public NSE bulk.csv and block.csv and return grouped Smart Money cards."""
+    """Fetch public NSE bulk.csv and return grouped Smart Money cards."""
     bulk_text = ""
-    block_text = ""
-    for label, url in (("bulk", NSE_BULK_URL), ("block", NSE_BLOCK_URL)):
-        try:
-            raw = _http_get_bytes(url, timeout=timeout).decode("utf-8", errors="ignore")
-            if label == "bulk":
-                bulk_text = raw
-            else:
-                block_text = raw
-        except Exception as exc:
-            print(f"[warn] NSE {label}.csv skipped: {exc}")
-    return parse_nse_deals_csv(bulk_text, block_text, stocks=stocks)
+    try:
+        bulk_text = _http_get_bytes(NSE_BULK_URL, timeout=timeout).decode("utf-8", errors="ignore")
+    except Exception as exc:
+        print(f"[warn] NSE bulk.csv skipped: {exc}")
+    return parse_nse_deals_csv(bulk_text, stocks=stocks)
 
 
 def fetch_nse_announcements(
@@ -1389,7 +1377,9 @@ def load_existing_news(out_path: Path = OUT_PATH) -> list[dict[str, Any]]:
     try:
         payload = json.loads(out_path.read_text(encoding="utf-8"))
         items = payload.get("items")
-        return items if isinstance(items, list) else []
+        if not isinstance(items, list):
+            return []
+        return [it for it in items if isinstance(it, dict) and it.get("s") != "NSE Block"]
     except Exception as exc:
         print(f"[warn] Could not read existing {out_path}: {exc}")
         return []
