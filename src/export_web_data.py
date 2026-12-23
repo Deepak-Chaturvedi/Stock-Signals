@@ -271,6 +271,88 @@ def _load_sectors_map(cur: sqlite3.Cursor) -> dict:
     return out
 
 
+def _load_fundamentals_map(cur: sqlite3.Cursor) -> dict:
+    """Load compact {SYMBOL: [Capitalization, MCap_Cr_1dp, PE_int, PB_1dp, Debt_pct_int]} from STOCK_DETAILS."""
+    cols = {
+        r[1] for r in cur.execute("PRAGMA table_info(STOCK_DETAILS)").fetchall()
+    }
+    if not ({"MCap", "Capitalization", "PE", "PB", "debtToEquity"} & cols):
+        return {}
+    cap_expr = "Capitalization" if "Capitalization" in cols else "NULL"
+    mcap_expr = "MCap" if "MCap" in cols else "NULL"
+    pe_expr = "PE" if "PE" in cols else "NULL"
+    pb_expr = "PB" if "PB" in cols else "NULL"
+    de_expr = "debtToEquity" if "debtToEquity" in cols else "NULL"
+    try:
+        rows = cur.execute(
+            f"""
+            SELECT sym, cap, mcap, pe, pb, de FROM (
+                SELECT UPPER(TRIM(SYMBOL)) AS sym,
+                       {cap_expr} AS cap,
+                       {mcap_expr} AS mcap,
+                       {pe_expr} AS pe,
+                       {pb_expr} AS pb,
+                       {de_expr} AS de,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY UPPER(TRIM(SYMBOL))
+                           ORDER BY CASE WHEN {mcap_expr} IS NOT NULL THEN 0 ELSE 1 END ASC,
+                                    UPDATE_DATE DESC,
+                                    CASE UPPER(TRIM(EXCHANGE)) WHEN 'BOTH' THEN 0 WHEN 'NSE' THEN 1 ELSE 2 END ASC
+                       ) AS rn
+                FROM STOCK_DETAILS
+                WHERE SYMBOL IS NOT NULL AND TRIM(SYMBOL) != ''
+            )
+            WHERE rn = 1 AND (cap IS NOT NULL OR mcap IS NOT NULL OR pe IS NOT NULL OR pb IS NOT NULL OR de IS NOT NULL)
+            """
+        ).fetchall()
+    except sqlite3.Error as exc:
+        print(f"Warning: STOCK_DETAILS fundamentals skipped ({exc})")
+        return {}
+
+    import math
+
+    out = {}
+    for sym, cap, mcap, pe, pb, de in rows:
+        if not sym:
+            continue
+        cap_s = str(cap).strip() if cap else ""
+        mcap_v = None
+        if mcap is not None:
+            try:
+                f = float(mcap)
+                if math.isfinite(f) and f > 0:
+                    mcap_v = round(f, 1)
+            except (TypeError, ValueError):
+                pass
+        pe_v = None
+        if pe is not None:
+            try:
+                f = float(pe)
+                if math.isfinite(f) and f > 0:
+                    pe_v = int(round(f))
+            except (TypeError, ValueError):
+                pass
+        pb_v = None
+        if pb is not None:
+            try:
+                f = float(pb)
+                if math.isfinite(f) and f > 0:
+                    pb_v = round(f, 1)
+            except (TypeError, ValueError):
+                pass
+        debt_pct_v = None
+        if de is not None:
+            try:
+                f = float(de)
+                if math.isfinite(f) and f >= 0:
+                    debt_pct_v = int(round(f * 100.0))
+            except (TypeError, ValueError):
+                pass
+        if cap_s or mcap_v is not None or pe_v is not None or pb_v is not None or debt_pct_v is not None:
+            out[str(sym)] = [cap_s, mcap_v, pe_v, pb_v, debt_pct_v]
+    return out
+
+
 def _pack_query(cur: sqlite3.Cursor, sql: str) -> dict:
     try:
         cur.execute(sql)
@@ -394,6 +476,7 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         market_pulse = _pack_query(cur, QUERY_MARKET_PULSE)
         benchmark_series = _load_benchmark_series(cur)
         sectors_map = _load_sectors_map(cur)
+        fundamentals_map = _load_fundamentals_map(cur)
         signals = _pack_query(cur, QUERY_SIGNAL_ACCUMULATION_2025)
     finally:
         conn.close()
@@ -409,6 +492,7 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         "prices": prices,
         "kiteTokens": kite_tokens,
         "sectors": sectors_map,
+        "fundamentals": fundamentals_map,
         "recommendations": recs,
         "perfSummary": perf_summary,
         "modelAudit": model_audit,

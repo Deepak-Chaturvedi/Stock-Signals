@@ -1,0 +1,850 @@
+// news.js — Zerodha-Pulse-Style Market News & NSE Corporate Filings View
+
+(function (global) {
+  const WATCHLIST_KEY = "stock_signals_watchlist_v1";
+  const NEWS_LAST_SEEN_KEY = "stock_signals_news_last_seen_v1";
+  const PAGE_SIZE = 50;
+  let sessionPrevSeenMs = null;
+
+  const UI_ICONS = {
+    picks: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+    signals: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
+    portfolio: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>`,
+    filings: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="22" x2="21" y2="22"/><line x1="6" y1="18" x2="6" y2="11"/><line x1="10" y1="18" x2="10" y2="11"/><line x1="14" y1="18" x2="14" y2="11"/><line x1="18" y1="18" x2="18" y2="11"/><polygon points="12 2 20 7 4 7"/></svg>`,
+    flame: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>`,
+    results: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`,
+    order: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg>`,
+    dividend: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M14.5 9.5c-.5-1-1.5-1.5-2.5-1.5-1.5 0-2.5.8-2.5 2s1 1.7 2.5 2 2.5.8 2.5 2-1 2-2.5 2c-1.1 0-2.1-.5-2.6-1.5"/><path d="M12 6.5v11"/></svg>`,
+    deal: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/></svg>`,
+    risk: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+    smartMoney: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>`,
+    news: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/></svg>`,
+    watch: `<svg class="ui-icon" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+  };
+
+  const CATALYST_META = {
+    SMART_MONEY: { label: "Smart Money", icon: UI_ICONS.smartMoney, cls: "cat-smart" },
+    RESULTS: { label: "Results", icon: UI_ICONS.results, cls: "cat-results" },
+    ORDER: { label: "Order Win", icon: UI_ICONS.order, cls: "cat-order" },
+    DIVIDEND: { label: "Div/Split", icon: UI_ICONS.dividend, cls: "cat-dividend" },
+    DEAL: { label: "Deal/Stake", icon: UI_ICONS.deal, cls: "cat-deal" },
+    RISK: { label: "Risk", icon: UI_ICONS.risk, cls: "cat-risk" },
+  };
+
+  function renderCatalystBadgesHtml(cats, side) {
+    return (Array.isArray(cats) ? cats : [])
+      .filter(c => CATALYST_META[c])
+      .map(c => {
+        const m = CATALYST_META[c];
+        if (c === "SMART_MONEY") {
+          const s = String(side || "").toUpperCase();
+          if (s === "BUY") {
+            return `<span class="news-cat-badge cat-smart-buy">${m.icon} Smart Money · BUY</span>`;
+          }
+          if (s === "SELL") {
+            return `<span class="news-cat-badge cat-smart-sell">${m.icon} Smart Money · SELL</span>`;
+          }
+        }
+        return `<span class="news-cat-badge ${m.cls}">${m.icon} ${escapeHtml(m.label)}</span>`;
+      })
+      .join("");
+  }
+
+  let newsLoaded = false;
+  let newsLoading = false;
+  let newsPayload = { updatedAt: null, total: 0, trending: [], items: [] };
+  let symbolNewsIndex = {};
+  let sectorPulseStatus = {};
+  let coreCtx = {
+    recSymbols: new Set(),
+    recMeta: {},
+    signalSymbols: new Set(),
+    signalsLoaded: false,
+    companyNames: {},
+    sectors: {},
+  };
+  let controlsBound = false;
+
+  const NEWS_INDEX_WINDOW_MS = 7 * 24 * 3600 * 1000;
+  const CAT_PRIORITY = {
+    RISK: 6,
+    SMART_MONEY: 5,
+    RESULTS: 4,
+    ORDER: 3,
+    DIVIDEND: 2,
+    DEAL: 1,
+  };
+  const CAT_SHORT_LABEL = {
+    RISK: "Risk",
+    SMART_MONEY: "Smart $",
+    RESULTS: "Results",
+    ORDER: "Order",
+    DIVIDEND: "Div/Split",
+    DEAL: "Deal",
+  };
+
+  const newsState = {
+    scope: "ALL",       // ALL | RECOMMENDED | SIGNALS | PORTFOLIO | SMART_MONEY | FILINGS | CATALYSTS
+    sector: "ALL",      // ALL | <sector name>
+    rangeDays: "7",     // 1 | 7 | 30 | ALL
+    catalyst: "ALL",    // ALL | RESULTS | ORDER | DIVIDEND | DEAL | RISK
+    visibleCount: PAGE_SIZE,
+  };
+
+  function syncCatalystSubbar() {
+    const subbar = document.getElementById("newsCatalystSubbar");
+    if (!subbar) return;
+    const isCat = newsState.scope === "CATALYSTS";
+    subbar.style.display = isCat ? "flex" : "none";
+    if (!isCat) {
+      newsState.catalyst = "ALL";
+      subbar.querySelectorAll("button").forEach(b => {
+        b.classList.toggle("active", b.getAttribute("data-ncat") === "ALL");
+      });
+    }
+  }
+
+  function escapeHtml(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function safeUrl(url) {
+    const s = String(url || "").trim();
+    if (/^https?:\/\//i.test(s)) return s;
+    return "#";
+  }
+
+  function getPortfolioSymbolSet() {
+    const set = new Set();
+    try {
+      if (global.PortfolioEngine && typeof global.PortfolioEngine.getActiveHoldingsSummary === "function") {
+        const list = global.PortfolioEngine.getActiveHoldingsSummary() || [];
+        list.forEach(item => {
+          const sym = String(item.symbol || item.Symbol || "").trim().toUpperCase();
+          if (sym) set.add(sym);
+        });
+      }
+    } catch (err) {
+      console.warn("Could not read portfolio symbols for news filter:", err);
+    }
+    return set;
+  }
+
+  function getWatchlistSymbolSet() {
+    try {
+      const raw = localStorage.getItem(WATCHLIST_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return new Set(arr.map(s => String(s || "").trim().toUpperCase()).filter(Boolean));
+    } catch {
+      return new Set();
+    }
+  }
+
+  function formatRelativeTime(isoStr) {
+    if (!isoStr) return "";
+    const dt = new Date(isoStr);
+    if (isNaN(dt.getTime())) return "";
+    const diffMs = Date.now() - dt.getTime();
+    const diffMin = Math.floor(diffMs / 60000);
+    if (diffMin < 1) return "Just now";
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    const diffDay = Math.floor(diffHr / 24);
+    if (diffDay < 7) return `${diffDay}d ago`;
+    return dt.toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+  }
+
+  function formatIstTimestamp(isoStr) {
+    if (!isoStr) return "—";
+    const dt = new Date(isoStr);
+    if (isNaN(dt.getTime())) return "—";
+    const d = dt.toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+    const t = dt.toLocaleTimeString("en-IN", {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+      timeZone: "Asia/Kolkata",
+    }).toUpperCase();
+    return `${d}, ${t}`;
+  }
+
+  function buildSectorPulseStatus(marketPulse, sectorsMap) {
+    const idxStatus = {};
+    (Array.isArray(marketPulse) ? marketPulse : []).forEach(row => {
+      const name = String(row.Index_Name || "").trim();
+      const posture = String(row.Verdict || row.Posture || "").trim();
+      if (name && posture) idxStatus[name] = posture;
+    });
+    const out = {};
+    Object.values(sectorsMap || {}).forEach(pair => {
+      if (!Array.isArray(pair) || pair.length < 2) return;
+      const secName = String(pair[0] || "").trim();
+      const pulseIdx = String(pair[1] || "").trim();
+      if (secName && pulseIdx && idxStatus[pulseIdx] && !out[secName]) {
+        out[secName] = idxStatus[pulseIdx];
+      }
+    });
+    return out;
+  }
+
+  function rebuildSymbolNewsIndex() {
+    const idx = {};
+    const cutoff = Date.now() - NEWS_INDEX_WINDOW_MS;
+    (newsPayload.items || []).forEach(it => {
+      if (!it || !it.p) return;
+      const ts = new Date(it.p).getTime();
+      if (isNaN(ts) || ts < cutoff) return;
+      const syms = Array.isArray(it.syms) ? it.syms : [];
+      if (!syms.length) return;
+      const cats = Array.isArray(it.cat) ? it.cat : [];
+      let bestCat = "";
+      let bestPrio = it.k === "filing" ? 0.5 : 0.1;
+      cats.forEach(c => {
+        const p = CAT_PRIORITY[c] || 0;
+        if (p > bestPrio) {
+          bestPrio = p;
+          bestCat = c;
+        }
+      });
+      syms.forEach(sym => {
+        const su = String(sym || "").toUpperCase();
+        if (!su) return;
+        const cur = idx[su];
+        if (!cur) {
+          idx[su] = {
+            count: 1,
+            prio: bestPrio,
+            topCat: bestCat,
+            side: it.side || "",
+            isFiling: it.k === "filing",
+            headline: it.t || "",
+            source: it.s || "",
+          };
+        } else {
+          cur.count += 1;
+          if (bestPrio > cur.prio) {
+            cur.prio = bestPrio;
+            cur.topCat = bestCat;
+            cur.side = it.side || "";
+            cur.isFiling = it.k === "filing";
+            cur.headline = it.t || "";
+            cur.source = it.s || "";
+          }
+        }
+      });
+    });
+    symbolNewsIndex = idx;
+  }
+
+  function updateNewsNavUnreadDot(forceClear = false) {
+    const dBtn = document.getElementById("tabNews");
+    const mBtn = document.getElementById("mTabNews");
+    if (forceClear) {
+      dBtn?.classList.remove("has-unread");
+      mBtn?.classList.remove("has-unread");
+      return;
+    }
+    let lastSeen = 0;
+    try {
+      lastSeen = parseInt(localStorage.getItem(NEWS_LAST_SEEN_KEY) || "0", 10) || 0;
+    } catch {
+      lastSeen = 0;
+    }
+    const cutoff = lastSeen > 0 ? lastSeen : Date.now() - 24 * 3600 * 1000;
+    const portfolioSyms = getPortfolioSymbolSet();
+    const hasUnread = (newsPayload.items || []).some(it => {
+      if (!it || !it.p) return false;
+      const ts = new Date(it.p).getTime();
+      if (isNaN(ts) || ts <= cutoff) return false;
+      const syms = Array.isArray(it.syms) ? it.syms : [];
+      return syms.some(s => portfolioSyms.has(s) || coreCtx.recSymbols.has(s));
+    });
+    dBtn?.classList.toggle("has-unread", hasUnread);
+    mBtn?.classList.toggle("has-unread", hasUnread);
+  }
+
+  async function ensureNewsDataLoaded(force = false) {
+    if (newsLoaded && !force) return;
+    if (newsLoading) return;
+    newsLoading = true;
+    const container = document.getElementById("newsFeedContainer");
+    const newsView = document.getElementById("newsView");
+    if (container && newsView && newsView.style.display !== "none" && (!newsLoaded || force)) {
+      container.innerHTML = `<div class="news-empty-card">Loading market news &amp; NSE filings…</div>`;
+    }
+    try {
+      const [payload, core] = await Promise.all([
+        force && global.StockDB.reloadNews ? global.StockDB.reloadNews() : global.StockDB.loadNews(),
+        global.StockDB.loadCore ? global.StockDB.loadCore().catch(() => null) : Promise.resolve(null),
+      ]);
+      newsPayload = payload || { updatedAt: null, total: 0, trending: [], items: [] };
+      const recSymbols = new Set();
+      const recMeta = {};
+      const signalSymbols = new Set(coreCtx.signalSymbols);
+      const companyNames = {};
+      const sectors = (core && core.sectors) || {};
+      if (core && Array.isArray(core.recommendations)) {
+        core.recommendations.forEach(r => {
+          const sym = String(r.Symbol || "").trim().toUpperCase();
+          if (!sym) return;
+          signalSymbols.add(sym);
+          if (r["Company Name"]) companyNames[sym] = String(r["Company Name"]);
+          const act = String(r.Action || "").toUpperCase();
+          const score = r.Score != null ? r.Score : r._Score;
+          if (!recMeta[sym] || (score != null && Number(score) > Number(recMeta[sym].score || 0))) {
+            recMeta[sym] = { action: act, score };
+          }
+          if (act === "STRONG BUY" || act === "BUY") recSymbols.add(sym);
+        });
+      }
+      sectorPulseStatus = buildSectorPulseStatus(core && core.marketPulse, sectors);
+      coreCtx = {
+        recSymbols,
+        recMeta,
+        signalSymbols,
+        signalsLoaded: coreCtx.signalsLoaded,
+        companyNames,
+        sectors,
+      };
+      newsLoaded = true;
+      rebuildSymbolNewsIndex();
+      populateSectorSelect();
+      updateNewsNavUnreadDot(Boolean(newsView && newsView.style.display !== "none"));
+    } catch (err) {
+      if (container && newsView && newsView.style.display !== "none") {
+        container.innerHTML = `<div class="news-empty-card">Unable to load <code>data/web_news.json</code> right now. Try refreshing in a moment.</div>`;
+      }
+      console.error("News load failed:", err);
+    } finally {
+      newsLoading = false;
+    }
+  }
+
+  function populateSectorSelect() {
+    const sel = document.getElementById("newsSectorSelect");
+    if (!sel) return;
+    const counts = {};
+    (newsPayload.items || []).forEach(it => {
+      (it.secs || []).forEach(sec => {
+        if (!sec) return;
+        counts[sec] = (counts[sec] || 0) + 1;
+      });
+    });
+    const sorted = Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b));
+    const current = newsState.sector;
+    sel.innerHTML =
+      `<option value="ALL">All Sectors</option>` +
+      sorted.map(sec => {
+        const posture = sectorPulseStatus[sec];
+        const label = posture ? `${sec} · ${posture} (${counts[sec]})` : `${sec} (${counts[sec]})`;
+        return `<option value="${escapeHtml(sec)}">${escapeHtml(label)}</option>`;
+      }).join("");
+    sel.value = sorted.includes(current) ? current : "ALL";
+    if (sel.value !== current) newsState.sector = "ALL";
+  }
+
+  function getFilteredNews() {
+    const q = (document.getElementById("globalSearchInput")?.value || "").trim().toLowerCase();
+    const portfolioSyms = getPortfolioSymbolSet();
+    const nowMs = Date.now();
+    const maxAgeMs = newsState.rangeDays === "ALL" ? Infinity : parseInt(newsState.rangeDays, 10) * 86400000;
+
+    return (newsPayload.items || []).filter(it => {
+      const syms = Array.isArray(it.syms) ? it.syms : [];
+      const secs = Array.isArray(it.secs) ? it.secs : [];
+      const cats = Array.isArray(it.cat) ? it.cat : [];
+
+      if (maxAgeMs < Infinity && it.p) {
+        const ts = new Date(it.p).getTime();
+        if (!isNaN(ts) && nowMs - ts > maxAgeMs) return false;
+      }
+
+      if (newsState.scope === "PORTFOLIO") {
+        if (!syms.some(s => portfolioSyms.has(s))) return false;
+      } else if (newsState.scope === "SIGNALS") {
+        if (!syms.some(s => coreCtx.signalSymbols.has(s))) return false;
+      } else if (newsState.scope === "RECOMMENDED") {
+        if (!syms.some(s => coreCtx.recSymbols.has(s))) return false;
+      } else if (newsState.scope === "SMART_MONEY") {
+        if (!cats.includes("SMART_MONEY")) return false;
+      } else if (newsState.scope === "FILINGS") {
+        if (it.k !== "filing") return false;
+      } else if (newsState.scope === "CATALYSTS") {
+        if (!cats.length) return false;
+      }
+
+      if (newsState.sector !== "ALL") {
+        if (!secs.includes(newsState.sector)) return false;
+      }
+
+      if (newsState.catalyst !== "ALL") {
+        if (!cats.includes(newsState.catalyst)) return false;
+      }
+
+      if (q) {
+        const inSym = syms.some(s => s.toLowerCase().includes(q));
+        const inCompany = syms.some(s => (coreCtx.companyNames[s] || "").toLowerCase().includes(q));
+        const inSec = secs.some(s => s.toLowerCase().includes(q));
+        const inText =
+          String(it.t || "").toLowerCase().includes(q) ||
+          String(it.d || "").toLowerCase().includes(q) ||
+          String(it.s || "").toLowerCase().includes(q);
+        if (!inSym && !inCompany && !inSec && !inText) return false;
+      }
+
+      return true;
+    });
+  }
+
+  function syncHeaderUpdatedForNews() {
+    const newsView = document.getElementById("newsView");
+    if (!newsView || newsView.style.display === "none") return;
+    const el = document.getElementById("lastUpdated");
+    if (!el) return;
+    if (!newsPayload.updatedAt) {
+      el.textContent = "Updated: —";
+      return;
+    }
+    const src = global.StockDB && global.StockDB.getSourceLabel ? global.StockDB.getSourceLabel() : "";
+    const ts = formatIstTimestamp(newsPayload.updatedAt);
+    el.textContent = src ? `${ts} (${src})` : `Updated: ${ts}`;
+  }
+
+  function ensureSessionLastSeen() {
+    if (sessionPrevSeenMs !== null) return;
+    try {
+      const prev = parseInt(localStorage.getItem(NEWS_LAST_SEEN_KEY) || "0", 10);
+      sessionPrevSeenMs = isNaN(prev) ? 0 : prev;
+      localStorage.setItem(NEWS_LAST_SEEN_KEY, String(Date.now()));
+    } catch {
+      sessionPrevSeenMs = 0;
+    }
+  }
+
+  function isNewSinceLastVisit(isoStr) {
+    if (!sessionPrevSeenMs || !isoStr) return false;
+    const ts = new Date(isoStr).getTime();
+    return !isNaN(ts) && ts > sessionPrevSeenMs;
+  }
+
+  function renderMetaAndTrending(filteredItems) {
+    syncHeaderUpdatedForNews();
+    const metaEl = document.getElementById("newsMetaStrip");
+    const portfolioSyms = getPortfolioSymbolSet();
+    if (metaEl) {
+      const total = (newsPayload.items || []).length;
+      const filteredCount = filteredItems.length;
+      const filingCount = filteredItems.reduce((n, it) => n + (it.k === "filing" ? 1 : 0), 0);
+      const newCount = filteredItems.reduce((n, it) => n + (isNewSinceLastVisit(it.p) ? 1 : 0), 0);
+      const parts = [`${filteredCount} of ${total} stories`];
+      if (filingCount > 0) parts.push(`${filingCount} filings`);
+      if (newCount > 0) parts.push(`${newCount} new`);
+      const countText = parts.join(" · ");
+      const scopeHint =
+        newsState.scope === "PORTFOLIO" && portfolioSyms.size === 0
+          ? `<span class="news-hint">No portfolio uploaded yet — import CSV in Portfolio tab</span>`
+          : "";
+      metaEl.innerHTML =
+        `<span class="news-meta-pill">${escapeHtml(countText)}</span>` +
+        `${scopeHint}`;
+    }
+
+    const trendEl = document.getElementById("newsTrendingStrip");
+    if (trendEl) {
+      const trending = Array.isArray(newsPayload.trending) ? newsPayload.trending : [];
+      if (!trending.length) {
+        trendEl.style.display = "none";
+        return;
+      }
+      trendEl.style.display = "flex";
+      const q = (document.getElementById("globalSearchInput")?.value || "").trim().toUpperCase();
+      trendEl.innerHTML =
+        `<span class="news-trending-label">${UI_ICONS.flame}<span>Trending</span></span>` +
+        trending.map(tr => {
+          const sym = String(tr.sym || "").toUpperCase();
+          const active = q === sym ? "active" : "";
+          const badge = portfolioSyms.has(sym) ? UI_ICONS.portfolio : coreCtx.recSymbols.has(sym) ? UI_ICONS.picks : "";
+          return `<button type="button" class="news-trend-chip ${active}" onclick="window.filterNewsBySymbol('${escapeHtml(sym)}')" title="${escapeHtml(tr.sec || "Filter by " + sym)}">${badge}<span>${escapeHtml(sym)}</span><span class="cnt">${Number(tr.count) || 0}</span></button>`;
+        }).join("");
+    }
+  }
+
+  function renderNewsCard(it, portfolioSyms, watchlistSyms) {
+    const isFiling = it.k === "filing";
+    const syms = Array.isArray(it.syms) ? it.syms : [];
+    const secs = Array.isArray(it.secs) ? it.secs : [];
+    const cats = Array.isArray(it.cat) ? it.cat : [];
+    const also = Array.isArray(it.also) ? it.also : [];
+    const rel = formatRelativeTime(it.p);
+    const fullTs = formatIstTimestamp(it.p);
+
+    const catBadges = renderCatalystBadgesHtml(cats, it.side);
+
+    const symChips = syms.slice(0, 5).map(sym => {
+      const isHeld = portfolioSyms.has(sym);
+      const isRec = coreCtx.recSymbols.has(sym);
+      const isWatch = watchlistSyms.has(sym);
+      const rm = coreCtx.recMeta[sym];
+      const isStrong = rm && rm.action === "STRONG BUY";
+      const prefix = isHeld ? UI_ICONS.portfolio : isRec ? UI_ICONS.picks : isWatch ? UI_ICONS.watch : "";
+      const cls = isHeld ? "held" : isStrong ? "rec strong-rec" : isRec ? "rec" : "";
+      const tipParts = [sym];
+      if (isHeld) tipParts.push("In Portfolio");
+      if (rm && rm.action) tipParts.push(`${rm.action}${rm.score != null ? ` (Score ${rm.score})` : ""}`);
+      tipParts.push("Open drawer");
+      return `<button type="button" class="news-sym-chip ${cls}" onclick="window.openStockDrawer && window.openStockDrawer('${escapeHtml(sym)}')" title="${escapeHtml(tipParts.join(" · "))}">${prefix}<span>${escapeHtml(sym)}</span></button>`;
+    }).join("");
+
+    const secChip = secs.length
+      ? `<button type="button" class="news-sec-chip" onclick="window.filterNewsBySector('${escapeHtml(secs[0])}')" title="Filter by ${escapeHtml(secs[0])}">${escapeHtml(secs[0])}</button>`
+      : "";
+
+    const alsoHtml = also.length
+      ? `<span class="news-also-links">${also.map(a => `<a href="${safeUrl(a.u)}" target="_blank" rel="noopener noreferrer">${escapeHtml(a.s)}</a>`).join(" · ")}</span>`
+      : "";
+
+    const isRisk = cats.includes("RISK");
+    const isNew = isNewSinceLastVisit(it.p);
+    return `
+      <article class="news-card ${isFiling ? "is-filing" : ""} ${isRisk ? "has-risk" : ""}">
+        <div class="news-card-top">
+          ${isNew ? `<span class="news-new-dot" title="New since last visit" aria-label="New"></span>` : ""}
+          <span class="news-source-badge ${isFiling ? "filing" : ""}">${isFiling ? `${UI_ICONS.filings}<span>${escapeHtml(it.s || "NSE Filing")}</span>` : escapeHtml(it.s || "News")}</span>
+          <span class="news-time" title="${escapeHtml(fullTs)}">${escapeHtml(rel)}</span>
+          ${catBadges}
+        </div>
+        <h3 class="news-headline">
+          <a href="${safeUrl(it.u)}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.t)}<span class="news-ext-arrow" aria-hidden="true">↗</span></a>
+        </h3>
+        ${it.d ? `<p class="news-summary">${escapeHtml(it.d)}</p>` : ""}
+        <div class="news-card-footer">
+          <div class="news-tags">${symChips}${secChip}</div>
+          ${alsoHtml ? `<div class="news-also-wrap">+${also.length} more: ${alsoHtml}</div>` : ""}
+        </div>
+      </article>
+    `;
+  }
+
+  function renderNewsView() {
+    const container = document.getElementById("newsFeedContainer");
+    const moreWrap = document.getElementById("newsLoadMoreWrap");
+    if (!container) return;
+
+    const filtered = getFilteredNews();
+    renderMetaAndTrending(filtered);
+
+    if (!filtered.length) {
+      const msg =
+        newsState.scope === "PORTFOLIO" && getPortfolioSymbolSet().size === 0
+          ? "Upload your portfolio CSV in the Portfolio tab to filter news strictly for your holdings (100% browser-local)."
+          : "No matching news or NSE filings for the selected filters.";
+      container.innerHTML = `<div class="news-empty-card">${escapeHtml(msg)}</div>`;
+      if (moreWrap) moreWrap.innerHTML = "";
+      return;
+    }
+
+    const portfolioSyms = getPortfolioSymbolSet();
+    const watchlistSyms = getWatchlistSymbolSet();
+    const slice = filtered.slice(0, newsState.visibleCount);
+    container.innerHTML = slice.map(it => renderNewsCard(it, portfolioSyms, watchlistSyms)).join("");
+
+    if (moreWrap) {
+      const remaining = filtered.length - slice.length;
+      if (remaining > 0) {
+        moreWrap.innerHTML = `<button type="button" class="icon-btn news-load-more-btn" id="newsLoadMoreBtn">Load ${Math.min(PAGE_SIZE, remaining)} More (${remaining} remaining)</button>`;
+        document.getElementById("newsLoadMoreBtn")?.addEventListener("click", () => {
+          newsState.visibleCount += PAGE_SIZE;
+          renderNewsView();
+        });
+      } else {
+        moreWrap.innerHTML = "";
+      }
+    }
+  }
+
+  function bindNewsControls() {
+    if (controlsBound) return;
+    controlsBound = true;
+
+    const bindGroup = (id, attr, cb) => {
+      const grp = document.getElementById(id);
+      if (!grp) return;
+      grp.addEventListener("click", evt => {
+        const btn = evt.target.closest("button");
+        if (!btn || !btn.hasAttribute(attr)) return;
+        grp.querySelectorAll("button").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        cb(btn.getAttribute(attr));
+      });
+    };
+
+    bindGroup("newsScopeSelector", "data-nscope", async val => {
+      newsState.scope = val;
+      newsState.visibleCount = PAGE_SIZE;
+      syncCatalystSubbar();
+      if (val === "SIGNALS" && !coreCtx.signalsLoaded && global.StockDB && typeof global.StockDB.loadSignals === "function") {
+        try {
+          const sigRows = await global.StockDB.loadSignals();
+          if (Array.isArray(sigRows)) {
+            sigRows.forEach(r => {
+              const sym = String(r.Symbol || "").trim().toUpperCase();
+              if (sym) coreCtx.signalSymbols.add(sym);
+            });
+          }
+          coreCtx.signalsLoaded = true;
+        } catch (err) {
+          console.warn("Could not load full signals universe for news filter:", err);
+        }
+      }
+      renderNewsView();
+    });
+
+    bindGroup("newsRangeSelector", "data-nrange", val => {
+      newsState.rangeDays = val;
+      newsState.visibleCount = PAGE_SIZE;
+      renderNewsView();
+    });
+
+    bindGroup("newsCatalystSubbar", "data-ncat", val => {
+      newsState.catalyst = val || "ALL";
+      newsState.visibleCount = PAGE_SIZE;
+      renderNewsView();
+    });
+
+    document.getElementById("newsSectorSelect")?.addEventListener("change", e => {
+      newsState.sector = e.target.value || "ALL";
+      newsState.visibleCount = PAGE_SIZE;
+      renderNewsView();
+    });
+  }
+
+  async function refreshNewsView() {
+    ensureSessionLastSeen();
+    updateNewsNavUnreadDot(true);
+    bindNewsControls();
+    if (!newsLoaded) {
+      await ensureNewsDataLoaded(false);
+    }
+    newsState.visibleCount = PAGE_SIZE;
+    renderNewsView();
+  }
+
+  function renderDrawerNewsHtml(symbol, items, forceOpen = false) {
+    const sym = String(symbol || "").trim().toUpperCase();
+    const list = Array.isArray(items) ? items : [];
+    const matched = list
+      .filter(it => Array.isArray(it.syms) && it.syms.includes(sym))
+      .slice(0, 5);
+    const openAttr = forceOpen ? " open" : "";
+
+    let bodyHtml = "";
+    if (!matched.length) {
+      const gnUrl = `https://news.google.com/search?q=${encodeURIComponent(sym + " NSE stock")}&hl=en-IN&gl=IN&ceid=IN:en`;
+      const nseUrl = `https://www.nseindia.com/get-quotes/equity?symbol=${encodeURIComponent(sym)}`;
+      bodyHtml = `<div class="drawer-news-empty">No recent tagged stories. <a href="${gnUrl}" target="_blank" rel="noopener noreferrer">Google News ↗</a> · <a href="${nseUrl}" target="_blank" rel="noopener noreferrer">NSE Filings ↗</a></div>`;
+    } else {
+      const rows = matched.map(it => {
+        const isFiling = it.k === "filing";
+        const rel = formatRelativeTime(it.p);
+        const catBadges = renderCatalystBadgesHtml(it.cat, it.side);
+        return `
+          <div class="drawer-news-item ${isFiling ? "is-filing" : ""}">
+            <div class="drawer-news-meta">
+              <span class="news-source-badge ${isFiling ? "filing" : ""}">${isFiling ? `${UI_ICONS.filings}<span>${escapeHtml(it.s || "NSE Filing")}</span>` : escapeHtml(it.s || "News")}</span>
+              <span class="news-time">${escapeHtml(rel)}</span>
+              ${catBadges}
+            </div>
+            <a class="drawer-news-link" href="${safeUrl(it.u)}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.t)}<span class="news-ext-arrow" aria-hidden="true">↗</span></a>
+          </div>`;
+      }).join("");
+      bodyHtml =
+        `<div class="drawer-news-list">${rows}</div>` +
+        `<button type="button" class="link-btn drawer-news-more" onclick="window.openNewsForSymbol('${escapeHtml(sym)}')">View all in News tab →</button>`;
+    }
+
+    return `
+      <details class="drawer-section"${openAttr}>
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text-secondary);">Recent News &amp; Filings (${matched.length})</summary>
+        ${bodyHtml}
+      </details>`;
+  }
+
+  function openNewsForSymbol(symbol) {
+    const sym = String(symbol || "").trim().toUpperCase();
+    if (global.closeStockDrawer) global.closeStockDrawer();
+    const input = document.getElementById("globalSearchInput");
+    if (input) input.value = sym;
+    newsState.scope = "ALL";
+    newsState.rangeDays = "ALL";
+    newsState.sector = "ALL";
+    newsState.catalyst = "ALL";
+    document.querySelectorAll("#newsScopeSelector button").forEach(b => {
+      b.classList.toggle("active", b.getAttribute("data-nscope") === "ALL");
+    });
+    document.querySelectorAll("#newsRangeSelector button").forEach(b => {
+      b.classList.toggle("active", b.getAttribute("data-nrange") === "ALL");
+    });
+    const secSel = document.getElementById("newsSectorSelect");
+    if (secSel) secSel.value = "ALL";
+    syncCatalystSubbar();
+    if (global.switchView) global.switchView("news");
+  }
+
+  function filterNewsBySymbol(sym) {
+    const input = document.getElementById("globalSearchInput");
+    if (!input) return;
+    const next = input.value.trim().toUpperCase() === sym ? "" : sym;
+    input.value = next;
+    newsState.visibleCount = PAGE_SIZE;
+    renderNewsView();
+  }
+
+  function filterNewsBySector(sec) {
+    const sel = document.getElementById("newsSectorSelect");
+    const next = newsState.sector === sec ? "ALL" : sec;
+    newsState.sector = next;
+    if (sel) sel.value = next;
+    newsState.visibleCount = PAGE_SIZE;
+    renderNewsView();
+  }
+
+  function exportNewsCSV() {
+    const rows = getFilteredNews();
+    if (!rows.length) return;
+    const esc = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const header = ["Published_IST", "Type", "Source", "Headline", "Symbols", "Sectors", "Catalysts", "URL"];
+    const lines = [header.join(",")];
+    rows.forEach(r => {
+      lines.push([
+        esc(formatIstTimestamp(r.p)),
+        esc(r.k === "filing" ? "NSE Filing" : "News"),
+        esc(r.s),
+        esc(r.t),
+        esc((r.syms || []).join(" ")),
+        esc((r.secs || []).join(" ")),
+        esc((r.cat || []).join(" ")),
+        esc(r.u),
+      ].join(","));
+    });
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "stock_news.csv";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(a.href);
+  }
+
+  let warmedOnce = false;
+  async function warmNewsIndex() {
+    if (warmedOnce) return;
+    warmedOnce = true;
+    await ensureNewsDataLoaded(false);
+    if (Object.keys(symbolNewsIndex).length > 0) {
+      if (document.getElementById("recommendationsView")?.style.display !== "none" && global.renderRecommendations) {
+        global.renderRecommendations();
+      } else if (document.getElementById("signalsView")?.style.display !== "none" && global.refreshAllSignalsView) {
+        global.refreshAllSignalsView();
+      } else if (document.getElementById("portfolioView")?.style.display !== "none" && global.refreshPortfolioTab) {
+        global.refreshPortfolioTab();
+      }
+    }
+  }
+
+  function _newsBadgeMeta(entry) {
+    if (!entry) return { cls: "np-news", label: "News", icon: UI_ICONS.news };
+    if (entry.topCat === "RISK" || (entry.topCat === "SMART_MONEY" && entry.side === "SELL")) {
+      return {
+        cls: "np-risk",
+        label: entry.topCat === "RISK" ? "Risk" : "Smart $ Sell",
+        icon: entry.topCat === "RISK" ? UI_ICONS.risk : UI_ICONS.smartMoney,
+      };
+    }
+    if (entry.topCat === "SMART_MONEY") {
+      return { cls: "np-buy", label: entry.side === "BUY" ? "Smart $ Buy" : "Smart $", icon: UI_ICONS.smartMoney };
+    }
+    if (entry.topCat === "ORDER") {
+      return { cls: "np-buy", label: "Order", icon: UI_ICONS.order };
+    }
+    if (entry.topCat === "DIVIDEND") {
+      return { cls: "np-buy", label: "Div/Split", icon: UI_ICONS.dividend };
+    }
+    if (entry.topCat === "DEAL") {
+      return { cls: "np-deal", label: "Deal", icon: UI_ICONS.deal };
+    }
+    if (entry.topCat === "RESULTS") {
+      return { cls: "np-info", label: "Results", icon: UI_ICONS.results };
+    }
+    if (entry.isFiling) {
+      return { cls: "np-info", label: "Filing", icon: UI_ICONS.filings };
+    }
+    return { cls: "np-news", label: "News", icon: UI_ICONS.news };
+  }
+
+  function getNewsBadgeHtml(symbol) {
+    const sym = String(symbol || "").trim().toUpperCase();
+    const entry = symbolNewsIndex[sym];
+    if (!entry) return "";
+    const meta = _newsBadgeMeta(entry);
+    const tip = `${meta.label} · ${entry.count} item${entry.count > 1 ? "s" : ""} — ${entry.headline}`;
+    return `<span class="inline-news-icon ${meta.cls}" onclick="event.stopPropagation(); window.openStockDrawer && window.openStockDrawer('${escapeHtml(sym)}', { expandNews: true })" title="${escapeHtml(tip)}" aria-label="${escapeHtml(meta.label)}">${meta.icon}</span>`;
+  }
+
+  function getPortfolioNewsSummary(activeSymbols) {
+    const list = [];
+    const seen = new Set();
+    (Array.isArray(activeSymbols) ? activeSymbols : []).forEach(s => {
+      const sym = String(s || "").trim().toUpperCase();
+      if (!sym || seen.has(sym)) return;
+      const entry = symbolNewsIndex[sym];
+      if (!entry) return;
+      seen.add(sym);
+      const meta = _newsBadgeMeta(entry);
+      list.push({
+        symbol: sym,
+        cls: meta.cls,
+        label: meta.label,
+        icon: meta.icon,
+        count: entry.count,
+        headline: entry.headline,
+      });
+    });
+    return list;
+  }
+
+  function openPortfolioNews() {
+    const input = document.getElementById("globalSearchInput");
+    if (input) input.value = "";
+    newsState.scope = "PORTFOLIO";
+    newsState.rangeDays = "7";
+    newsState.sector = "ALL";
+    document.querySelectorAll("#newsScopeSelector button").forEach(b => {
+      b.classList.toggle("active", b.getAttribute("data-nscope") === "PORTFOLIO");
+    });
+    document.querySelectorAll("#newsRangeSelector button").forEach(b => {
+      b.classList.toggle("active", b.getAttribute("data-nrange") === "7");
+    });
+    const secSel = document.getElementById("newsSectorSelect");
+    if (secSel) secSel.value = "ALL";
+    syncCatalystSubbar();
+    if (global.switchView) global.switchView("news");
+  }
+
+  global.refreshNewsView = refreshNewsView;
+  global.exportNewsCSV = exportNewsCSV;
+  global.filterNewsBySymbol = filterNewsBySymbol;
+  global.filterNewsBySector = filterNewsBySector;
+  global.renderDrawerNewsHtml = renderDrawerNewsHtml;
+  global.openNewsForSymbol = openNewsForSymbol;
+  global.warmNewsIndex = warmNewsIndex;
+  global.getNewsBadgeHtml = getNewsBadgeHtml;
+  global.getPortfolioNewsSummary = getPortfolioNewsSummary;
+  global.openPortfolioNews = openPortfolioNews;
+})(window);

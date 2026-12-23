@@ -11,6 +11,8 @@
   let cachedCore = null;
   let signalsPromise = null;
   let cachedSignals = null;
+  let newsPromise = null;
+  let cachedNews = null;
   let cachedLastUpdated = null;
   let cachedLastUpdatedAt = null;
   let resolvedSourceLabel = "";
@@ -298,6 +300,55 @@
     }
   }
 
+  function loadFundamentalsMapFromDb(db) {
+    try {
+      const info = db.exec("PRAGMA table_info(STOCK_DETAILS);");
+      const cols = new Set((info && info[0] && info[0].values ? info[0].values : []).map(r => r[1]));
+      if (!cols.has("MCap") && !cols.has("Capitalization") && !cols.has("PE") && !cols.has("PB") && !cols.has("debtToEquity")) return {};
+      const capExpr = cols.has("Capitalization") ? "Capitalization" : "NULL";
+      const mcapExpr = cols.has("MCap") ? "MCap" : "NULL";
+      const peExpr = cols.has("PE") ? "PE" : "NULL";
+      const pbExpr = cols.has("PB") ? "PB" : "NULL";
+      const deExpr = cols.has("debtToEquity") ? "debtToEquity" : "NULL";
+      const res = db.exec(`
+        SELECT sym, cap, mcap, pe, pb, de FROM (
+          SELECT UPPER(TRIM(SYMBOL)) AS sym,
+                 ${capExpr} AS cap,
+                 ${mcapExpr} AS mcap,
+                 ${peExpr} AS pe,
+                 ${pbExpr} AS pb,
+                 ${deExpr} AS de,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY UPPER(TRIM(SYMBOL))
+                   ORDER BY CASE WHEN ${mcapExpr} IS NOT NULL THEN 0 ELSE 1 END ASC,
+                            UPDATE_DATE DESC,
+                            CASE UPPER(TRIM(EXCHANGE)) WHEN 'BOTH' THEN 0 WHEN 'NSE' THEN 1 ELSE 2 END ASC
+                 ) AS rn
+          FROM STOCK_DETAILS
+          WHERE SYMBOL IS NOT NULL AND TRIM(SYMBOL) != ''
+        )
+        WHERE rn = 1 AND (cap IS NOT NULL OR mcap IS NOT NULL OR pe IS NOT NULL OR pb IS NOT NULL OR de IS NOT NULL);
+      `);
+      const map = {};
+      if (res && res[0] && res[0].values) {
+        res[0].values.forEach(([sym, cap, mcap, pe, pb, de]) => {
+          if (!sym) return;
+          const capS = cap ? String(cap).trim() : "";
+          const mcapV = (mcap != null && Number.isFinite(Number(mcap)) && Number(mcap) > 0) ? Math.round(Number(mcap) * 10) / 10 : null;
+          const peV = (pe != null && Number.isFinite(Number(pe)) && Number(pe) > 0) ? Math.round(Number(pe)) : null;
+          const pbV = (pb != null && Number.isFinite(Number(pb)) && Number(pb) > 0) ? Math.round(Number(pb) * 10) / 10 : null;
+          const debtPctV = (de != null && Number.isFinite(Number(de)) && Number(de) >= 0) ? Math.round(Number(de) * 100) : null;
+          if (capS || mcapV !== null || peV !== null || pbV !== null || debtPctV !== null) {
+            map[String(sym)] = [capS, mcapV, peV, pbV, debtPctV];
+          }
+        });
+      }
+      return map;
+    } catch {
+      return {};
+    }
+  }
+
   function formatLastUpdated(val) {
     if (!val) return "";
     const raw = String(val);
@@ -339,6 +390,7 @@
             prices: json.prices || {},
             kiteTokens: json.kiteTokens || {},
             sectors: json.sectors || {},
+            fundamentals: json.fundamentals || {},
             recommendations: unpackTable(json.recommendations),
             perfSummary: unpackTable(json.perfSummary),
             modelAudit: unpackTable(json.modelAudit),
@@ -361,6 +413,7 @@
             prices: getPriceMap(db),
             kiteTokens,
             sectors: loadSectorsMapFromDb(db),
+            fundamentals: loadFundamentalsMapFromDb(db),
             recommendations: queryObjects(db, global.QUERY_RECOMMENDATIONS),
             perfSummary: queryObjects(db, global.QUERY_SIGNAL_PERFORMANCE_SUMMARY),
             modelAudit: queryObjects(db, global.QUERY_MODEL_PERFORMANCE_LOG),
@@ -406,10 +459,45 @@
     return signalsPromise;
   }
 
+  async function loadNews(forceRefresh = false) {
+    if (forceRefresh) {
+      cachedNews = null;
+      newsPromise = null;
+    }
+    if (cachedNews) return cachedNews;
+    if (!newsPromise) {
+      newsPromise = (async () => {
+        try {
+          const json = await fetchJsonWithFallback("data/web_news.json");
+          cachedNews = json && typeof json === "object"
+            ? {
+                updatedAt: json.updatedAt || null,
+                total: Number(json.total) || (Array.isArray(json.items) ? json.items.length : 0),
+                trending: Array.isArray(json.trending) ? json.trending : [],
+                items: Array.isArray(json.items) ? json.items : [],
+              }
+            : { updatedAt: null, total: 0, trending: [], items: [] };
+          return cachedNews;
+        } catch (err) {
+          console.warn("web_news.json unavailable:", err);
+          newsPromise = null;
+          throw err;
+        }
+      })();
+    }
+    return newsPromise;
+  }
+
+  function reloadNews() {
+    return loadNews(true);
+  }
+
   global.StockDB = {
     load,
     loadCore,
     loadSignals,
+    loadNews,
+    reloadNews,
     queryObjects,
     getPriceMap,
     getLastUpdated,

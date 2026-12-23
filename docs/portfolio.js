@@ -1694,11 +1694,47 @@
     let urgentSectionHtml = "";
     let urgentSummaryPart = "";
     if (urgentRows.length) {
+      const bucketOrder = ["EXIT", "BOOK PROFIT", "REDUCE", "PYRAMID"];
+      const bucketKey = r => (r.Action === "ADD" ? "PYRAMID" : r.Action);
+      const buckets = { EXIT: [], "BOOK PROFIT": [], REDUCE: [], PYRAMID: [] };
       const counts = {};
       urgentRows.forEach(r => {
-        const k = r.Action === "ADD" ? "PYRAMID" : r.Action;
+        const k = bucketKey(r);
         counts[k] = (counts[k] || 0) + 1;
+        if (!buckets[k]) buckets[k] = [];
+        buckets[k].push(r);
       });
+
+      // Sort each bucket by highest impact first
+      buckets.EXIT.sort((a, b) => (b.CurrentValue || b.Invested || 0) - (a.CurrentValue || a.Invested || 0));
+      buckets.REDUCE.sort((a, b) => (b.CurrentValue || b.Invested || 0) - (a.CurrentValue || a.Invested || 0));
+      buckets["BOOK PROFIT"].sort((a, b) => (b.PnlRs || 0) - (a.PnlRs || 0));
+      buckets.PYRAMID.sort((a, b) => (b.PnlPct || 0) - (a.PnlPct || 0));
+
+      // Guarantee at least 2 items per present bucket, then fill up to 10 in priority order
+      const maxChips = 10;
+      const picked = [];
+      const leftovers = [];
+      bucketOrder.forEach(k => {
+        const list = buckets[k] || [];
+        picked.push(...list.slice(0, 2));
+        leftovers.push(...list.slice(2));
+      });
+      const displayUrgent = picked.concat(leftovers.slice(0, Math.max(0, maxChips - picked.length))).slice(0, maxChips);
+      const bucketRank = k => {
+        const i = bucketOrder.indexOf(k);
+        return i === -1 ? 99 : i;
+      };
+      displayUrgent.sort((a, b) => {
+        const d = bucketRank(bucketKey(a)) - bucketRank(bucketKey(b));
+        if (d !== 0) return d;
+        const k = bucketKey(a);
+        if (k === "BOOK PROFIT") return (b.PnlRs || 0) - (a.PnlRs || 0);
+        if (k === "PYRAMID") return (b.PnlPct || 0) - (a.PnlPct || 0);
+        return (b.CurrentValue || b.Invested || 0) - (a.CurrentValue || a.Invested || 0);
+      });
+
+      const remainingUrgent = Math.max(0, urgentRows.length - displayUrgent.length);
       const summaryParts = [
         counts.EXIT ? `${counts.EXIT} Exit` : "",
         counts["BOOK PROFIT"] ? `${counts["BOOK PROFIT"]} Book Profit` : "",
@@ -1710,12 +1746,12 @@
         <div class="insights-subsection">
           <div class="insights-subhead">⚡ Action Needed Today (${urgentRows.length}) <span>${summaryParts}</span></div>
           <div class="urgent-list">
-            ${urgentRows.slice(0, 12).map(r => `
-              <div class="urgent-chip" onclick="window.openStockDrawer && window.openStockDrawer('${r.Symbol}')">
+            ${displayUrgent.map(r => `
+              <div class="urgent-chip" onclick="window.openStockDrawer && window.openStockDrawer('${r.Symbol}')" title="${String(r.ExecHint || "").replace(/"/g, "&quot;")}">
                 ${_actionBadge(r.Action)} <strong>${r.Symbol}</strong>
-                <span class="urgent-hint">${r.ExecHint}</span>
               </div>
             `).join("")}
+            ${remainingUrgent > 0 ? `<span class="urgent-hint" style="align-self:center;">+${remainingUrgent} more</span>` : ""}
           </div>
         </div>
       `;
@@ -1954,11 +1990,34 @@
       `;
     }
 
+    // Holdings in the News (72H) strip inside Insights panel
+    let newsSectionHtml = "";
+    let newsSummaryPart = "";
+    const heldNewsList = global.getPortfolioNewsSummary
+      ? global.getPortfolioNewsSummary(activeRows.map(r => r.Symbol))
+      : [];
+    if (heldNewsList.length) {
+      newsSummaryPart = `${heldNewsList.length} in News`;
+      newsSectionHtml = `
+        <div class="insights-subsection holdings-news-row">
+          <span class="holdings-news-label">Holdings in the News</span>
+          <div class="holdings-news-chips">
+            ${heldNewsList.slice(0, 10).map(n => `
+              <div class="urgent-chip" onclick="window.openStockDrawer && window.openStockDrawer('${n.symbol}', { expandNews: true })" title="${String((n.label ? n.label + " — " : "") + (n.headline || "")).replace(/"/g, "&quot;")}">
+                <span class="inline-news-icon ${n.cls}">${n.icon}</span> <strong>${n.symbol}</strong>
+              </div>
+            `).join("")}
+          </div>
+          <a href="#news" class="portfolio-news-link" onclick="event.preventDefault(); window.openPortfolioNews && window.openPortfolioNews()" title="View all Portfolio news"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/></svg><span>News</span></a>
+        </div>
+      `;
+    }
+
     if (insightsEl) {
-      const combinedBody = [urgentSectionHtml, benchSectionHtml, outlookSectionHtml, forensicsSectionHtml].filter(Boolean).join("");
+      const combinedBody = [urgentSectionHtml, newsSectionHtml, benchSectionHtml, outlookSectionHtml, forensicsSectionHtml].filter(Boolean).join("");
       if (combinedBody) {
         const wasOpen = insightsEl.hasAttribute("open");
-        const topSummaryParts = [urgentSummaryPart, benchSummaryPart, forensicsSummaryPart].filter(Boolean).join(" · ");
+        const topSummaryParts = [urgentSummaryPart, newsSummaryPart, benchSummaryPart, forensicsSummaryPart].filter(Boolean).join(" · ");
         insightsEl.style.display = "block";
         const topSecTxt = portfolioCtx.topSector
           ? `${portfolioCtx.topSector.name.replace("Nifty ", "")} <strong class="${portfolioCtx.topSector.pct > 30 ? "negative" : ""}">${portfolioCtx.topSector.pct.toFixed(1)}%</strong> (≤30%)`
@@ -2023,7 +2082,7 @@
         cardsWrap.innerHTML = rows.length ? rows.map(r => `
           <div class="stock-card" onclick="window.openStockDrawer && window.openStockDrawer('${r.Symbol}')">
             <div class="card-top">
-              <div class="card-sym">${r.Symbol} <span class="card-sub" style="margin:0">(${r.Qty} @ ₹${fmtInt(r.AvgBuy)})</span></div>
+              <div class="card-sym">${r.Symbol} ${global.getNewsBadgeHtml ? global.getNewsBadgeHtml(r.Symbol) : ""} <span class="card-sub" style="margin:0">(${r.Qty} @ ₹${fmtInt(r.AvgBuy)})</span></div>
               ${_actionBadge(r.Action)}
             </div>
             <div class="card-metrics" style="margin-top:8px">
@@ -2043,7 +2102,17 @@
     if (cardsWrap) cardsWrap.style.display = "none";
 
     const columns = [
-      { title: "Symbol", field: "Symbol", frozen: true, width: 115 },
+      {
+        title: "Symbol",
+        field: "Symbol",
+        frozen: true,
+        width: 135,
+        formatter: c => {
+          const sym = c.getValue();
+          const nb = global.getNewsBadgeHtml ? ` ${global.getNewsBadgeHtml(sym)}` : "";
+          return `${sym}${nb}`;
+        }
+      },
       { title: "Action", field: "Action", width: 115, formatter: c => _actionBadge(c.getValue()) },
       { title: "Status", field: "Status", width: 145, formatter: c => _statusPill(c.getValue()) },
       { title: "Qty", field: "Qty", width: 70, hozAlign: "right" },

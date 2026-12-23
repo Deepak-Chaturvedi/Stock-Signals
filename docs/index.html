@@ -18,7 +18,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=33" />
+  <link rel="stylesheet" href="style.css?v=49" />
 </head>
 
 <body>
@@ -35,14 +35,15 @@
     </div>
 
     <nav class="nav-tabs" aria-label="Primary Navigation">
-      <button id="tabRecs" class="nav-tab active" onclick="switchView('recommendations')">Picks</button>
-      <button id="tabSignals" class="nav-tab" onclick="switchView('signals')">Signals</button>
-      <button id="tabPortfolio" class="nav-tab" onclick="switchView('portfolio')">Portfolio</button>
+      <button id="tabRecs" class="nav-tab active" onclick="switchView('recommendations')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><span>Picks</span></button>
+      <button id="tabSignals" class="nav-tab" onclick="switchView('signals')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>Signals</span></button>
+      <button id="tabPortfolio" class="nav-tab" onclick="switchView('portfolio')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg><span>Portfolio</span></button>
+      <button id="tabNews" class="nav-tab" onclick="switchView('news')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/></svg><span>News</span></button>
     </nav>
 
     <div class="header-right">
       <div class="search-box">
-        <span class="search-icon">🔍</span>
+        <span class="search-icon"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
         <input id="globalSearchInput" type="search" placeholder="Search symbol…" autocomplete="off" />
       </div>
       <button id="themeToggleBtn" class="icon-btn" title="Toggle Light / Dark Theme" aria-label="Toggle Theme">☀️</button>
@@ -262,6 +263,58 @@
       <div id="portfolioCardsContainer" class="cards-grid" style="display:none;"></div>
     </section>
 
+    <!-- =====================================================
+         VIEW 4: MARKET NEWS & NSE CORPORATE FILINGS
+         ===================================================== -->
+    <section id="newsView" class="view-section" style="display:none;">
+      <div class="toolbar-panel">
+        <div class="control-group">
+          <span class="control-label">Feed</span>
+          <div id="newsScopeSelector" class="pill-group">
+            <button data-nscope="ALL" class="active">All</button>
+            <button data-nscope="RECOMMENDED"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><span>Picks</span></button>
+            <button data-nscope="SIGNALS"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>Signals</span></button>
+            <button data-nscope="PORTFOLIO"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg><span>Portfolio</span></button>
+            <button data-nscope="SMART_MONEY"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg><span>Smart Money</span></button>
+            <button data-nscope="FILINGS"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="22" x2="21" y2="22"/><line x1="6" y1="18" x2="6" y2="11"/><line x1="10" y1="18" x2="10" y2="11"/><line x1="14" y1="18" x2="14" y2="11"/><line x1="18" y1="18" x2="18" y2="11"/><polygon points="12 2 20 7 4 7"/></svg><span>NSE Filings</span></button>
+            <button data-nscope="CATALYSTS"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Catalysts</span></button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Sector</span>
+          <select id="newsSectorSelect" class="news-sector-select" aria-label="Filter news by sector">
+            <option value="ALL">All Sectors</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Range</span>
+          <div id="newsRangeSelector" class="pill-group">
+            <button data-nrange="1">1D</button>
+            <button data-nrange="7" class="active">7D</button>
+            <button data-nrange="30">30D</button>
+            <button data-nrange="ALL">All</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="newsCatalystSubbar" class="quick-filters" style="display:none;">
+        <button data-ncat="ALL" class="active">All</button>
+        <button data-ncat="RESULTS"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span>Results</span></button>
+        <button data-ncat="ORDER"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/></svg><span>Order Win</span></button>
+        <button data-ncat="DIVIDEND"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M14.5 9.5c-.5-1-1.5-1.5-2.5-1.5-1.5 0-2.5.8-2.5 2s1 1.7 2.5 2 2.5.8 2.5 2-1 2-2.5 2c-1.1 0-2.1-.5-2.6-1.5"/><path d="M12 6.5v11"/></svg><span>Div/Split</span></button>
+        <button data-ncat="DEAL"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/></svg><span>Deal/Stake</span></button>
+        <button data-ncat="RISK"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>Risk</span></button>
+      </div>
+
+      <div id="newsTrendingStrip" class="news-trending-strip" style="display:none;"></div>
+      <div id="newsMetaStrip" class="news-meta-strip"></div>
+
+      <div id="newsFeedContainer" class="news-grid"></div>
+      <div id="newsLoadMoreWrap" class="news-load-more-wrap"></div>
+    </section>
+
   </main>
 
   <!-- Clean Footer -->
@@ -289,6 +342,12 @@
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
       </span>
       <span class="m-label">Portfolio</span>
+    </button>
+    <button id="mTabNews" class="mobile-nav-btn" onclick="switchView('news')">
+      <span class="m-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/></svg>
+      </span>
+      <span class="m-label">News</span>
     </button>
     <button class="mobile-nav-btn" onclick="openDisclaimerModal()">
       <span class="m-icon">
@@ -520,10 +579,11 @@
 
   <!-- Scripts -->
   <script src="queries.js?v=11"></script>
-  <script src="db.js?v=6"></script>
-  <script src="portfolio.js?v=28"></script>
-  <script src="script.js?v=13"></script>
-  <script src="recommendations.js?v=57"></script>
+  <script src="db.js?v=9"></script>
+  <script src="portfolio.js?v=36"></script>
+  <script src="script.js?v=15"></script>
+  <script src="news.js?v=17"></script>
+  <script src="recommendations.js?v=68"></script>
 
 </body>
 </html>

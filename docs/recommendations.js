@@ -18,6 +18,7 @@ let cachedLastUpdated = null;
 let cachedPriceMap = {};
 let cachedKiteMap = {};
 let cachedSectors = {};
+let cachedFundamentals = {};
 let drawerCurrentSymbol = null;
 let drawerChartExchange = "BSE";
 let drawerSavedScrollY = 0;
@@ -205,22 +206,32 @@ function closeDisclaimerModal() {
   document.getElementById("disclaimerModal")?.classList.remove("open");
 }
 
+const ACTIVE_TAB_STORAGE_KEY = "stock_signals_active_tab_v1";
+const VALID_VIEWS = new Set(["recommendations", "signals", "portfolio", "news"]);
+
 function switchView(view) {
+  if (!VALID_VIEWS.has(view)) view = "recommendations";
   activeView = view;
+  try {
+    localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, view);
+  } catch {}
   const views = {
     recommendations: document.getElementById("recommendationsView"),
     signals: document.getElementById("signalsView"),
-    portfolio: document.getElementById("portfolioView")
+    portfolio: document.getElementById("portfolioView"),
+    news: document.getElementById("newsView")
   };
   const desktopTabs = {
     recommendations: document.getElementById("tabRecs"),
     signals: document.getElementById("tabSignals"),
-    portfolio: document.getElementById("tabPortfolio")
+    portfolio: document.getElementById("tabPortfolio"),
+    news: document.getElementById("tabNews")
   };
   const mobileTabs = {
     recommendations: document.getElementById("mTabRecs"),
     signals: document.getElementById("mTabSignals"),
-    portfolio: document.getElementById("mTabPortfolio")
+    portfolio: document.getElementById("mTabPortfolio"),
+    news: document.getElementById("mTabNews")
   };
 
   Object.keys(views).forEach(k => {
@@ -229,6 +240,14 @@ function switchView(view) {
     if (mobileTabs[k]) mobileTabs[k].classList.toggle("active", k === view);
   });
 
+  if (view === "news") {
+    if (window.refreshNewsView) window.refreshNewsView();
+  } else if (typeof updateHeaderLastUpdated === "function" && window.StockDB) {
+    const lu =
+      (window.StockDB.getLastUpdatedAtValue && window.StockDB.getLastUpdatedAtValue()) ||
+      (window.StockDB.getLastUpdatedValue && window.StockDB.getLastUpdatedValue());
+    if (lu) updateHeaderLastUpdated(lu);
+  }
   if (view === "recommendations" && dbLoaded) renderRecommendations();
   if (view === "signals" && window.refreshAllSignalsView) window.refreshAllSignalsView();
   if (view === "portfolio" && dbLoaded) renderPortfolioView();
@@ -305,6 +324,7 @@ async function loadRecommendationsFromDB() {
   cachedLastUpdated = core.lastUpdated || null;
   cachedKiteMap = core.kiteTokens || {};
   cachedSectors = core.sectors || {};
+  cachedFundamentals = core.fundamentals || {};
   _renderLastUpdatedPill(core.lastUpdatedAt || core.lastUpdated);
   dbLoaded = true;
 
@@ -313,6 +333,16 @@ async function loadRecommendationsFromDB() {
   renderGuideTables();
   renderRecommendations();
   if (activeView === "portfolio") renderPortfolioView();
+
+  // Warm cached News index silently in background so inline badges & unread dot appear with 0ms render delay
+  const scheduleWarm = () => {
+    if (window.warmNewsIndex) window.warmNewsIndex();
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(scheduleWarm, { timeout: 1500 });
+  } else {
+    setTimeout(scheduleWarm, 600);
+  }
 }
 
 function _getMarketMoodInfo() {
@@ -631,6 +661,7 @@ function renderRecCards(rows, watchlist) {
     const star = isStarred ? "★" : "☆";
     const starCls = isStarred ? "starred" : "";
     const heldTag = r._IsHeld ? `<span class="held-tag">HELD</span>` : "";
+    const newsTag = window.getNewsBadgeHtml ? window.getNewsBadgeHtml(r.Symbol) : "";
     const archTag = Number(r.Archetype_Match) === 1 ? `<span class="archetype-badge" title="Matches Historical Big-Winner Archetype">🎯 Archetype</span>` : "";
     const rankTag = r.Priority_Rank ? `<span class="card-score" style="color:var(--accent)">#${r.Priority_Rank}</span>` : "";
     const retCls = (r["Return %"] ?? 0) >= 0 ? "positive" : "negative";
@@ -643,6 +674,7 @@ function renderRecCards(rows, watchlist) {
             ${rankTag}
             <span>${r.Symbol}</span>
             ${heldTag}
+            ${newsTag}
             ${archTag}
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
@@ -752,14 +784,15 @@ function renderRecommendations() {
       title: "Symbol",
       field: "Symbol",
       frozen: true,
-      width: 140,
+      width: 145,
       formatter: cell => {
         const d = cell.getRow().getData();
         const isStarred = getWatchlist().has(d.Symbol);
         const star = isStarred ? "★" : "☆";
         const starCls = isStarred ? "starred" : "";
         const badge = d._IsHeld ? ' <span class="held-tag">HELD</span>' : "";
-        return `<button class="star-btn ${starCls}" data-sym="${d.Symbol}" onclick="toggleWatchlist('${d.Symbol}', event)">${star}</button>${d.Symbol}${badge}`;
+        const newsBadge = window.getNewsBadgeHtml ? ` ${window.getNewsBadgeHtml(d.Symbol)}` : "";
+        return `<button class="star-btn ${starCls}" data-sym="${d.Symbol}" onclick="toggleWatchlist('${d.Symbol}', event)">${star}</button>${d.Symbol}${badge}${newsBadge}`;
       }
     },
     { title: "Action", field: "_Action", width: 120, formatter: actionBadgeFormatter },
@@ -854,6 +887,7 @@ function renderPortfolioView() {
   }
 }
 
+window.renderRecommendations = renderRecommendations;
 window.refreshPortfolioTab = () => {
   renderPortfolioView();
   if (dbLoaded && activeView === "recommendations") renderRecommendations();
@@ -1004,6 +1038,30 @@ function _getStatusGuidance(rec, p, snap = null) {
     return { cls: "guide-stop", text: "Bearish Death Cross signal — avoid new buys or exit." };
   }
   return { cls: "guide-stop", text: "Weak historical edge — skip this setup." };
+}
+
+function _buildFundHeaderLine(symbol) {
+  const f = cachedFundamentals[symbol];
+  if (!Array.isArray(f)) return "";
+  const [capTier, mcapCr, pe, pb, debtPct] = f;
+  const parts = [];
+  if (capTier) parts.push(String(capTier));
+  if (mcapCr != null && Number(mcapCr) > 0) {
+    const v = Number(mcapCr);
+    if (v >= 100000) parts.push(`₹${(v / 100000).toFixed(1)}L Cr`);
+    else if (v >= 1000) parts.push(`₹${(v / 1000).toFixed(1)}K Cr`);
+    else parts.push(`₹${Math.round(v)} Cr`);
+  }
+  if (pe != null && Number(pe) > 0) {
+    parts.push(`P/E ${Math.round(Number(pe))}`);
+  }
+  if (pb != null && Number(pb) > 0) {
+    parts.push(`P/B ${Number(pb).toFixed(1)}`);
+  }
+  if (debtPct != null && Number(debtPct) >= 0) {
+    parts.push(`Debt ${Math.round(Number(debtPct))}%`);
+  }
+  return parts.length ? `<div class="drawer-sector-line">${parts.join(" · ")}</div>` : "";
 }
 
 function _buildTechnicalHealthHtml(rec) {
@@ -1309,7 +1367,7 @@ function _buildPastSignalsHtml(allSigs, curPrice = null) {
   `;
 }
 
-function openStockDrawer(symbol) {
+function openStockDrawer(symbol, opts = {}) {
   drawerCurrentSymbol = symbol;
   const signalsReady = window.isSignalsLoaded ? window.isSignalsLoaded() : true;
   const rec = cachedRecommendations.find(r => r.Symbol === symbol);
@@ -1326,6 +1384,7 @@ function openStockDrawer(symbol) {
   const watchlist = getWatchlist();
   document.getElementById("drawerSymbol").textContent = symbol;
   const drawerCompanyEl = document.getElementById("drawerCompany");
+  const fundLine = _buildFundHeaderLine(symbol);
   const secPair = cachedSectors[symbol];
   if (secPair && (secPair[0] || secPair[1])) {
     const secLabel = secPair[0] || "";
@@ -1338,9 +1397,9 @@ function openStockDrawer(symbol) {
     if (pulseIdx) {
       parts.push(verdict ? `${pulseIdx} (<span class="${vCls}">${verdict}</span>)` : pulseIdx);
     }
-    drawerCompanyEl.innerHTML = `${company}<div class="drawer-sector-line">${parts.join(" · ")}</div>`;
+    drawerCompanyEl.innerHTML = `${company}<div class="drawer-sector-line">${parts.join(" · ")}</div>${fundLine}`;
   } else {
-    drawerCompanyEl.textContent = company;
+    drawerCompanyEl.innerHTML = `${company}${fundLine}`;
   }
 
   const starBtn = document.getElementById("drawerStarBtn");
@@ -1551,6 +1610,18 @@ function openStockDrawer(symbol) {
     }
   }
 
+  // SECTION 3.5: Recent News & Filings (lazy-loaded from cached web_news.json)
+  const expandNews = Boolean(opts && opts.expandNews);
+  html += `<div id="drawerNewsSlot"></div>`;
+  if (window.StockDB && typeof window.StockDB.loadNews === "function" && window.renderDrawerNewsHtml) {
+    window.StockDB.loadNews().then(payload => {
+      const slot = document.getElementById("drawerNewsSlot");
+      const drawer = document.getElementById("stockDrawer");
+      if (!slot || drawerCurrentSymbol !== symbol || !drawer?.classList.contains("open")) return;
+      slot.innerHTML = window.renderDrawerNewsHtml(symbol, payload && payload.items, expandNews);
+    }).catch(() => {});
+  }
+
   // SECTION 4: Risk Calculator (collapsible)
   const calcEntry = Number(curPrice || (p && p["Signal Price"]) || (snap?.active?.AvgBuy) || 0);
   const calcSl = Number((p && p._StopLoss) || (snap?.active?.StopLoss) || 0);
@@ -1701,6 +1772,14 @@ document.addEventListener("DOMContentLoaded", () => {
   const savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || "dark";
   applyTheme(savedTheme);
 
+  // Restore last active tab on reload
+  try {
+    const savedTab = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
+    if (savedTab && VALID_VIEWS.has(savedTab) && savedTab !== "recommendations") {
+      switchView(savedTab);
+    }
+  } catch {}
+
   document.getElementById("themeToggleBtn")?.addEventListener("click", () => {
     const cur = document.documentElement.getAttribute("data-theme") || "dark";
     applyTheme(cur === "dark" ? "light" : "dark");
@@ -1720,6 +1799,9 @@ document.addEventListener("DOMContentLoaded", () => {
       if (pInput) pInput.value = val;
       window.PortfolioEngine.setSearch(val);
       renderPortfolioView();
+    }
+    if (activeView === "news" && window.refreshNewsView) {
+      window.refreshNewsView();
     }
   });
 
@@ -1810,6 +1892,8 @@ document.addEventListener("DOMContentLoaded", () => {
       window.getSignalsTabulator().download("csv", "stock_signals.csv");
     } else if (activeView === "portfolio" && window.PortfolioEngine && window.PortfolioEngine.getTabulator()) {
       window.PortfolioEngine.getTabulator().download("csv", "my_portfolio_execution.csv");
+    } else if (activeView === "news" && window.exportNewsCSV) {
+      window.exportNewsCSV();
     }
   });
 
