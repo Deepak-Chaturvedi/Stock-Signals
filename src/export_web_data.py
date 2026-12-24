@@ -353,6 +353,99 @@ def _load_fundamentals_map(cur: sqlite3.Cursor) -> dict:
     return out
 
 
+def _load_technicals_map(cur: sqlite3.Cursor) -> dict:
+    """Load compact live technicals + turnover from STOCK_PRICES.
+
+    Format: {SYMBOL: [stage2_int, pct_52wh_1dp, pct_ema20_1dp, ad_ok_int, rsi50_1dp,
+                      vcr_2dp, deliv_0dp, d5_0dp, d20_0dp, d50_0dp, avg_turnover_cr, vol_ratio]}
+    """
+    cols = {
+        r[1] for r in cur.execute("PRAGMA table_info(STOCK_PRICES)").fetchall()
+    }
+    if not cols or "Close" not in cols:
+        return {}
+
+    def _expr(name: str) -> str:
+        return f'"{name}"' if name in cols else "NULL"
+
+    try:
+        rows = cur.execute(
+            f"""
+            SELECT UPPER(SYMBOL),
+                   Close,
+                   {_expr("20ema")},
+                   {_expr("Stage2_Trend")},
+                   {_expr("Pct_From_52WH")},
+                   {_expr("AD_OK")},
+                   {_expr("RSI_50")},
+                   {_expr("VCR_10_50")},
+                   {_expr("Delivery_Pct")},
+                   {_expr("Deliv_EMA5")},
+                   {_expr("Deliv_EMA20")},
+                   {_expr("Deliv_EMA50")},
+                   {_expr("30dv")},
+                   {_expr("7dv")}
+            FROM STOCK_PRICES
+            WHERE SYMBOL IS NOT NULL AND Close IS NOT NULL AND Close > 0
+            """
+        ).fetchall()
+    except sqlite3.Error as exc:
+        print(f"Warning: STOCK_PRICES technicals skipped ({exc})")
+        return {}
+
+    import math
+
+    def _num(v):
+        if v is None:
+            return None
+        try:
+            f = float(v)
+            return f if math.isfinite(f) else None
+        except (TypeError, ValueError):
+            return None
+
+    out = {}
+    for row in rows:
+        sym = row[0]
+        if not sym:
+            continue
+        close = _num(row[1])
+        ema20 = _num(row[2])
+        s2 = _num(row[3])
+        wh = _num(row[4])
+        ad = _num(row[5])
+        rsi50 = _num(row[6])
+        vcr = _num(row[7])
+        deliv = _num(row[8])
+        d5 = _num(row[9])
+        d20 = _num(row[10])
+        d50 = _num(row[11])
+        dv30 = _num(row[12])
+        dv7 = _num(row[13])
+
+        s2_v = int(round(s2)) if s2 is not None else None
+        wh_v = round(wh, 1) if wh is not None else None
+        ema20_pct = round(((close / ema20) - 1.0) * 100.0, 1) if (close and ema20 and ema20 > 0) else None
+        ad_v = int(round(ad)) if ad is not None else None
+        rsi50_v = round(rsi50, 1) if rsi50 is not None else None
+        vcr_v = round(vcr, 2) if vcr is not None else None
+        deliv_v = int(round(deliv)) if deliv is not None else None
+        d5_v = int(round(d5)) if d5 is not None else None
+        d20_v = int(round(d20)) if d20 is not None else None
+        d50_v = int(round(d50)) if d50 is not None else None
+
+        avg_turn_cr = None
+        if close and dv30 is not None and dv30 > 0:
+            raw_cr = (close * dv30) / 1e7
+            avg_turn_cr = round(raw_cr, 2) if raw_cr < 1.0 else round(raw_cr, 1)
+        vol_ratio = round(dv7 / dv30, 2) if (dv7 is not None and dv7 >= 0 and dv30 is not None and dv30 > 0) else None
+
+        arr = [s2_v, wh_v, ema20_pct, ad_v, rsi50_v, vcr_v, deliv_v, d5_v, d20_v, d50_v, avg_turn_cr, vol_ratio]
+        if any(x is not None for x in arr):
+            out[str(sym)] = arr
+    return out
+
+
 def _pack_query(cur: sqlite3.Cursor, sql: str) -> dict:
     try:
         cur.execute(sql)
@@ -477,6 +570,7 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         benchmark_series = _load_benchmark_series(cur)
         sectors_map = _load_sectors_map(cur)
         fundamentals_map = _load_fundamentals_map(cur)
+        technicals_map = _load_technicals_map(cur)
         signals = _pack_query(cur, QUERY_SIGNAL_ACCUMULATION_2025)
     finally:
         conn.close()
@@ -493,6 +587,7 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         "kiteTokens": kite_tokens,
         "sectors": sectors_map,
         "fundamentals": fundamentals_map,
+        "technicals": technicals_map,
         "recommendations": recs,
         "perfSummary": perf_summary,
         "modelAudit": model_audit,

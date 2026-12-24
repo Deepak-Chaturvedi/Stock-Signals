@@ -19,6 +19,7 @@ let cachedPriceMap = {};
 let cachedKiteMap = {};
 let cachedSectors = {};
 let cachedFundamentals = {};
+let cachedTechnicals = {};
 let drawerCurrentSymbol = null;
 let drawerChartExchange = "BSE";
 let drawerSavedScrollY = 0;
@@ -327,6 +328,7 @@ async function loadRecommendationsFromDB() {
   cachedKiteMap = core.kiteTokens || {};
   cachedSectors = core.sectors || {};
   cachedFundamentals = core.fundamentals || {};
+  cachedTechnicals = core.technicals || {};
   _renderLastUpdatedPill(core.lastUpdatedAt || core.lastUpdated);
   dbLoaded = true;
 
@@ -1123,46 +1125,115 @@ function _buildFundHeaderLine(symbol) {
   return parts.length ? `<div class="drawer-sector-line">${parts.join(" · ")}</div>` : "";
 }
 
-function _buildTechnicalHealthHtml(rec) {
+function _getTechnicalSnapshot(symbol) {
+  const arr = cachedTechnicals[symbol];
+  if (!Array.isArray(arr)) return null;
+  const [
+    Stage2_Trend,
+    Pct_From_52WH,
+    Pct_Above_EMA20,
+    AD_Trend_Up,
+    Live_RSI50,
+    VCR_10_50,
+    Delivery_Pct,
+    Deliv_EMA5,
+    Deliv_EMA20,
+    Deliv_EMA50,
+    Avg_Turnover_Cr,
+    Vol_Ratio_7d_30d
+  ] = arr;
+  return {
+    Stage2_Trend,
+    Pct_From_52WH,
+    Pct_Above_EMA20,
+    AD_Trend_Up,
+    Live_RSI50,
+    VCR_10_50,
+    Delivery_Pct,
+    Deliv_EMA5,
+    Deliv_EMA20,
+    Deliv_EMA50,
+    Avg_Turnover_Cr,
+    Vol_Ratio_7d_30d
+  };
+}
+
+function _formatTurnoverInfo(turnoverCr, volRatio) {
+  if (turnoverCr === null || turnoverCr === undefined || Number(turnoverCr) <= 0) return null;
+  const v = Number(turnoverCr);
+  let valStr = "";
+  if (v >= 1000) valStr = `₹${(v / 1000).toFixed(1)}K Cr/d`;
+  else if (v >= 10) valStr = `₹${Math.round(v)} Cr/d`;
+  else if (v >= 1) valStr = `₹${v.toFixed(1)} Cr/d`;
+  else valStr = `₹${v.toFixed(2)} Cr/d`;
+  const tag = v >= 10 ? "Liquid" : (v >= 2 ? "Moderate" : "Thin");
+  const cls = v >= 10 ? "positive" : (v < 2 ? "amber-txt" : "");
+  let subStr = "";
+  if (volRatio !== null && volRatio !== undefined && Number.isFinite(Number(volRatio))) {
+    const r = Number(volRatio);
+    const arrow = r >= 1.2 ? " ↑" : (r <= 0.8 ? " ↓" : "");
+    subStr = `7d/30d ${r.toFixed(2)}×${arrow}`;
+  }
+  return { valStr, tag, cls, subStr };
+}
+
+function _buildTechnicalHealthHtml(rec, symbol = null, isLiveOnly = false) {
+  const sym = symbol || (rec && rec.Symbol) || null;
+  const tech = sym ? _getTechnicalSnapshot(sym) : null;
+  const pick = (field) => {
+    if (rec && rec[field] !== null && rec[field] !== undefined) return rec[field];
+    if (tech && tech[field] !== null && tech[field] !== undefined) return tech[field];
+    return null;
+  };
   const cells = [];
 
-  if (rec.Stage2_Trend !== null && rec.Stage2_Trend !== undefined) {
-    const ok = Number(rec.Stage2_Trend) === 1;
+  const s2Val = pick("Stage2_Trend");
+  if (s2Val !== null) {
+    const ok = Number(s2Val) === 1;
     cells.push(`<div class="tech-cell"><div class="tech-cell-label">Stage-2 Trend</div><div class="tech-cell-val ${ok ? "positive" : "negative"}">${ok ? "Uptrend ✓" : "Not Stage-2 ✗"}</div></div>`);
   }
-  if (rec.Pct_From_52WH !== null && rec.Pct_From_52WH !== undefined) {
-    const v = Number(rec.Pct_From_52WH);
+  const whVal = pick("Pct_From_52WH");
+  if (whVal !== null) {
+    const v = Number(whVal);
     const cls = v >= -10 ? "positive" : (v < -25 ? "negative" : "");
     const tag = v >= -10 ? "Leader" : (v < -25 ? "Laggard" : "Mid");
     cells.push(`<div class="tech-cell"><div class="tech-cell-label">vs 52W High</div><div class="tech-cell-val ${cls}">${fmtPct(v, true)} · ${tag}</div></div>`);
   }
-  if (rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined) {
-    const e = Number(rec.Pct_Above_EMA20);
+  const e20Val = pick("Pct_Above_EMA20");
+  if (e20Val !== null) {
+    const e = Number(e20Val);
     const cls = e >= -2 && e <= 8 ? "positive" : (e > 8 ? "amber-txt" : "negative");
     const tag = e > 8 ? "Stretched" : (e < -2 ? "Below" : "Tight");
     cells.push(`<div class="tech-cell"><div class="tech-cell-label">vs 20 EMA</div><div class="tech-cell-val ${cls}">${fmtPct(e, true)} · ${tag}</div></div>`);
   }
-  if (rec.AD_Trend_Up !== null && rec.AD_Trend_Up !== undefined) {
-    const up = Number(rec.AD_Trend_Up) === 1;
+  const adVal = pick("AD_Trend_Up");
+  if (adVal !== null) {
+    const up = Number(adVal) === 1;
     cells.push(`<div class="tech-cell"><div class="tech-cell-label">A/D Flow</div><div class="tech-cell-val ${up ? "positive" : "negative"}">${up ? "Accumulating ↑" : "Distributing ↓"}</div></div>`);
   }
-  if (rec.Live_RSI50 !== null && rec.Live_RSI50 !== undefined) {
-    const r50 = Number(rec.Live_RSI50);
+  const r50Val = pick("Live_RSI50");
+  if (r50Val !== null) {
+    const r50 = Number(r50Val);
     const bull = r50 >= 50;
     cells.push(`<div class="tech-cell"><div class="tech-cell-label">Wilder RSI 50</div><div class="tech-cell-val ${bull ? "positive" : "negative"}">${r50.toFixed(1)} · ${bull ? "Bullish" : "Weak"}</div></div>`);
   }
-  if (rec.VCR_10_50 !== null && rec.VCR_10_50 !== undefined) {
-    const vcr = Number(rec.VCR_10_50);
+  const vcrVal = pick("VCR_10_50");
+  if (vcrVal !== null) {
+    const vcr = Number(vcrVal);
     const cls = vcr <= 0.85 ? "positive" : (vcr > 1.1 ? "amber-txt" : "");
     const tag = vcr <= 0.85 ? "Tight" : (vcr > 1.1 ? "Loose" : "Normal");
     cells.push(`<div class="tech-cell"><div class="tech-cell-label">Base VCR (10/50)</div><div class="tech-cell-val ${cls}">${vcr.toFixed(2)} · ${tag}</div></div>`);
   }
-  if (rec.Delivery_Pct !== null && rec.Delivery_Pct !== undefined) {
-    const dToday = Number(rec.Delivery_Pct);
-    const d5 = rec.Deliv_EMA5 !== null && rec.Deliv_EMA5 !== undefined ? Number(rec.Deliv_EMA5) : null;
-    const d20 = rec.Deliv_EMA20 !== null && rec.Deliv_EMA20 !== undefined ? Number(rec.Deliv_EMA20) : null;
-    const d50 = rec.Deliv_EMA50 !== null && rec.Deliv_EMA50 !== undefined ? Number(rec.Deliv_EMA50) : null;
-    const retNum = rec["Return %"] !== null && rec["Return %"] !== undefined ? Number(rec["Return %"]) : 0;
+  const delivVal = pick("Delivery_Pct");
+  if (delivVal !== null) {
+    const dToday = Number(delivVal);
+    const d5Raw = pick("Deliv_EMA5");
+    const d20Raw = pick("Deliv_EMA20");
+    const d50Raw = pick("Deliv_EMA50");
+    const d5 = d5Raw !== null ? Number(d5Raw) : null;
+    const d20 = d20Raw !== null ? Number(d20Raw) : null;
+    const d50 = d50Raw !== null ? Number(d50Raw) : null;
+    const retNum = rec && rec["Return %"] !== null && rec["Return %"] !== undefined ? Number(rec["Return %"]) : 0;
     const rising = d5 !== null && d50 !== null && d5 >= d50 * 1.05;
     const fading = d5 !== null && d50 !== null && d5 < d50 * 0.95;
     let tag = "Steady";
@@ -1180,28 +1251,38 @@ function _buildTechnicalHealthHtml(rec) {
     const subLine = emaParts.length ? `<div class="tech-cell-sub">${emaParts.join(" · ")}</div>` : "";
     cells.push(`<div class="tech-cell"><div class="tech-cell-label">Delivery %</div><div class="tech-cell-val ${cls}">${dToday.toFixed(0)}% · ${tag}</div>${subLine}</div>`);
   }
+  const tInfo = tech ? _formatTurnoverInfo(tech.Avg_Turnover_Cr, tech.Vol_Ratio_7d_30d) : null;
+  if (tInfo) {
+    const subLine = tInfo.subStr ? `<div class="tech-cell-sub">${tInfo.subStr}</div>` : "";
+    cells.push(`<div class="tech-cell"><div class="tech-cell-label">Avg Turnover</div><div class="tech-cell-val ${tInfo.cls}">${tInfo.valStr} · ${tInfo.tag}</div>${subLine}</div>`);
+  }
 
   if (!cells.length) return "";
 
-  const s2Ok = Number(rec.Stage2_Trend) === 1;
-  const whOk = rec.Pct_From_52WH !== null && rec.Pct_From_52WH !== undefined && Number(rec.Pct_From_52WH) >= -15;
-  const e20Ok = rec.Pct_Above_EMA20 !== null && rec.Pct_Above_EMA20 !== undefined && Number(rec.Pct_Above_EMA20) >= -2 && Number(rec.Pct_Above_EMA20) <= 8;
-  const ageOk = rec.Days_Since_Signal !== null && rec.Days_Since_Signal !== undefined && Number(rec.Days_Since_Signal) <= 45;
-  const passCnt = [s2Ok, whOk, e20Ok, ageOk].filter(Boolean).length;
-  const missing = [];
-  if (!s2Ok) missing.push("Stage-2 ✓");
-  if (!whOk) missing.push("within 15% of 52WH");
-  if (!e20Ok) missing.push("-2%..+8% vs 20EMA");
-  if (!ageOk) missing.push("signal ≤45d");
+  let bottomRow = "";
+  if (isLiveOnly || !rec) {
+    bottomRow = `<div class="arch-check-row" style="color:var(--text-secondary);">Live Technical Health · no active signal in last 12M</div>`;
+  } else {
+    const s2Ok = Number(s2Val) === 1;
+    const whOk = whVal !== null && Number(whVal) >= -15;
+    const e20Ok = e20Val !== null && Number(e20Val) >= -2 && Number(e20Val) <= 8;
+    const ageOk = rec.Days_Since_Signal !== null && rec.Days_Since_Signal !== undefined && Number(rec.Days_Since_Signal) <= 45;
+    const passCnt = [s2Ok, whOk, e20Ok, ageOk].filter(Boolean).length;
+    const missing = [];
+    if (!s2Ok) missing.push("Stage-2 ✓");
+    if (!whOk) missing.push("within 15% of 52WH");
+    if (!e20Ok) missing.push("-2%..+8% vs 20EMA");
+    if (!ageOk) missing.push("signal ≤45d");
 
-  const archRow = Number(rec.Archetype_Match) === 1
-    ? `<div class="arch-check-row"><span class="archetype-badge">🎯 Big-Winner Archetype (4/4 criteria met)</span></div>`
-    : `<div class="arch-check-row" style="color:var(--text-secondary);">Archetype check: <strong>${passCnt}/4</strong> — needs: ${missing.join(", ")}</div>`;
+    bottomRow = Number(rec.Archetype_Match) === 1
+      ? `<div class="arch-check-row"><span class="archetype-badge">🎯 Big-Winner Archetype (4/4 criteria met)</span></div>`
+      : `<div class="arch-check-row" style="color:var(--text-secondary);">Archetype check: <strong>${passCnt}/4</strong> — needs: ${missing.join(", ")}</div>`;
+  }
 
   return `
     <div class="tech-health-box">
       <div class="tech-health-grid">${cells.join("")}</div>
-      ${archRow}
+      ${bottomRow}
     </div>
   `;
 }
@@ -1265,6 +1346,14 @@ function quickAddFromDrawer(symbol, btn) {
 
 async function generateStockReport(symbol) {
   if (window.ensureSignalsLoaded) await window.ensureSignalsLoaded();
+  let newsItems = [];
+  if (window.StockDB && typeof window.StockDB.loadNews === "function") {
+    try {
+      const payload = await window.StockDB.loadNews();
+      newsItems = Array.isArray(payload && payload.items) ? payload.items : [];
+    } catch {}
+  }
+
   const rec = cachedRecommendations.find(r => r.Symbol === symbol);
   const allSigs = (window.getAllSignalsRows ? window.getAllSignalsRows() : []).filter(r => r.Symbol === symbol);
   const snap = window.PortfolioEngine
@@ -1277,7 +1366,39 @@ async function generateStockReport(symbol) {
   const company = (rec && rec["Company Name"]) || (allSigs[0] && allSigs[0]["Company Name"]) || symbol;
   const todayStr = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 
-  let planHtml = "<p>No active recommendation in the last 12 months. Portfolio rules use standard defaults (-10% SL / +20% T1 for Swing, -15% SL / +30% T1 for LT).</p>";
+  // Header metadata: Sector + Market Pulse verdict + Fundamentals
+  const secPair = cachedSectors[symbol];
+  const secParts = [];
+  if (secPair && (secPair[0] || secPair[1])) {
+    if (secPair[0]) secParts.push(secPair[0]);
+    if (secPair[1]) {
+      const pulseEntry = (cachedMarketPulse || []).find(m => m.Index_Name === secPair[1]);
+      const verdict = pulseEntry && pulseEntry.Verdict ? pulseEntry.Verdict : "";
+      secParts.push(verdict ? `${secPair[1]} (${verdict})` : secPair[1]);
+    }
+  }
+  const f = cachedFundamentals[symbol];
+  const fundParts = [];
+  if (Array.isArray(f)) {
+    const [capTier, mcapCr, pe, pb, debtPct] = f;
+    if (capTier) fundParts.push(String(capTier));
+    if (mcapCr != null && Number(mcapCr) > 0) {
+      const v = Number(mcapCr);
+      if (v >= 100000) fundParts.push(`₹${(v / 100000).toFixed(1)}L Cr`);
+      else if (v >= 1000) fundParts.push(`₹${(v / 1000).toFixed(1)}K Cr`);
+      else fundParts.push(`₹${Math.round(v)} Cr`);
+    }
+    if (pe != null && Number(pe) > 0) fundParts.push(`P/E ${Math.round(Number(pe))}`);
+    if (pb != null && Number(pb) > 0) fundParts.push(`P/B ${Number(pb).toFixed(1)}`);
+    if (debtPct != null && Number(debtPct) >= 0) fundParts.push(`Debt ${Math.round(Number(debtPct))}%`);
+  }
+  const metaLinesHtml = [
+    secParts.length ? `<div class="sub-meta">${secParts.join(" · ")}</div>` : "",
+    fundParts.length ? `<div class="sub-meta">${fundParts.join(" · ")}</div>` : ""
+  ].join("");
+
+  let planHtml = "<p>No active signal in the last 12 months.</p>";
+  let techHtml = "";
   let horizonHtml = "";
   let portfolioHtml = "";
   let sizingHtml = "";
@@ -1296,6 +1417,102 @@ async function generateStockReport(symbol) {
       </table>
     `;
 
+    // Technical Health & Archetype check (synced with drawer)
+    const techSnap = _getTechnicalSnapshot(symbol);
+    const pickTech = (field) => {
+      if (rec[field] !== null && rec[field] !== undefined) return rec[field];
+      if (techSnap && techSnap[field] !== null && techSnap[field] !== undefined) return techSnap[field];
+      return null;
+    };
+    const techPairs = [];
+    const s2v = pickTech("Stage2_Trend");
+    if (s2v !== null) techPairs.push(["Stage-2 Trend", Number(s2v) === 1 ? "Uptrend ✓" : "Not Stage-2 ✗"]);
+    const whv = pickTech("Pct_From_52WH");
+    if (whv !== null) {
+      const v = Number(whv);
+      const tag = v >= -10 ? "Leader" : (v < -25 ? "Laggard" : "Mid");
+      techPairs.push(["vs 52W High", `${fmtPct(v, true)} · ${tag}`]);
+    }
+    const e20v = pickTech("Pct_Above_EMA20");
+    if (e20v !== null) {
+      const e = Number(e20v);
+      const tag = e > 8 ? "Stretched" : (e < -2 ? "Below" : "Tight");
+      techPairs.push(["vs 20 EMA", `${fmtPct(e, true)} · ${tag}`]);
+    }
+    const adv = pickTech("AD_Trend_Up");
+    if (adv !== null) techPairs.push(["A/D Flow", Number(adv) === 1 ? "Accumulating ↑" : "Distributing ↓"]);
+    const r50v = pickTech("Live_RSI50");
+    if (r50v !== null) {
+      const r50 = Number(r50v);
+      techPairs.push(["Wilder RSI 50", `${r50.toFixed(1)} · ${r50 >= 50 ? "Bullish" : "Weak"}`]);
+    }
+    const vcrv = pickTech("VCR_10_50");
+    if (vcrv !== null) {
+      const vcr = Number(vcrv);
+      const tag = vcr <= 0.85 ? "Tight" : (vcr > 1.1 ? "Loose" : "Normal");
+      techPairs.push(["Base VCR (10/50)", `${vcr.toFixed(2)} · ${tag}`]);
+    }
+    const delivv = pickTech("Delivery_Pct");
+    if (delivv !== null) {
+      const dToday = Number(delivv);
+      const d5r = pickTech("Deliv_EMA5");
+      const d20r = pickTech("Deliv_EMA20");
+      const d50r = pickTech("Deliv_EMA50");
+      const d5 = d5r !== null ? Number(d5r) : null;
+      const d20 = d20r !== null ? Number(d20r) : null;
+      const d50 = d50r !== null ? Number(d50r) : null;
+      const retNum = rec["Return %"] !== null && rec["Return %"] !== undefined ? Number(rec["Return %"]) : 0;
+      const rising = d5 !== null && d50 !== null && d5 >= d50 * 1.05;
+      const fading = d5 !== null && d50 !== null && d5 < d50 * 0.95;
+      let tag = "Steady";
+      if (d20 !== null && d20 < 30) tag = "Low Churn";
+      else if (((d20 !== null && d20 >= 45) || dToday >= 50) && retNum < -2) tag = "Dist?";
+      else if (d20 !== null && d20 >= 45 && rising) tag = "Strong ↑";
+      else if (d20 !== null && d20 >= 45) tag = "Strong";
+      else if (rising) tag = "Rising ↑";
+      else if (fading) tag = "Fading ↓";
+      const emaParts = [];
+      if (d5 !== null) emaParts.push(`5d ${d5.toFixed(0)}%`);
+      if (d20 !== null) emaParts.push(`20d ${d20.toFixed(0)}%`);
+      if (d50 !== null) emaParts.push(`50d ${d50.toFixed(0)}%`);
+      techPairs.push(["Delivery %", `${dToday.toFixed(0)}% · ${tag}${emaParts.length ? ` (${emaParts.join(" · ")})` : ""}`]);
+    }
+    const tInfo = techSnap ? _formatTurnoverInfo(techSnap.Avg_Turnover_Cr, techSnap.Vol_Ratio_7d_30d) : null;
+    if (tInfo) {
+      techPairs.push(["Avg Turnover", `${tInfo.valStr} · ${tInfo.tag}${tInfo.subStr ? ` (${tInfo.subStr})` : ""}`]);
+    }
+    const s2Ok = Number(s2v) === 1;
+    const whOk = whv !== null && Number(whv) >= -15;
+    const e20Ok = e20v !== null && Number(e20v) >= -2 && Number(e20v) <= 8;
+    const ageOk = rec.Days_Since_Signal !== null && rec.Days_Since_Signal !== undefined && Number(rec.Days_Since_Signal) <= 45;
+    const passCnt = [s2Ok, whOk, e20Ok, ageOk].filter(Boolean).length;
+    const missing = [];
+    if (!s2Ok) missing.push("Stage-2 ✓");
+    if (!whOk) missing.push("within 15% of 52WH");
+    if (!e20Ok) missing.push("-2%..+8% vs 20EMA");
+    if (!ageOk) missing.push("signal ≤45d");
+    const archText = Number(rec.Archetype_Match) === 1
+      ? "🎯 Big-Winner Archetype (4/4 criteria met)"
+      : `Archetype check: ${passCnt}/4 — needs: ${missing.join(", ")}`;
+    const flagsLine = [
+      rec.Sequence_Tag ? `Sequence: ${rec.Sequence_Tag}` : "",
+      Number(rec.Climax_Warning) === 1 ? "⚠️ Climax Reversal Warning" : ""
+    ].filter(Boolean).join(" · ");
+
+    if (techPairs.length) {
+      const rows = [];
+      for (let i = 0; i < techPairs.length; i += 2) {
+        const a = techPairs[i];
+        const b = techPairs[i + 1];
+        rows.push(`<tr><th>${a[0]}</th><td>${a[1]}</td>${b ? `<th>${b[0]}</th><td>${b[1]}</td>` : "<th></th><td></td>"}</tr>`);
+      }
+      techHtml = `
+        <h3>Technical Health</h3>
+        <table>${rows.join("")}</table>
+        <p style="margin:4px 0 8px;"><strong>${archText}</strong>${flagsLine ? ` &nbsp;|&nbsp; ${flagsLine}` : ""}</p>
+      `;
+    }
+
     horizonHtml = `
       <h3>Multi-Horizon Comparison</h3>
       <table>
@@ -1308,6 +1525,57 @@ async function generateStockReport(symbol) {
         </tbody>
       </table>
     `;
+  } else {
+    const techSnap = _getTechnicalSnapshot(symbol);
+    if (techSnap) {
+      const techPairs = [];
+      if (techSnap.Stage2_Trend !== null && techSnap.Stage2_Trend !== undefined) {
+        techPairs.push(["Stage-2 Trend", Number(techSnap.Stage2_Trend) === 1 ? "Uptrend ✓" : "Not Stage-2 ✗"]);
+      }
+      if (techSnap.Pct_From_52WH !== null && techSnap.Pct_From_52WH !== undefined) {
+        const v = Number(techSnap.Pct_From_52WH);
+        const tag = v >= -10 ? "Leader" : (v < -25 ? "Laggard" : "Mid");
+        techPairs.push(["vs 52W High", `${fmtPct(v, true)} · ${tag}`]);
+      }
+      if (techSnap.Pct_Above_EMA20 !== null && techSnap.Pct_Above_EMA20 !== undefined) {
+        const e = Number(techSnap.Pct_Above_EMA20);
+        const tag = e > 8 ? "Stretched" : (e < -2 ? "Below" : "Tight");
+        techPairs.push(["vs 20 EMA", `${fmtPct(e, true)} · ${tag}`]);
+      }
+      if (techSnap.AD_Trend_Up !== null && techSnap.AD_Trend_Up !== undefined) {
+        techPairs.push(["A/D Flow", Number(techSnap.AD_Trend_Up) === 1 ? "Accumulating ↑" : "Distributing ↓"]);
+      }
+      if (techSnap.Live_RSI50 !== null && techSnap.Live_RSI50 !== undefined) {
+        const r50 = Number(techSnap.Live_RSI50);
+        techPairs.push(["Wilder RSI 50", `${r50.toFixed(1)} · ${r50 >= 50 ? "Bullish" : "Weak"}`]);
+      }
+      if (techSnap.VCR_10_50 !== null && techSnap.VCR_10_50 !== undefined) {
+        const vcr = Number(techSnap.VCR_10_50);
+        const tag = vcr <= 0.85 ? "Tight" : (vcr > 1.1 ? "Loose" : "Normal");
+        techPairs.push(["Base VCR (10/50)", `${vcr.toFixed(2)} · ${tag}`]);
+      }
+      if (techSnap.Delivery_Pct !== null && techSnap.Delivery_Pct !== undefined) {
+        const dToday = Number(techSnap.Delivery_Pct);
+        const emaParts = [];
+        if (techSnap.Deliv_EMA5 !== null && techSnap.Deliv_EMA5 !== undefined) emaParts.push(`5d ${Number(techSnap.Deliv_EMA5).toFixed(0)}%`);
+        if (techSnap.Deliv_EMA20 !== null && techSnap.Deliv_EMA20 !== undefined) emaParts.push(`20d ${Number(techSnap.Deliv_EMA20).toFixed(0)}%`);
+        if (techSnap.Deliv_EMA50 !== null && techSnap.Deliv_EMA50 !== undefined) emaParts.push(`50d ${Number(techSnap.Deliv_EMA50).toFixed(0)}%`);
+        techPairs.push(["Delivery %", `${dToday.toFixed(0)}%${emaParts.length ? ` (${emaParts.join(" · ")})` : ""}`]);
+      }
+      const tInfo = _formatTurnoverInfo(techSnap.Avg_Turnover_Cr, techSnap.Vol_Ratio_7d_30d);
+      if (tInfo) {
+        techPairs.push(["Avg Turnover", `${tInfo.valStr} · ${tInfo.tag}${tInfo.subStr ? ` (${tInfo.subStr})` : ""}`]);
+      }
+      if (techPairs.length) {
+        const rows = [];
+        for (let i = 0; i < techPairs.length; i += 2) {
+          const a = techPairs[i];
+          const b = techPairs[i + 1];
+          rows.push(`<tr><th>${a[0]}</th><td>${a[1]}</td>${b ? `<th>${b[0]}</th><td>${b[1]}</td>` : "<th></th><td></td>"}</tr>`);
+        }
+        techHtml = `<h3>Technical Health (Live)</h3><table>${rows.join("")}</table>`;
+      }
+    }
   }
 
   if (snap && snap.hasPosition) {
@@ -1338,21 +1606,35 @@ async function generateStockReport(symbol) {
   const calcEntry = Number(curPrice || (pForCalc && pForCalc["Signal Price"]) || (snap?.active?.AvgBuy) || 0);
   const calcSl = Number((pForCalc && pForCalc._StopLoss) || (snap?.active?.StopLoss) || 0);
   const calcT1 = Number((pForCalc && pForCalc._Target1) || (snap?.active?.Target1) || 0);
+  const calcTrail = pForCalc ? pForCalc._TrailPct : 15;
 
   if (calcEntry > 0 && calcSl > 0 && calcEntry > calcSl) {
     const capRaw = String(document.getElementById("calcCapital")?.value || String(snap?.capital || 5000000)).replace(/[^0-9.]/g, "");
-    const lossRaw = String(document.getElementById("calcMaxLoss")?.value || "5000").replace(/[^0-9.]/g, "");
     const cap = Math.max(10000, parseFloat(capRaw) || 5000000);
-    const maxLossRs = Math.max(100, parseFloat(lossRaw) || 5000);
+    const isHighConv = Boolean((pForCalc && pForCalc._Action === "STRONG BUY") || (rec && Number(rec.Archetype_Match) === 1));
+    const pilotPct = isHighConv ? 5.0 : 3.0;
+    const slFrac = Math.max(0.05, (calcEntry - calcSl) / calcEntry);
+    const defaultMaxLoss = Math.round(cap * (pilotPct / 100) * slFrac);
+    const lossRaw = String(document.getElementById("calcMaxLoss")?.value || String(defaultMaxLoss)).replace(/[^0-9.]/g, "");
+    const maxLossRs = Math.max(100, parseFloat(lossRaw) || defaultMaxLoss);
     const heldVal = snap?.active ? snap.active.CurrentValue : 0;
+    const pyrAddRs = cap * 0.025;
+    const hardCapRs = cap * 0.08;
     const qtyByRisk = Math.floor(maxLossRs / Math.max(0.01, calcEntry - calcSl));
-    const qtyByCap = Math.floor(Math.max(0, cap * 0.12 - heldVal) / calcEntry);
-    const qty = Math.max(0, heldVal > 0 ? Math.min(qtyByRisk, qtyByCap) : (qtyByCap > 0 ? Math.min(qtyByRisk, qtyByCap) : qtyByRisk));
-    const survival = Math.floor((cap * 0.10) / maxLossRs);
+    const qtyByCap = Math.floor(Math.max(0, hardCapRs - heldVal) / calcEntry);
+    const qty = Math.max(0, Math.min(qtyByRisk, qtyByCap));
+    const survival = Math.floor((cap * 0.14) / maxLossRs);
+    const capped = qtyByCap >= 0 && qtyByCap < qtyByRisk;
+    const planLine = calcT1 > calcEntry
+      ? (heldVal > 0
+        ? `Add-on Plan: Held <strong>${_fmtRs(heldVal)}</strong> &rarr; Add +2.5% (<strong>${_fmtRs(pyrAddRs)}</strong>) at +6% / +14% (max 8% / <strong>${_fmtRs(hardCapRs)}</strong>, &le;4 core winners) &rarr; Book 40% at T1 (<strong>${_fmtRs(calcT1)}</strong>) &amp; Trail ${fmtPct(calcTrail)}.`
+        : `Plan: ${pilotPct.toFixed(0)}% Pilot (<strong>${_fmtRs(qty * calcEntry)}</strong>) &rarr; Pyramid #1 (+2.5% / <strong>${_fmtRs(pyrAddRs)}</strong>) at +6% (<strong>${_fmtRs(calcEntry * 1.06)}</strong>) &rarr; Pyramid #2 (+2.5%) at +14% (max 8% / <strong>${_fmtRs(hardCapRs)}</strong>, &le;4 core winners) &rarr; Book 40% at T1 (<strong>${_fmtRs(calcT1)}</strong>) &amp; Trail ${fmtPct(calcTrail)}.`)
+      : "";
 
     sizingHtml = `
-      <h3>Risk Calculator (Capital ${_fmtRs(cap)} • Max Loss ${_fmtRs(maxLossRs)}/trade)</h3>
-      <p>Suggested Qty: <strong>${qty} shares</strong> • Investment: <strong>${_fmtRs(qty * calcEntry)}</strong> (${((qty * calcEntry / cap) * 100).toFixed(1)}% of cap) • Max Loss at SL: <strong>-${_fmtRs(qty * (calcEntry - calcSl))}</strong> • Profit at T1: <strong>+${_fmtRs(qty * Math.max(0, calcT1 - calcEntry))}</strong> • Survival Cushion: <strong>${survival} consecutive full SLs</strong> before -10% drawdown.</p>
+      <h3>Risk Calculator (Capital ${_fmtRs(cap)} • ${pilotPct.toFixed(0)}% Pilot • Cap 8% • Max Loss ${_fmtRs(maxLossRs)}/trade)</h3>
+      <p>Suggested Qty: <strong>${qty} shares</strong> • Investment: <strong>${_fmtRs(qty * calcEntry)}</strong> (${((qty * calcEntry / cap) * 100).toFixed(1)}% of cap${capped ? ", capped at 8%" : ""}) • Max Loss at SL: <strong>-${_fmtRs(qty * (calcEntry - calcSl))}</strong> • Profit at T1: <strong>+${_fmtRs(qty * Math.max(0, calcT1 - calcEntry))}</strong> • Survival Cushion: <strong>${survival} consecutive full SLs</strong> before -14% drawdown.</p>
+      ${planLine ? `<p style="font-size:12px;color:#334155;">${planLine}</p>` : ""}
     `;
   }
 
@@ -1368,13 +1650,31 @@ async function generateStockReport(symbol) {
     </table>
   ` : "";
 
+  const matchedNews = newsItems
+    .filter(it => Array.isArray(it.syms) && it.syms.includes(symbol))
+    .slice(0, 5);
+  const newsHtml = matchedNews.length ? `
+    <h3>Recent News &amp; Filings (${matchedNews.length})</h3>
+    <table>
+      <thead><tr><th>Source</th><th>Published</th><th>Headline</th></tr></thead>
+      <tbody>
+        ${matchedNews.map(it => {
+          const dtStr = it.p ? new Date(it.p).toLocaleDateString("en-IN", { day: "2-digit", month: "short" }) : "-";
+          const cats = Array.isArray(it.cat) && it.cat.length ? ` [${it.cat.join(", ")}]` : "";
+          return `<tr><td>${it.s || (it.k === "filing" ? "NSE Filing" : "News")}</td><td>${dtStr}</td><td>${it.t || ""}${cats}</td></tr>`;
+        }).join("")}
+      </tbody>
+    </table>
+  ` : "";
+
   const win = window.open("", "_blank");
   if (!win) return;
   win.document.write(`<!DOCTYPE html><html><head><title>${symbol} — StockSignals Report</title>
     <style>
       body { font-family: system-ui, -apple-system, sans-serif; color: #111; max-width: 820px; margin: 24px auto; padding: 0 16px; font-size: 13px; }
-      .top { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 16px; }
+      .top { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 16px; }
       h1 { margin: 0; font-size: 22px; }
+      .sub-meta { font-size: 11.5px; color: #475569; margin-top: 2px; }
       h3 { margin: 18px 0 8px; font-size: 14px; text-transform: uppercase; color: #334155; }
       table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
       th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
@@ -1384,14 +1684,16 @@ async function generateStockReport(symbol) {
       @media print { .print-btn { display: none; } }
     </style></head><body>
     <div class="top">
-      <div><h1>${symbol} — ${company}</h1><div>Generated: ${todayStr}</div></div>
+      <div><h1>${symbol} — ${company}</h1>${metaLinesHtml}<div class="sub-meta">Generated: ${todayStr}</div></div>
       <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
     </div>
     <h3>Recommendation</h3>
     ${planHtml}
+    ${techHtml}
     ${horizonHtml}
     ${portfolioHtml}
     ${histHtml}
+    ${newsHtml}
     ${sizingHtml}
     <div class="disc">Educational &amp; research use only. Not SEBI-registered investment advice. Verify prices and liquidity before placing orders.</div>
   </body></html>`);
@@ -1520,7 +1822,7 @@ function openStockDrawer(symbol, opts = {}) {
             ${Number(rec.Climax_Warning) === 1 ? `<span class="climax-badge">⚠️ Climax Reversal Warning</span>` : ""}
           </div>
         ` : ""}
-        ${_buildTechnicalHealthHtml(rec)}
+        ${_buildTechnicalHealthHtml(rec, symbol, false)}
         <details style="margin-top:8px;"${horizonsOpenAttr}>
           <summary style="cursor:pointer;font-size:11.5px;font-weight:600;color:var(--text-secondary);">Timeframe Comparison (1M / 3M / 6M)</summary>
           <table class="mini-table" style="margin-top:6px;">
@@ -1541,8 +1843,9 @@ function openStockDrawer(symbol, opts = {}) {
       <div class="drawer-section">
         <h4>Recommendation</h4>
         <div style="font-size:12px;color:var(--text-secondary);">
-          No active signal in the last 12 months. Portfolio rules use standard defaults (-10% SL / +20% T1 for Swing, -15% SL / +30% T1 for LT).
+          No active signal in the last 12 months.
         </div>
+        ${_buildTechnicalHealthHtml(null, symbol, true)}
       </div>
     `;
   }
@@ -1708,7 +2011,6 @@ function openStockDrawer(symbol, opts = {}) {
           <label>Max Loss / Trade (₹)<input id="calcMaxLoss" type="text" inputmode="numeric" value="${defaultLossStr}" /></label>
         </div>
         <div id="calcOutput" style="font-size:12px;"></div>
-        <button class="drawer-btn drawer-btn-full" onclick="quickAddFromDrawer('${symbol}', this)">+ Add to My Portfolio</button>
       </details>
     `;
 
@@ -1970,20 +2272,44 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  const recFiltersPanel = document.getElementById("recFiltersPanel");
+  if (recFiltersPanel) recFiltersPanel.open = window.innerWidth >= 768;
+
+  const updateRecFiltersSummary = () => {
+    const el = document.getElementById("recFiltersSummaryText");
+    if (!el) return;
+    const hLabel = recState.horizon === "BEST" ? "Best Fit" : recState.horizon;
+    const dLabel = recState.days === 180 ? "6M" : (recState.days === 365 ? "12M" : `${recState.days}D`);
+    const pMap = { ALL: "All", WATCHLIST: "Watchlist", HELD: "Portfolio", NEW: "New Ideas" };
+    const pLabel = pMap[recState.pfilter] || "All";
+    const parts = [hLabel, dLabel, pLabel];
+    if (recState.viewMode && recState.viewMode !== "AUTO") {
+      parts.push(recState.viewMode === "TABLE" ? "Table" : "Cards");
+    }
+    el.textContent = parts.join(" · ");
+    const isCustom = recState.horizon !== "BEST" || recState.days !== 30 || recState.pfilter !== "ALL" || recState.viewMode !== "AUTO";
+    el.classList.toggle("is-custom", isCustom);
+  };
+  updateRecFiltersSummary();
+
   bindPillGroup("horizonSelector", "data-horizon", val => {
     recState.horizon = val;
+    updateRecFiltersSummary();
     renderRecommendations();
   });
   bindPillGroup("historySelector", "data-days", val => {
     recState.days = parseInt(val, 10) || 30;
+    updateRecFiltersSummary();
     renderRecommendations();
   });
   bindPillGroup("portfolioFilterSelector", "data-pfilter", val => {
     recState.pfilter = val;
+    updateRecFiltersSummary();
     renderRecommendations();
   });
   bindPillGroup("recViewToggle", "data-viewmode", val => {
     recState.viewMode = val;
+    updateRecFiltersSummary();
     renderRecommendations();
   });
   bindPillGroup("recSummary", "data-action", val => {
