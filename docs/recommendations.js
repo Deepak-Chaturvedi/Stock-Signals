@@ -56,6 +56,8 @@ function fmtPct(v, signed = false) {
 function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme);
   localStorage.setItem(THEME_STORAGE_KEY, theme);
+  const metaTheme = document.getElementById("themeColorMeta");
+  if (metaTheme) metaTheme.setAttribute("content", theme === "light" ? "#FFFFFF" : "#1A1D24");
   const btn = document.getElementById("themeToggleBtn");
   if (btn) btn.textContent = theme === "light" ? "🌙" : "☀️";
   if (drawerCurrentSymbol) {
@@ -334,6 +336,13 @@ async function loadRecommendationsFromDB() {
   renderRecommendations();
   if (activeView === "portfolio") renderPortfolioView();
 
+  if (pendingDeepLinkSymbol) {
+    const sym = pendingDeepLinkSymbol;
+    pendingDeepLinkSymbol = null;
+    const exists = cachedRecommendations.some(r => r.Symbol === sym) || (cachedPriceMap && cachedPriceMap[sym] != null);
+    if (exists) openStockDrawer(sym);
+  }
+
   // Warm cached News index silently in background so inline badges & unread dot appear with 0ms render delay
   const scheduleWarm = () => {
     if (window.warmNewsIndex) window.warmNewsIndex();
@@ -579,6 +588,34 @@ function actionBadgeFormatter(cell) {
   return `<span class="action-badge action-${clsMap[v] || "hold"}">${labelMap[v] || v}</span>`;
 }
 
+const PORTFOLIO_BADGE_HTML = `<span class="held-tag held-icon-only" title="In Your Portfolio" aria-label="In Your Portfolio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg></span>`;
+
+function cardActionScoreBadge(action, score) {
+  const v = normalizeAction(action || "HOLD");
+  const clsMap = {
+    "STRONG BUY": "strong-buy",
+    "BUY": "buy",
+    "BOOK PROFIT": "book-profit",
+    "BOOK PARTIAL": "book-partial",
+    "HOLD": "hold",
+    "EXIT": "exit",
+    "AVOID": "avoid",
+    "SELL": "sell"
+  };
+  const labelMap = {
+    "STRONG BUY": "Strong Buy",
+    "BUY": "Buy",
+    "BOOK PROFIT": "Book Profit",
+    "HOLD": "Hold",
+    "SELL": "Sell"
+  };
+  const hasScore = score !== undefined && score !== null && score !== "";
+  const scoreHtml = hasScore
+    ? `<span class="action-score-sep">·</span><span class="action-score-val">${score}</span>`
+    : "";
+  return `<span class="action-badge action-${clsMap[v] || "hold"}">${labelMap[v] || v}${scoreHtml}</span>`;
+}
+
 function statusPillFormatter(cell) {
   const v = typeof cell === "string" ? cell : (cell.getValue() || "");
   let cls = "status-neutral";
@@ -660,9 +697,10 @@ function renderRecCards(rows, watchlist) {
     const isStarred = watchlist.has(r.Symbol);
     const star = isStarred ? "★" : "☆";
     const starCls = isStarred ? "starred" : "";
-    const heldTag = r._IsHeld ? `<span class="held-tag">HELD</span>` : "";
+    const heldTag = r._IsHeld ? PORTFOLIO_BADGE_HTML : "";
     const newsTag = window.getNewsBadgeHtml ? window.getNewsBadgeHtml(r.Symbol) : "";
-    const archTag = Number(r.Archetype_Match) === 1 ? `<span class="archetype-badge" title="Matches Historical Big-Winner Archetype">🎯 Archetype</span>` : "";
+    const archTag = Number(r.Archetype_Match) === 1 ? `<span class="archetype-badge archetype-icon-only" title="Matches Historical Big-Winner Archetype">🎯</span>` : "";
+    const subBadges = `${heldTag}${archTag}${newsTag}`;
     const rankTag = r.Priority_Rank ? `<span class="card-score" style="color:var(--accent)">#${r.Priority_Rank}</span>` : "";
     const retCls = (r["Return %"] ?? 0) >= 0 ? "positive" : "negative";
     const expCls = (r._ExpNet ?? 0) >= 0 ? "positive" : "negative";
@@ -672,19 +710,18 @@ function renderRecCards(rows, watchlist) {
           <div class="card-sym">
             <button class="star-btn ${starCls}" data-sym="${r.Symbol}" onclick="toggleWatchlist('${r.Symbol}', event)">${star}</button>
             ${rankTag}
-            <span>${r.Symbol}</span>
-            ${heldTag}
-            ${newsTag}
-            ${archTag}
+            <span class="card-sym-text">${r.Symbol}</span>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <span class="card-score">${r._Score}</span>
-            ${actionBadgeFormatter(r._Action)}
+          <div class="card-top-right">
+            ${cardActionScoreBadge(r._Action, r._Score)}
           </div>
         </div>
-        <div class="card-sub">${r["Signal Type"]} • ${r._ViewHorizon} • ${r["Signal Date"]} (${r.Days_Since_Signal}d ago)</div>
+        <div class="card-sub">
+          <span class="card-sub-text" title="${r["Signal Type"]} • ${r["Signal Date"] || ""}">${r["Signal Type"]} • ${r._ViewHorizon} • ${r.Days_Since_Signal}d ago</span>
+          ${subBadges ? `<span class="card-sub-badges">${subBadges}</span>` : ""}
+        </div>
         <div class="card-metrics">
-          <div><div class="card-metric-label">Current ₹</div><strong>₹${fmtInt(r["Current Price"])}</strong> <span class="${retCls}">(${fmtPct(r["Return %"], true)})</span></div>
+          <div><div class="card-metric-label">Current</div><strong>₹${fmtInt(r["Current Price"])}</strong> <span class="${retCls}">(${fmtPct(r["Return %"], true)})</span></div>
           <div><div class="card-metric-label">Entry Zone</div><strong>₹${r._EntryZone}</strong></div>
           <div><div class="card-metric-label">Exp Net</div><strong class="${expCls}">${fmtPct(r._ExpNet, true)}</strong></div>
         </div>
@@ -873,6 +910,17 @@ function renderRecommendations() {
   }
 }
 
+function isIosDevice() {
+  return /iphone|ipad|ipod/i.test(navigator.userAgent || "");
+}
+
+function isStandaloneMode() {
+  return window.navigator.standalone === true ||
+    (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+}
+
+let pendingDeepLinkSymbol = null;
+
 function renderPortfolioView() {
   if (window.PortfolioEngine) {
     window.PortfolioEngine.renderPortfolioView(
@@ -884,6 +932,17 @@ function renderPortfolioView() {
       cachedLastUpdated,
       cachedSectors
     );
+    const iosHint = document.getElementById("iosPortfolioHint");
+    if (iosHint) {
+      let tradeCount = 0;
+      try {
+        tradeCount = (window.PortfolioEngine.getTrades ? window.PortfolioEngine.getTrades() : []).length;
+      } catch {}
+      const dismissed = (() => {
+        try { return localStorage.getItem("ss_ios_pf_hint_dismissed") === "1"; } catch { return true; }
+      })();
+      iosHint.style.display = (isIosDevice() && isStandaloneMode() && tradeCount === 0 && !dismissed) ? "flex" : "none";
+    }
   }
 }
 
@@ -1409,9 +1468,12 @@ function openStockDrawer(symbol, opts = {}) {
   starBtn.setAttribute("data-sym", symbol);
   starBtn.onclick = e => toggleWatchlist(symbol, e);
 
-  // Header badge: Engine signal only (unchanged)
+  // Header badge: Engine signal + Portfolio icon if held (no other badges)
   const badgeEl = document.getElementById("drawerActionBadge");
-  badgeEl.innerHTML = rec ? actionBadgeFormatter(rec.Action) : "";
+  const isHeld = Boolean(snap && snap.active);
+  const actionHtml = rec ? actionBadgeFormatter(rec.Action) : "";
+  const heldHtml = isHeld ? PORTFOLIO_BADGE_HTML : "";
+  badgeEl.innerHTML = `${actionHtml}${heldHtml}`;
 
   const body = document.getElementById("drawerBody");
   let html = "";
@@ -1428,7 +1490,7 @@ function openStockDrawer(symbol, opts = {}) {
 
     html += `
       <div class="drawer-section">
-        <h4>Recommendation (${p._ViewHorizon} • ${rec["Signal Type"]}${rec.Days_Since_Signal !== undefined ? ` • ${rec.Days_Since_Signal}d ago` : ""})</h4>
+        <h4>Recommendation (${rec["Signal Type"]} • ${p._ViewHorizon}${rec.Days_Since_Signal !== undefined ? ` • ${rec.Days_Since_Signal}d ago` : ""})</h4>
         <div class="card-metrics">
           <div>
             <div class="card-metric-label">Current ₹</div>
@@ -1670,15 +1732,16 @@ function openStockDrawer(symbol, opts = {}) {
     ? `onclick="navigator.clipboard && navigator.clipboard.writeText('${symbol}').catch(()=>{})"`
     : `target="_blank" rel="noopener"`;
   const kiteLinkHtml = (kiteToken || isAndroid)
-    ? `<a href="${kiteHref}" ${kiteAttrs}><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=kite.zerodha.com&amp;sz=32" alt="" onerror="this.style.display='none'" />Zerodha</a>`
+    ? `<a href="${kiteHref}" ${kiteAttrs} title="Open on Zerodha" aria-label="Open on Zerodha"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=kite.zerodha.com&amp;sz=32" alt="Zerodha" /></a>`
     : "";
 
   html += `
     <div class="drawer-links">
-      <button class="drawer-btn drawer-btn-primary" onclick="generateStockReport('${symbol}')">📄 Report</button>
+      <button class="drawer-btn drawer-btn-primary" type="button" title="Download PDF Report" aria-label="Download PDF Report" onclick="generateStockReport('${symbol}')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></button>
+      <button class="drawer-btn" id="drawerShareBtn" type="button" title="Share Setup" aria-label="Share Setup" onclick="shareStockSetup('${symbol}')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></button>
       ${kiteLinkHtml}
-      <a href="https://www.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(symbol)}" target="_blank" rel="noopener"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=tradingview.com&amp;sz=32" alt="" onerror="this.style.display='none'" />TradingView</a>
-      <a href="https://www.screener.in/company/${encodeURIComponent(symbol)}/" target="_blank" rel="noopener"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=screener.in&amp;sz=32" alt="" onerror="this.style.display='none'" />Screener.in</a>
+      <a href="https://www.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(symbol)}" target="_blank" rel="noopener" title="Open on TradingView" aria-label="Open on TradingView"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=tradingview.com&amp;sz=32" alt="TradingView" /></a>
+      <a href="https://www.screener.in/company/${encodeURIComponent(symbol)}/" target="_blank" rel="noopener" title="Open on Screener.in" aria-label="Open on Screener.in"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=screener.in&amp;sz=32" alt="Screener.in" /></a>
     </div>
   `;
 
@@ -1772,13 +1835,23 @@ document.addEventListener("DOMContentLoaded", () => {
   const savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || "dark";
   applyTheme(savedTheme);
 
-  // Restore last active tab on reload
-  try {
-    const savedTab = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
-    if (savedTab && VALID_VIEWS.has(savedTab) && savedTab !== "recommendations") {
-      switchView(savedTab);
-    }
-  } catch {}
+  // Read URL params for PWA shortcuts / deep links (?tab=portfolio, ?symbol=RELIANCE)
+  const urlParams = new URLSearchParams(window.location.search);
+  const urlTab = (urlParams.get("tab") || "").toLowerCase();
+  const urlSym = (urlParams.get("symbol") || "").trim().toUpperCase();
+  if (urlSym) pendingDeepLinkSymbol = urlSym;
+
+  if (urlTab && VALID_VIEWS.has(urlTab)) {
+    switchView(urlTab);
+  } else {
+    // Restore last active tab on reload
+    try {
+      const savedTab = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
+      if (savedTab && VALID_VIEWS.has(savedTab) && savedTab !== "recommendations") {
+        switchView(savedTab);
+      }
+    } catch {}
+  }
 
   document.getElementById("themeToggleBtn")?.addEventListener("click", () => {
     const cur = document.documentElement.getAttribute("data-theme") || "dark";
@@ -1978,13 +2051,182 @@ document.addEventListener("DOMContentLoaded", () => {
   // Load DB immediately for default Recommendations tab
   loadRecommendationsFromDB().catch(err => console.error("Recommendations load failed:", err));
 
-  // Register PWA Service Worker in production; unregister on localhost for instant live edits
-  if ("serviceWorker" in navigator) {
-    const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
-    if (isLocal) {
-      navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.unregister())).catch(() => {});
-    } else {
-      navigator.serviceWorker.register("./sw.js").catch(() => {});
+  // Initialize cross-platform PWA features (install prompt, iOS hints, offline pill, refresh, SW updates)
+  initPwaExperience();
+});
+
+window.shareStockSetup = async function shareStockSetup(symbol) {
+  const sym = String(symbol || "").toUpperCase();
+  if (!sym) return;
+  const rec = (cachedRecommendations || []).find(r => r.Symbol === sym);
+  const price = (cachedPriceMap && cachedPriceMap[sym]) || (rec ? Number(rec["Current Price"]) : null);
+  const parts = [];
+  if (rec) {
+    const action = rec.Recommended_Action || rec.Action || "WATCH";
+    parts.push(`${sym} — ${action}`);
+    if (rec.Confidence_Score != null && !isNaN(Number(rec.Confidence_Score))) {
+      parts.push(`Score ${Math.round(Number(rec.Confidence_Score))}/100`);
+    }
+    const ezLo = rec.Entry_Zone_Low ?? rec.Entry_Low;
+    const ezHi = rec.Entry_Zone_High ?? rec.Entry_High;
+    if (ezLo != null && ezHi != null && !isNaN(Number(ezLo)) && !isNaN(Number(ezHi))) {
+      parts.push(`Entry ${_fmtRs(ezLo)}–${_fmtRs(ezHi)}`);
+    } else if (price) {
+      parts.push(`CMP ${_fmtRs(price)}`);
+    }
+    const sl = rec.Stop_Loss_Price ?? rec.SL_Price;
+    if (sl != null && !isNaN(Number(sl))) parts.push(`SL ${_fmtRs(sl)}`);
+    const t1 = rec.Target_Price ?? rec.T1_Price;
+    if (t1 != null && !isNaN(Number(t1))) parts.push(`T1 ${_fmtRs(t1)}`);
+  } else {
+    parts.push(price ? `${sym} — CMP ${_fmtRs(price)}` : sym);
+  }
+  const summary = parts.join(" | ");
+  const shareUrl = `${window.location.origin}${window.location.pathname}?symbol=${encodeURIComponent(sym)}`;
+
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: `StockSignals: ${sym}`, text: summary, url: shareUrl });
+      return;
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
     }
   }
-});
+  const btn = document.getElementById("drawerShareBtn");
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(`${summary}\n${shareUrl}`);
+    }
+    if (btn) {
+      const origHtml = btn.innerHTML;
+      btn.textContent = "✓";
+      setTimeout(() => { btn.innerHTML = origHtml; }, 1600);
+    }
+  } catch {}
+};
+
+function initPwaExperience() {
+  // 1) Offline / Online status pill
+  const offlinePill = document.getElementById("offlineStatusPill");
+  const syncOnlineState = () => {
+    if (offlinePill) offlinePill.style.display = navigator.onLine ? "none" : "inline-flex";
+  };
+  syncOnlineState();
+  window.addEventListener("online", syncOnlineState);
+  window.addEventListener("offline", syncOnlineState);
+
+  // 2) Manual refresh button (essential for iPhone standalone PWA without reload chrome)
+  const refreshBtn = document.getElementById("refreshDataBtn");
+  refreshBtn?.addEventListener("click", async () => {
+    if (refreshBtn.classList.contains("spinning")) return;
+    refreshBtn.classList.add("spinning");
+    try {
+      if (window.StockDB && typeof window.StockDB.reloadAll === "function") {
+        await window.StockDB.reloadAll();
+      }
+      await loadRecommendationsFromDB();
+      if (activeView === "signals" && window.refreshAllSignalsView) {
+        window.refreshAllSignalsView();
+      }
+      if (activeView === "news" && window.refreshNewsView) {
+        window.refreshNewsView(true);
+      }
+    } catch (err) {
+      console.warn("Manual refresh failed:", err);
+    } finally {
+      setTimeout(() => refreshBtn.classList.remove("spinning"), 350);
+    }
+  });
+
+  // 3) Android / Desktop Install prompt (beforeinstallprompt)
+  const installBtn = document.getElementById("installAppBtn");
+  let deferredInstallPrompt = null;
+  window.addEventListener("beforeinstallprompt", e => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (installBtn && !isStandaloneMode()) installBtn.style.display = "inline-flex";
+  });
+  installBtn?.addEventListener("click", async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    try { await deferredInstallPrompt.userChoice; } catch {}
+    deferredInstallPrompt = null;
+    installBtn.style.display = "none";
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    if (installBtn) installBtn.style.display = "none";
+  });
+
+  // 4) iPhone / iPad Safari Install Hint Banner
+  const iosBanner = document.getElementById("iosInstallBanner");
+  const isSafariIos = isIosDevice() && !/CriOS|FxiOS|EdgiOS|OPiOS/i.test(navigator.userAgent || "");
+  if (iosBanner && isSafariIos && !isStandaloneMode()) {
+    const dismissed = (() => {
+      try { return localStorage.getItem("ss_ios_install_dismissed") === "1"; } catch { return true; }
+    })();
+    if (!dismissed) iosBanner.style.display = "flex";
+  }
+  document.getElementById("dismissIosInstallBtn")?.addEventListener("click", () => {
+    if (iosBanner) iosBanner.style.display = "none";
+    try { localStorage.setItem("ss_ios_install_dismissed", "1"); } catch {}
+  });
+
+  // 5) Dismiss button for iOS standalone empty-portfolio hint
+  document.getElementById("dismissIosPortfolioHint")?.addEventListener("click", () => {
+    const el = document.getElementById("iosPortfolioHint");
+    if (el) el.style.display = "none";
+    try { localStorage.setItem("ss_ios_pf_hint_dismissed", "1"); } catch {}
+  });
+
+  // 6) Service Worker Registration & Update Toast (production only)
+  if (!("serviceWorker" in navigator)) return;
+  const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+  if (isLocal) {
+    navigator.serviceWorker.getRegistrations().then(regs => regs.forEach(r => r.unregister())).catch(() => {});
+    return;
+  }
+
+  const toast = document.getElementById("pwaUpdateToast");
+  const reloadBtn = document.getElementById("pwaReloadBtn");
+  const dismissToastBtn = document.getElementById("dismissPwaToastBtn");
+  let waitingWorker = null;
+  let reloadingForSw = false;
+
+  const showUpdateToast = worker => {
+    waitingWorker = worker;
+    if (toast) toast.style.display = "flex";
+  };
+
+  reloadBtn?.addEventListener("click", () => {
+    if (waitingWorker) {
+      waitingWorker.postMessage({ type: "SKIP_WAITING" });
+    } else {
+      window.location.reload();
+    }
+  });
+  dismissToastBtn?.addEventListener("click", () => {
+    if (toast) toast.style.display = "none";
+  });
+
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (reloadingForSw) return;
+    reloadingForSw = true;
+    window.location.reload();
+  });
+
+  navigator.serviceWorker.register("./sw.js").then(reg => {
+    if (reg.waiting && navigator.serviceWorker.controller) {
+      showUpdateToast(reg.waiting);
+    }
+    reg.addEventListener("updatefound", () => {
+      const installing = reg.installing;
+      if (!installing) return;
+      installing.addEventListener("statechange", () => {
+        if (installing.state === "installed" && navigator.serviceWorker.controller) {
+          showUpdateToast(installing);
+        }
+      });
+    });
+  }).catch(() => {});
+}

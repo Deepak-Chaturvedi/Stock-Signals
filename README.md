@@ -35,6 +35,11 @@
 - **XIRR & Benchmark Comparison (PME):** Hybrid Newton-Raphson + bisection **XIRR** and lot-matched **Public Market Equivalent (PME)** comparison against **Nifty 500** and **Nifty 50** (exact same buy/sell dates and rupee amounts) showing XIRR Alpha and `₹` Alpha.
 - **Execution Engine & Outlook:** Automated `Exit`, `Book Profit`, `Reduce`, `Pyramid` (dynamic `+2.5%` adds up to `8%` cap, `≤4` Core Winners `>5%`, `Max 18` holdings, `≤30%` sector cap, `-12%` SL, `T1 +35%` book 40% + `Trail15`), and a `1M / 3M / 6M` Bear/Base/Bull portfolio forecast.
 
+### 5. Cross-Platform PWA (Android, iPhone & Desktop)
+- **Installable Home Screen App:** Ships with PNG (`192×192`, `512×512`), Android adaptive maskable (`512×512`), and iPhone `apple-touch-icon` (`180×180`) icons (**34.1 KB** total), icon-only **Install** button on Chrome/Edge, and a dismissible Safari *"Add to Home Screen"* hint on iOS.
+- **Offline Support & Controlled Updates:** Network-first UI caching, Tabulator CDN runtime caching for offline **Signals**, amber **`Offline`** badge, and a **"New version available — Reload"** toast.
+- **Mobile Ergonomics & Native Share:** iPhone notch / Dynamic Island safe-area padding, dynamic Light/Dark status-bar `theme-color`, long-press app shortcuts (**Picks, Portfolio, Signals, News**), manual **`↻` Refresh** button, `?symbol=` deep links, and native Web Share Sheet in the Stock 360° drawer.
+
 ---
 
 ## 🏗️ Architecture & Repository Structure
@@ -55,7 +60,9 @@ Stock-Signals/
 │   ├── portfolio.js                  # CSV parser, FIFO, Timeframes, XIRR & PME Benchmark
 │   ├── script.js                     # All Signals tab (2025+ lazy-loaded)
 │   ├── isin_map.json                 # ISIN-to-symbol lookup map
-│   ├── sw.js                         # Network-first service worker for static assets
+│   ├── manifest.json                 # PWA manifest & app shortcuts
+│   ├── icons/                        # PNG icons (192, 512, maskable, apple-touch-icon)
+│   ├── sw.js                         # Network-first SW + offline Tabulator CDN cache
 │   └── data/
 │       ├── web_core.json             # Compact recs, prices, pulse, audit & benchmark series
 │       └── web_signals.json          # Lazy-loaded 2025+ historical signals

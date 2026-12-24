@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.14] - 2026-12-24
+
+### Added
+- **Cross-Platform Progressive Web App (PWA) for Android, iPhone/iPad & Desktop (`docs/manifest.json`, `docs/icons/*`, `docs/sw.js`, `docs/index.html`, `docs/style.css`, `docs/recommendations.js`, `docs/db.js`):**
+  - **Native App Icons & Adaptive Maskable Support (`docs/icons/`):** Generated crisp anti-aliased PNG icons (`icon-192.png`, `icon-512.png`, `icon-maskable-512.png` with 80% Android adaptive safe zone, and `apple-touch-icon.png` `180×180` opaque PNG for iPhone/iPad Home Screen) — only **34.1 KB** total.
+  - **App Shortcuts & Deep-Link Routing (`docs/manifest.json`, `docs/recommendations.js`):** Added long-press icon shortcuts for **Picks**, **Portfolio**, **Signals**, and **News** (`?tab=...`), plus `?symbol=...` deep links that auto-open the Stock 360° drawer.
+  - **Universal Install Flow:** Captures `beforeinstallprompt` on Android & Desktop Chrome/Edge to show an icon-only header **Install** button matching the `ui-icon` aesthetic; displays a dismissible one-time *"Tap Share → Add to Home Screen"* banner in iPhone/iPad Safari (auto-hidden once installed).
+  - **True Offline Mode & Controlled Updates (`docs/sw.js`):** Added `stock-signals-cdn-v1` runtime caching for Tabulator (`unpkg.com`) so the **Signals** tab works offline, `ignoreSearch: true` fallback for versioned assets & shortcut URLs, an amber **`Offline`** header pill, and controlled `SKIP_WAITING` activation with a non-intrusive **"New version available — Reload"** toast.
+  - **iPhone Standalone Usability (`docs/db.js`, `docs/style.css`, `docs/index.html`, `docs/recommendations.js`):** Added `env(safe-area-inset-top/left/right)` header padding for iPhone notch / Dynamic Island, dynamic `<meta name="theme-color">` synced to Light/Dark mode, a manual **`↻` Refresh** button (`StockDB.reloadAll()`), a one-time iOS standalone Portfolio backup restore hint, `overscroll-behavior-y: contain`, `16px` mobile input fonts (prevents iOS Safari auto-zoom), and `44px` minimum mobile tap targets.
+  - **Native Share Sheet (`docs/recommendations.js`):** Added Web Share API integration (`shareStockSetup`) in the Stock 360° drawer to share a stock's setup summary + deep link directly via Android/iPhone share sheets (with clipboard fallback on desktop).
+
+### Changed
+- **Compact Recommendation Cards (Option C) (`docs/recommendations.js`, `docs/style.css`):** Merged Action and exact Score into a single non-wrapping pill (`Strong Buy · 97.9`) via `cardActionScoreBadge()`, kept Row 1 strictly to Star + Rank + Symbol + Action/Score, moved secondary badges onto a single-line Row 2 (`Steady Accumulation • 6M • 5d ago`) in **Portfolio (briefcase icon) → Archetype (`🎯`) → News** order, dropped the redundant date string (kept in hover tooltip), and removed the duplicate `₹` from the `Current` label.
+- **Stock 360° Drawer Polish (`docs/recommendations.js`, `docs/style.css`):** Aligned the Recommendation heading order with cards (`Recommendation (Steady Accumulation • 6M • 5d ago)`), added the Portfolio briefcase icon badge after the Action badge in the drawer header when held, and converted the 5 drawer actions (**Report, Share, Zerodha, TradingView, Screener.in**) into a single compact icon-only horizontal row.
+- **Cache Busting (`docs/index.html`, `docs/sw.js`):** Bumped `style.css?v=56`, `db.js?v=10`, `recommendations.js?v=73`, and `sw.js` → `stock-signals-ui-v69`.
+
 ## [1.4.13] - 2026-12-24
 
 ### Changed
