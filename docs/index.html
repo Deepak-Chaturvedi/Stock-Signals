@@ -21,7 +21,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=56" />
+  <link rel="stylesheet" href="style.css?v=58" />
 </head>
 
 <body>
@@ -68,46 +68,52 @@
 
       <details id="marketPulsePanel" class="guide-panel market-pulse-panel" style="display:none;"></details>
 
-      <div class="toolbar-panel">
-        <div class="control-group">
-          <span class="control-label">Timeframe</span>
-          <div id="horizonSelector" class="pill-group">
-            <button data-horizon="BEST" class="active">Best Fit</button>
-            <button data-horizon="1M">1M</button>
-            <button data-horizon="3M">3M</button>
-            <button data-horizon="6M">6M</button>
+      <details id="recFiltersPanel" class="guide-panel rec-filters-panel">
+        <summary class="rec-filters-summary">
+          <span class="rec-filters-title">Filters</span>
+          <span id="recFiltersSummaryText" class="rec-filters-meta">Best Fit · 30D · All</span>
+        </summary>
+        <div class="toolbar-panel rec-filters-body">
+          <div class="control-group">
+            <span class="control-label">Timeframe</span>
+            <div id="horizonSelector" class="pill-group">
+              <button data-horizon="BEST" class="active">Best Fit</button>
+              <button data-horizon="1M">1M</button>
+              <button data-horizon="3M">3M</button>
+              <button data-horizon="6M">6M</button>
+            </div>
           </div>
-        </div>
 
-        <div class="control-group">
-          <span class="control-label">History</span>
-          <div id="historySelector" class="pill-group">
-            <button data-days="30" class="active">30D</button>
-            <button data-days="90">90D</button>
-            <button data-days="180">6M</button>
-            <button data-days="365">12M</button>
+          <div class="control-group">
+            <span class="control-label">History</span>
+            <div id="historySelector" class="pill-group">
+              <button data-days="30" class="active">30D</button>
+              <button data-days="90">90D</button>
+              <button data-days="180">6M</button>
+              <button data-days="365">12M</button>
+            </div>
           </div>
-        </div>
 
-        <div class="control-group">
-          <span class="control-label">Scope</span>
-          <div id="portfolioFilterSelector" class="pill-group">
-            <button data-pfilter="ALL" class="active">All</button>
-            <button data-pfilter="WATCHLIST">★ Watchlist</button>
-            <button data-pfilter="HELD">In Portfolio</button>
-            <button data-pfilter="NEW">New Ideas</button>
+          <div class="control-group">
+            <span class="control-label">Scope</span>
+            <div id="portfolioFilterSelector" class="pill-group">
+              <button data-pfilter="ALL" class="active">All</button>
+              <button data-pfilter="WATCHLIST">★ Watchlist</button>
+              <button data-pfilter="HELD">In Portfolio</button>
+              <button data-pfilter="NEW">New Ideas</button>
+            </div>
           </div>
-        </div>
 
-        <div class="control-group view-mode-group">
-          <span class="control-label">View</span>
-          <div id="recViewToggle" class="pill-group">
-            <button data-viewmode="AUTO" class="active">Auto</button>
-            <button data-viewmode="TABLE">Table</button>
-            <button data-viewmode="CARDS">Cards</button>
+          <div class="control-group view-mode-group">
+            <span class="control-label">View</span>
+            <div id="recViewToggle" class="pill-group">
+              <button data-viewmode="AUTO" class="active">Auto</button>
+              <button data-viewmode="TABLE">Table</button>
+              <button data-viewmode="CARDS">Cards</button>
+            </div>
           </div>
         </div>
-      </div>
+      </details>
 
       <div id="recSummary" class="quick-filters">
         <button data-action="ALL" class="active">All</button>
@@ -292,20 +298,22 @@
           </div>
         </div>
 
-        <div class="control-group">
-          <span class="control-label">Sector</span>
-          <select id="newsSectorSelect" class="news-sector-select" aria-label="Filter news by sector">
-            <option value="ALL">All Sectors</option>
-          </select>
-        </div>
+        <div class="news-secondary-row">
+          <div class="control-group">
+            <span class="control-label">Sector</span>
+            <select id="newsSectorSelect" class="news-sector-select" aria-label="Filter news by sector">
+              <option value="ALL">All Sectors</option>
+            </select>
+          </div>
 
-        <div class="control-group">
-          <span class="control-label">Range</span>
-          <div id="newsRangeSelector" class="pill-group">
-            <button data-nrange="1">1D</button>
-            <button data-nrange="7" class="active">7D</button>
-            <button data-nrange="30">30D</button>
-            <button data-nrange="ALL">All</button>
+          <div class="control-group">
+            <span class="control-label">Range</span>
+            <div id="newsRangeSelector" class="pill-group">
+              <button data-nrange="1">1D</button>
+              <button data-nrange="7" class="active">7D</button>
+              <button data-nrange="30">30D</button>
+              <button data-nrange="ALL">All</button>
+            </div>
           </div>
         </div>
       </div>
@@ -605,11 +613,11 @@
 
   <!-- Scripts -->
   <script src="queries.js?v=11"></script>
-  <script src="db.js?v=10"></script>
+  <script src="db.js?v=11"></script>
   <script src="portfolio.js?v=36"></script>
   <script src="script.js?v=15"></script>
   <script src="news.js?v=17"></script>
-  <script src="recommendations.js?v=73"></script>
+  <script src="recommendations.js?v=76"></script>
 
 </body>
 </html>
