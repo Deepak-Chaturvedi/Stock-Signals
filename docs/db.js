@@ -492,12 +492,23 @@
     return loadNews(true);
   }
 
+  function reloadAll() {
+    cachedCore = null;
+    corePromise = null;
+    cachedSignals = null;
+    signalsPromise = null;
+    cachedNews = null;
+    newsPromise = null;
+    return loadCore();
+  }
+
   global.StockDB = {
     load,
     loadCore,
     loadSignals,
     loadNews,
     reloadNews,
+    reloadAll,
     queryObjects,
     getPriceMap,
     getLastUpdated,

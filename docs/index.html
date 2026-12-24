@@ -3,13 +3,16 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#111317" />
+  <meta id="themeColorMeta" name="theme-color" content="#1A1D24" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="StockSignals" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>StockSignals — Multi-Horizon Picks &amp; Portfolio</title>
 
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
 
   <!-- Tabulator CSS -->
   <link href="https://unpkg.com/tabulator-tables@5.5.2/dist/css/tabulator.min.css" rel="stylesheet">
@@ -18,7 +21,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=50" />
+  <link rel="stylesheet" href="style.css?v=56" />
 </head>
 
 <body>
@@ -46,6 +49,9 @@
         <span class="search-icon"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
         <input id="globalSearchInput" type="search" placeholder="Search symbol…" autocomplete="off" />
       </div>
+      <span id="offlineStatusPill" class="offline-pill" style="display:none;" title="Viewing cached data offline">Offline</span>
+      <button id="refreshDataBtn" class="icon-btn" type="button" title="Refresh latest data" aria-label="Refresh data">↻</button>
+      <button id="installAppBtn" class="icon-btn install-icon-btn" type="button" style="display:none;" title="Install StockSignals App" aria-label="Install StockSignals App"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>
       <button id="themeToggleBtn" class="icon-btn" title="Toggle Light / Dark Theme" aria-label="Toggle Theme">☀️</button>
       <button id="downloadCSV" class="export-btn" title="Export active table to CSV">⬇ CSV</button>
       <button id="openDisclaimerBtn" class="icon-btn" title="SEBI Disclaimer &amp; Info" aria-label="Disclaimer">ℹ</button>
@@ -207,6 +213,11 @@
           <button id="toggleManualAddBtn" class="icon-btn" type="button">+ Add</button>
           <button id="clearPortfolioBtn" class="clear-btn" style="display:none;">Clear</button>
         </div>
+      </div>
+
+      <div id="iosPortfolioHint" class="ios-portfolio-hint" style="display:none;">
+        <span>📱 Installed as iPhone App? Safari &amp; Home Screen apps store data separately — tap <b>Restore</b> above to import your JSON backup.</span>
+        <button id="dismissIosPortfolioHint" class="icon-btn" type="button" aria-label="Dismiss">✕</button>
       </div>
 
       <div id="manualAddDrawer" class="manual-add-form" style="display:none;">
@@ -577,13 +588,28 @@
     </div>
   </div>
 
+  <!-- Dismissible iPhone Safari Install Hint -->
+  <div id="iosInstallBanner" class="ios-install-banner" style="display:none;" role="status">
+    <div class="ios-install-text">
+      <strong>Install StockSignals on iPhone:</strong> Tap <b>Share</b> (⎋) → <b>Add to Home Screen</b>
+    </div>
+    <button id="dismissIosInstallBtn" class="icon-btn" type="button" aria-label="Dismiss">✕</button>
+  </div>
+
+  <!-- Non-intrusive PWA Update Toast -->
+  <div id="pwaUpdateToast" class="pwa-toast" style="display:none;" role="alert">
+    <span>New version available</span>
+    <button id="pwaReloadBtn" class="primary-btn" type="button">Reload</button>
+    <button id="dismissPwaToastBtn" class="icon-btn" type="button" aria-label="Dismiss">✕</button>
+  </div>
+
   <!-- Scripts -->
   <script src="queries.js?v=11"></script>
-  <script src="db.js?v=9"></script>
+  <script src="db.js?v=10"></script>
   <script src="portfolio.js?v=36"></script>
   <script src="script.js?v=15"></script>
   <script src="news.js?v=17"></script>
-  <script src="recommendations.js?v=68"></script>
+  <script src="recommendations.js?v=73"></script>
 
 </body>
 </html>
