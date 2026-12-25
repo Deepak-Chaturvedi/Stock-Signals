@@ -188,24 +188,46 @@ window.switchDrawerChartExchange = switchDrawerChartExchange;
 window.openChartExpandModal = openChartExpandModal;
 window.closeChartExpandModal = closeChartExpandModal;
 
-function switchInfoTab(tab = "disclaimer") {
+function _escHtml(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function _sanitizeSymbol(val) {
+  return String(val || "").trim().toUpperCase().replace(/[^A-Z0-9&.-]/g, "").slice(0, 24);
+}
+
+function _safeHttpUrl(val) {
+  const s = String(val || "").trim();
+  return /^https?:\/\//i.test(s) ? s : "";
+}
+
+function switchInfoTab(tab = "howto") {
+  const hTab = document.getElementById("infoHowtoTab");
   const dTab = document.getElementById("infoDisclaimerTab");
   const gTab = document.getElementById("infoGlossaryTab");
   const aTab = document.getElementById("infoAuditTab");
+  const hBtn = document.getElementById("infoTabHowtoBtn");
   const dBtn = document.getElementById("infoTabDisclaimerBtn");
   const gBtn = document.getElementById("infoTabGlossaryBtn");
   const aBtn = document.getElementById("infoTabAuditBtn");
-  const active = tab === "glossary" ? "glossary" : (tab === "audit" ? "audit" : "disclaimer");
+  const active = tab === "glossary" ? "glossary" : (tab === "audit" ? "audit" : (tab === "disclaimer" ? "disclaimer" : "howto"));
+  if (hTab) hTab.style.display = active === "howto" ? "block" : "none";
   if (dTab) dTab.style.display = active === "disclaimer" ? "block" : "none";
   if (gTab) gTab.style.display = active === "glossary" ? "block" : "none";
   if (aTab) aTab.style.display = active === "audit" ? "block" : "none";
+  if (hBtn) hBtn.classList.toggle("active", active === "howto");
   if (dBtn) dBtn.classList.toggle("active", active === "disclaimer");
   if (gBtn) gBtn.classList.toggle("active", active === "glossary");
   if (aBtn) aBtn.classList.toggle("active", active === "audit");
 }
 
-function openDisclaimerModal(tab = "disclaimer") {
-  switchInfoTab(tab);
+function openDisclaimerModal(tab = "howto") {
+  switchInfoTab(typeof tab === "string" ? tab : "howto");
   document.getElementById("disclaimerModal")?.classList.add("open");
 }
 
@@ -268,7 +290,7 @@ function renderBackupModal(pendingRestore = null, feedback = null) {
   const previewHtml = pendingRestore ? `
     <div class="backup-preview-card">
       <div><strong>Ready to restore:</strong> ${_fmtBackupSummary(pendingRestore.summary)}</div>
-      <div class="backup-preview-meta">${pendingRestore.fileName}${pendingRestore.exportedAt ? ` · Saved ${_fmtBackupTime(pendingRestore.exportedAt)}` : ""}</div>
+      <div class="backup-preview-meta">${_escHtml(pendingRestore.fileName)}${pendingRestore.exportedAt ? ` · Saved ${_fmtBackupTime(pendingRestore.exportedAt)}` : ""}</div>
       <div class="backup-action-row" style="margin-bottom:0;">
         <button type="button" id="confirmMergeRestoreBtn" class="backup-action-btn ${hasCurData ? "primary" : ""}">Smart Merge</button>
         <button type="button" id="confirmReplaceRestoreBtn" class="backup-action-btn ${!hasCurData ? "primary" : ""}">Replace All</button>
@@ -277,7 +299,7 @@ function renderBackupModal(pendingRestore = null, feedback = null) {
     </div>` : "";
 
   const feedbackHtml = feedback
-    ? `<div class="backup-feedback-msg ${feedback.ok ? "ok" : "err"}">${feedback.text}</div>`
+    ? `<div class="backup-feedback-msg ${feedback.ok ? "ok" : "err"}">${_escHtml(feedback.text)}</div>`
     : "";
 
   body.innerHTML = `
@@ -439,6 +461,13 @@ function switchView(view) {
 /* ==========================================================
    Watchlist & Local Portfolio (100% On-Device)
    ========================================================== */
+const WATCHLIST_ICON_EMPTY = `<svg class="ui-icon watch-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`;
+const WATCHLIST_ICON_SAVED = `<svg class="ui-icon watch-icon" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`;
+
+function getWatchlistIconHtml(isSaved) {
+  return isSaved ? WATCHLIST_ICON_SAVED : WATCHLIST_ICON_EMPTY;
+}
+
 function getWatchlist() {
   try {
     const raw = localStorage.getItem(WATCHLIST_STORAGE_KEY);
@@ -459,17 +488,24 @@ function toggleWatchlist(sym, evt) {
     window.UserState.markModified();
   }
 
-  // Instant visual update on all matching star buttons (table, cards, drawer)
+  const iconHtml = getWatchlistIconHtml(isNowStarred);
+  const tip = isNowStarred ? "Remove from Watchlist" : "Add to Watchlist";
+
+  // Instant visual update on all matching watchlist bookmark buttons (table, cards, drawer)
   document.querySelectorAll(`.star-btn[data-sym="${sym}"]`).forEach(btn => {
-    btn.textContent = isNowStarred ? "★" : "☆";
+    btn.innerHTML = iconHtml;
     btn.classList.toggle("starred", isNowStarred);
+    btn.title = tip;
+    btn.setAttribute("aria-label", tip);
   });
 
   if (drawerCurrentSymbol === sym) {
     const btn = document.getElementById("drawerStarBtn");
     if (btn) {
-      btn.textContent = isNowStarred ? "★" : "☆";
+      btn.innerHTML = iconHtml;
       btn.classList.toggle("starred", isNowStarred);
+      btn.title = tip;
+      btn.setAttribute("aria-label", tip);
     }
   }
   if (dbLoaded && activeView === "recommendations") {
@@ -903,13 +939,14 @@ function renderRecCards(rows, watchlist) {
   wrap.innerHTML = slice.map(r => {
     const dotPct = computeRangeDotPct(r["Current Price"], r._StopLoss, r._Target1);
     const isStarred = watchlist.has(r.Symbol);
-    const star = isStarred ? "★" : "☆";
+    const star = getWatchlistIconHtml(isStarred);
     const starCls = isStarred ? "starred" : "";
+    const starTip = isStarred ? "Remove from Watchlist" : "Add to Watchlist";
     const heldTag = r._IsHeld ? PORTFOLIO_BADGE_HTML : (r._IsSoldOff ? PORTFOLIO_SOLD_BADGE_HTML : "");
     const newsTag = window.getNewsBadgeHtml ? window.getNewsBadgeHtml(r.Symbol) : "";
     const userTag = window.UserState ? window.UserState.getInlineBadgesHtml(r.Symbol) : "";
     const archTag = Number(r.Archetype_Match) === 1
-      ? `<span class="archetype-badge archetype-icon-only" title="Matches Historical Big-Winner Archetype" aria-label="Big-Winner Archetype"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg></span>`
+      ? `<span class="archetype-badge archetype-icon-only" title="Matches Historical Big-Winner Archetype">🎯</span>`
       : "";
     const subBadges = `${heldTag}${archTag}${newsTag}${userTag}`;
     const rankTag = r.Priority_Rank ? `<span class="card-score" style="color:var(--accent)">#${r.Priority_Rank}</span>` : "";
@@ -919,7 +956,7 @@ function renderRecCards(rows, watchlist) {
       <div class="stock-card" onclick="window.openStockDrawer('${r.Symbol}')">
         <div class="card-top">
           <div class="card-sym">
-            <button class="star-btn ${starCls}" data-sym="${r.Symbol}" onclick="toggleWatchlist('${r.Symbol}', event)">${star}</button>
+            <button class="star-btn ${starCls}" data-sym="${r.Symbol}" title="${starTip}" aria-label="${starTip}" onclick="toggleWatchlist('${r.Symbol}', event)">${star}</button>
             ${rankTag}
             <span class="card-sym-text">${r.Symbol}</span>
           </div>
@@ -1037,12 +1074,13 @@ function renderRecommendations() {
       formatter: cell => {
         const d = cell.getRow().getData();
         const isStarred = getWatchlist().has(d.Symbol);
-        const star = isStarred ? "★" : "☆";
+        const star = getWatchlistIconHtml(isStarred);
         const starCls = isStarred ? "starred" : "";
+        const starTip = isStarred ? "Remove from Watchlist" : "Add to Watchlist";
         const badge = d._IsHeld ? ` ${PORTFOLIO_BADGE_HTML}` : (d._IsSoldOff ? ` ${PORTFOLIO_SOLD_BADGE_HTML}` : "");
         const newsBadge = window.getNewsBadgeHtml ? ` ${window.getNewsBadgeHtml(d.Symbol)}` : "";
         const userBadge = window.UserState ? window.UserState.getInlineBadgesHtml(d.Symbol) : "";
-        return `<button class="star-btn ${starCls}" data-sym="${d.Symbol}" onclick="toggleWatchlist('${d.Symbol}', event)">${star}</button>${d.Symbol}${badge}${newsBadge}${userBadge}`;
+        return `<button class="star-btn ${starCls}" data-sym="${d.Symbol}" title="${starTip}" aria-label="${starTip}" onclick="toggleWatchlist('${d.Symbol}', event)">${star}</button>${d.Symbol}${badge}${newsBadge}${userBadge}`;
       }
     },
     { title: "Action", field: "_Action", width: 120, formatter: actionBadgeFormatter },
@@ -1603,9 +1641,17 @@ async function generateStockReport(symbol) {
     if (pb != null && Number(pb) > 0) fundParts.push(`P/B ${Number(pb).toFixed(1)}`);
     if (debtPct != null && Number(debtPct) >= 0) fundParts.push(`Debt ${Math.round(Number(debtPct))}%`);
   }
+  const isWatchlisted = getWatchlist().has(symbol);
+  const isHeld = Boolean(snap && snap.active);
+  const isSoldOff = !isHeld && Boolean(snap && snap.closed);
+  const statusTags = [];
+  if (isHeld) statusTags.push('<span class="tag tag-blue">In Portfolio</span>');
+  else if (isSoldOff) statusTags.push('<span class="tag">Previously Sold Off</span>');
+  if (isWatchlisted) statusTags.push('<span class="tag tag-blue">Watchlisted</span>');
   const metaLinesHtml = [
-    secParts.length ? `<div class="sub-meta">${secParts.join(" · ")}</div>` : "",
-    fundParts.length ? `<div class="sub-meta">${fundParts.join(" · ")}</div>` : ""
+    statusTags.length ? `<div class="sub-meta" style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;">${statusTags.join("")}</div>` : "",
+    secParts.length ? `<div class="sub-meta">${_escHtml(secParts.join(" · "))}</div>` : "",
+    fundParts.length ? `<div class="sub-meta">${_escHtml(fundParts.join(" · "))}</div>` : ""
   ].join("");
 
   let planHtml = "<p>No active signal in the last 12 months.</p>";
@@ -1724,6 +1770,7 @@ async function generateStockReport(symbol) {
       `;
     }
 
+    const bestH = rec.Best_Horizon || "6M";
     horizonHtml = `
       <h3>Multi-Horizon Comparison</h3>
       <table>
@@ -1731,7 +1778,7 @@ async function generateStockReport(symbol) {
         <tbody>
           ${["1M", "3M", "6M"].map(hk => {
             const ph = projectRowForHorizon(rec, hk);
-            return `<tr><td>${hk}</td><td>${ph._Score}</td><td>${ph._Action}</td><td>${ph._Status}</td><td>₹${fmtInt(ph._Target1)}</td><td>₹${fmtInt(ph._StopLoss)}</td><td>${fmtPct(ph._ExpNet, true)}</td></tr>`;
+            return `<tr><td><strong>${hk}${hk === bestH ? " ★" : ""}</strong></td><td>${ph._Score}</td><td>${ph._Action}</td><td>${ph._Status}</td><td>₹${fmtInt(ph._Target1)}</td><td>₹${fmtInt(ph._StopLoss)}</td><td>${fmtPct(ph._ExpNet, true)}</td></tr>`;
           }).join("")}
         </tbody>
       </table>
@@ -1792,6 +1839,16 @@ async function generateStockReport(symbol) {
   if (snap && snap.hasPosition) {
     const a = snap.active;
     const c = snap.closed;
+    const groupedTx = Array.isArray(snap.groupedTransactions) ? snap.groupedTransactions.slice(0, 15) : [];
+    const pastTxTableHtml = groupedTx.length ? `
+      <h4 style="margin:10px 0 6px;font-size:12px;color:#334155;">Past Transactions (${groupedTx.length} grouped)</h4>
+      <table>
+        <thead><tr><th>Date</th><th>Type</th><th>Qty</th><th>Avg ₹</th><th>Value ₹</th></tr></thead>
+        <tbody>
+          ${groupedTx.map(t => `<tr><td>${_fmtDate(t.date)}</td><td><strong>${t.type === "buy" ? "BUY" : "SELL"}</strong></td><td>${t.qty}${t.fills > 1 ? ` (${t.fills})` : ""}</td><td>₹${fmtInt(t.avgPrice)}</td><td>${_fmtRs(t.totalValue)}</td></tr>`).join("")}
+        </tbody>
+      </table>
+    ` : "";
     portfolioHtml = `
       <h3>Portfolio Position</h3>
       <table>
@@ -1804,12 +1861,13 @@ async function generateStockReport(symbol) {
       </table>
       ${a ? `
         <table>
-          <tr><th>Active Verdict</th><td><strong>${a.Action}</strong> (${a.Status})</td><th>Mode / Hold</th><td>${a.Mode} • ${a.HoldRemaining}</td></tr>
-          <tr><th>Qty &amp; Avg Buy</th><td>${a.Qty} sh @ ${_fmtRs(a.AvgBuy)} (Cost ${_fmtRs(a.Invested)})</td><th>Current Price</th><td>${a.HasLtp ? `${_fmtRs(a.CurrentPrice)} (${snap.priceSource})` : "No LTP"} • Wt ${fmtPct(a.WeightPct)}</td></tr>
-          <tr><th>Target 1 / SL</th><td>T1 ${_fmtRs(a.Target1)} • SL ${_fmtRs(a.StopLoss)}</td><th>Reasoning</th><td>${a.ExecHint}</td></tr>
+          <tr><th>Active Verdict</th><td><strong>${_escHtml(a.Action)}</strong> (${_escHtml(a.Status)})</td><th>Mode / Hold</th><td>${_escHtml(a.Mode)} • ${_escHtml(a.HoldRemaining)}</td></tr>
+          <tr><th>Qty &amp; Avg Buy</th><td>${a.Qty} sh @ ${_fmtRs(a.AvgBuy)} (Cost ${_fmtRs(a.Invested)})</td><th>Current Price</th><td>${a.HasLtp ? `${_fmtRs(a.CurrentPrice)} (${_escHtml(snap.priceSource)})` : "No LTP"} • Wt ${fmtPct(a.WeightPct)}</td></tr>
+          <tr><th>Target 1 / SL</th><td>T1 ${_fmtRs(a.Target1)} • SL ${_fmtRs(a.StopLoss)}</td><th>Reasoning</th><td>${_escHtml(a.ExecHint)}</td></tr>
         </table>
       ` : ""}
-      ${c ? `<p><strong>Sold-Off History:</strong> Sold ${Number(c.qtySold.toFixed(2))} sh @ ${_fmtRs(c.avgExit)} (Buy ${_fmtRs(c.avgBuy)}) • Realized ${_fmtSignedRs(c.realizedPnl)} (${fmtPct(c.realizedPct, true)}) • ${c.holdDays}d held${c.postExitPct !== null ? ` • Post-Exit: ${c.postExitLabel} (${fmtPct(c.postExitPct, true)})` : ""}</p>` : ""}
+      ${c ? `<p><strong>Sold-Off History:</strong> Sold ${Number(c.qtySold.toFixed(2))} sh @ ${_fmtRs(c.avgExit)} (Buy ${_fmtRs(c.avgBuy)}) • Realized ${_fmtSignedRs(c.realizedPnl)} (${fmtPct(c.realizedPct, true)}) • ${c.holdDays}d held${c.postExitPct !== null ? ` • Post-Exit: ${_escHtml(c.postExitLabel)} (${fmtPct(c.postExitPct, true)})` : ""}</p>` : ""}
+      ${pastTxTableHtml}
     `;
   }
 
@@ -1867,35 +1925,80 @@ async function generateStockReport(symbol) {
   const newsHtml = matchedNews.length ? `
     <h3>Recent News &amp; Filings (${matchedNews.length})</h3>
     <table>
-      <thead><tr><th>Source</th><th>Published</th><th>Headline</th></tr></thead>
+      <thead><tr><th>Source</th><th>Published</th><th>Headline</th><th>Link</th></tr></thead>
       <tbody>
         ${matchedNews.map(it => {
           const dtStr = it.p ? new Date(it.p).toLocaleDateString("en-IN", { day: "2-digit", month: "short" }) : "-";
-          const cats = Array.isArray(it.cat) && it.cat.length ? ` [${it.cat.join(", ")}]` : "";
-          return `<tr><td>${it.s || (it.k === "filing" ? "NSE Filing" : "News")}</td><td>${dtStr}</td><td>${it.t || ""}${cats}</td></tr>`;
+          const catsArr = Array.isArray(it.cat) ? it.cat.map(c => (c === "SMART_MONEY" && it.side ? `SMART_MONEY · ${it.side}` : c)) : [];
+          const cats = catsArr.length ? ` [${catsArr.join(", ")}]` : "";
+          const safeU = _safeHttpUrl(it.u);
+          const linkCell = safeU
+            ? `<a href="${_escHtml(safeU)}" target="_blank" rel="noopener noreferrer">Open ↗</a>`
+            : "-";
+          return `<tr><td>${_escHtml(it.s || (it.k === "filing" ? "NSE Filing" : "News"))}</td><td>${_escHtml(dtStr)}</td><td>${_escHtml((it.t || "") + cats)}</td><td style="white-space:nowrap;">${linkCell}</td></tr>`;
         }).join("")}
       </tbody>
     </table>
   ` : "";
 
+  let notesAlertsHtml = "";
+  if (window.UserState) {
+    const uNote = typeof window.UserState.getNote === "function" ? window.UserState.getNote(symbol) : null;
+    const uAlerts = typeof window.UserState.getAlerts === "function"
+      ? window.UserState.getAlerts(symbol).filter(a => a.status !== "DONE")
+      : [];
+    if (uNote || uAlerts.length) {
+      const noteBlock = uNote ? `
+        <p style="margin:6px 0 8px;">
+          ${uNote.tag ? `<span class="tag tag-blue">${_escHtml(uNote.tag)}</span> ` : ""}
+          ${uNote.updatedAt ? `<span class="sub-meta">Updated ${_escHtml(_fmtBackupTime(uNote.updatedAt))}</span><br>` : ""}
+          <span style="white-space:pre-wrap;">${_escHtml(uNote.text || "")}</span>
+        </p>
+      ` : "";
+      const alertsBlock = uAlerts.length ? `
+        <table>
+          <thead><tr><th>Condition</th><th>Target ₹</th><th>Repeat</th><th>Status</th><th>Note</th></tr></thead>
+          <tbody>
+            ${uAlerts.map(al => `<tr><td>${_escHtml(al.condition)}</td><td>₹${fmtInt(al.price)}</td><td>${_escHtml(al.repeat || "ONCE")}</td><td><strong>${_escHtml(al.status)}</strong></td><td>${_escHtml(al.note || "-")}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      ` : "";
+      notesAlertsHtml = `<h3>Personal Notes &amp; Price Alerts</h3>${noteBlock}${alertsBlock}`;
+    }
+  }
+
+  const kiteToken = cachedKiteMap[symbol];
+  const refLinks = [
+    `<a href="https://www.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(symbol)}" target="_blank" rel="noopener noreferrer">TradingView ↗</a>`,
+    `<a href="https://www.screener.in/company/${encodeURIComponent(symbol)}/" target="_blank" rel="noopener noreferrer">Screener.in ↗</a>`,
+    kiteToken ? `<a href="https://kite.zerodha.com/chart/ext/tvc/NSE/${encodeURIComponent(symbol)}/${encodeURIComponent(kiteToken)}" target="_blank" rel="noopener noreferrer">Zerodha Kite ↗</a>` : ""
+  ].filter(Boolean).join(" &nbsp;·&nbsp; ");
+
+  const safeSym = _escHtml(symbol);
+  const safeComp = _escHtml(company);
   const win = window.open("", "_blank");
   if (!win) return;
-  win.document.write(`<!DOCTYPE html><html><head><title>${symbol} — StockSignals Report</title>
+  win.document.write(`<!DOCTYPE html><html><head><title>${safeSym} — StockSignals Report</title>
     <style>
       body { font-family: system-ui, -apple-system, sans-serif; color: #111; max-width: 820px; margin: 24px auto; padding: 0 16px; font-size: 13px; }
       .top { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 16px; }
       h1 { margin: 0; font-size: 22px; }
       .sub-meta { font-size: 11.5px; color: #475569; margin-top: 2px; }
+      .tag { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; border: 1px solid #cbd5e1; color: #334155; background: #f8fafc; }
+      .tag-blue { border-color: #93c5fd; color: #1d4ed8; background: #eff6ff; }
       h3 { margin: 18px 0 8px; font-size: 14px; text-transform: uppercase; color: #334155; }
       table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
       th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
       th { background: #f1f5f9; font-size: 12px; }
+      a { color: #2563eb; text-decoration: none; font-weight: 600; }
+      a:hover { text-decoration: underline; }
       .print-btn { padding: 8px 14px; background: #2563eb; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; }
-      .disc { margin-top: 24px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 11px; color: #64748b; }
+      .ref-links { margin-top: 14px; font-size: 12px; color: #475569; }
+      .disc { margin-top: 18px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 11px; color: #64748b; }
       @media print { .print-btn { display: none; } }
     </style></head><body>
     <div class="top">
-      <div><h1>${symbol} — ${company}</h1>${metaLinesHtml}<div class="sub-meta">Generated: ${todayStr}</div></div>
+      <div><h1>${safeSym} — ${safeComp}</h1>${metaLinesHtml}<div class="sub-meta">Generated: ${_escHtml(todayStr)}</div></div>
       <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
     </div>
     <h3>Recommendation</h3>
@@ -1903,9 +2006,11 @@ async function generateStockReport(symbol) {
     ${techHtml}
     ${horizonHtml}
     ${portfolioHtml}
+    ${notesAlertsHtml}
     ${histHtml}
     ${newsHtml}
     ${sizingHtml}
+    <div class="ref-links"><strong>Quick Links:</strong> ${refLinks}</div>
     <div class="disc">Educational &amp; research use only. Not SEBI-registered investment advice. Verify prices and liquidity before placing orders.</div>
   </body></html>`);
   win.document.close();
@@ -1939,7 +2044,9 @@ function _buildPastSignalsHtml(allSigs, curPrice = null) {
   `;
 }
 
-function openStockDrawer(symbol, opts = {}) {
+function openStockDrawer(rawSymbol, opts = {}) {
+  const symbol = _sanitizeSymbol(rawSymbol);
+  if (!symbol) return;
   drawerCurrentSymbol = symbol;
   const signalsReady = window.isSignalsLoaded ? window.isSignalsLoaded() : true;
   const rec = cachedRecommendations.find(r => r.Symbol === symbol);
@@ -1976,8 +2083,11 @@ function openStockDrawer(symbol, opts = {}) {
 
   const starBtn = document.getElementById("drawerStarBtn");
   const isStarred = watchlist.has(symbol);
-  starBtn.textContent = isStarred ? "★" : "☆";
+  const starTip = isStarred ? "Remove from Watchlist" : "Add to Watchlist";
+  starBtn.innerHTML = getWatchlistIconHtml(isStarred);
   starBtn.classList.toggle("starred", isStarred);
+  starBtn.title = starTip;
+  starBtn.setAttribute("aria-label", starTip);
   starBtn.setAttribute("data-sym", symbol);
   starBtn.onclick = e => toggleWatchlist(symbol, e);
 
@@ -2251,7 +2361,7 @@ function openStockDrawer(symbol, opts = {}) {
     : kiteWebUrl;
   const kiteAttrs = isAndroid
     ? `onclick="navigator.clipboard && navigator.clipboard.writeText('${symbol}').catch(()=>{})"`
-    : `target="_blank" rel="noopener"`;
+    : `target="_blank" rel="noopener noreferrer"`;
   const kiteLinkHtml = (kiteToken || isAndroid)
     ? `<a href="${kiteHref}" ${kiteAttrs} title="Open on Zerodha" aria-label="Open on Zerodha"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=kite.zerodha.com&amp;sz=32" alt="Zerodha" /></a>`
     : "";
@@ -2261,8 +2371,8 @@ function openStockDrawer(symbol, opts = {}) {
       <button class="drawer-btn drawer-btn-primary" type="button" title="Download PDF Report" aria-label="Download PDF Report" onclick="generateStockReport('${symbol}')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></button>
       <button class="drawer-btn" id="drawerShareBtn" type="button" title="Share Setup" aria-label="Share Setup" onclick="shareStockSetup('${symbol}')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></button>
       ${kiteLinkHtml}
-      <a href="https://www.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(symbol)}" target="_blank" rel="noopener" title="Open on TradingView" aria-label="Open on TradingView"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=tradingview.com&amp;sz=32" alt="TradingView" /></a>
-      <a href="https://www.screener.in/company/${encodeURIComponent(symbol)}/" target="_blank" rel="noopener" title="Open on Screener.in" aria-label="Open on Screener.in"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=screener.in&amp;sz=32" alt="Screener.in" /></a>
+      <a href="https://www.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(symbol)}" target="_blank" rel="noopener noreferrer" title="Open on TradingView" aria-label="Open on TradingView"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=tradingview.com&amp;sz=32" alt="TradingView" /></a>
+      <a href="https://www.screener.in/company/${encodeURIComponent(symbol)}/" target="_blank" rel="noopener noreferrer" title="Open on Screener.in" aria-label="Open on Screener.in"><img class="btn-logo" src="https://www.google.com/s2/favicons?domain=screener.in&amp;sz=32" alt="Screener.in" /></a>
     </div>
   `;
 
@@ -2351,6 +2461,7 @@ window.quickAddFromDrawer = quickAddFromDrawer;
 window.generateStockReport = generateStockReport;
 window.getWatchlist = getWatchlist;
 window.toggleWatchlist = toggleWatchlist;
+window.getWatchlistIconHtml = getWatchlistIconHtml;
 window.switchView = switchView;
 window.switchInfoTab = switchInfoTab;
 window.openDisclaimerModal = openDisclaimerModal;
@@ -2380,7 +2491,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Read URL params for PWA shortcuts / deep links (?tab=portfolio, ?symbol=RELIANCE)
   const urlParams = new URLSearchParams(window.location.search);
   const urlTab = (urlParams.get("tab") || "").toLowerCase();
-  const urlSym = (urlParams.get("symbol") || "").trim().toUpperCase();
+  const urlSym = _sanitizeSymbol(urlParams.get("symbol"));
   if (urlSym) pendingDeepLinkSymbol = urlSym;
 
   if (urlTab && VALID_VIEWS.has(urlTab)) {
@@ -2405,7 +2516,7 @@ document.addEventListener("DOMContentLoaded", () => {
     applyTheme(cur === "dark" ? "light" : "dark");
   });
 
-  document.getElementById("openDisclaimerBtn")?.addEventListener("click", openDisclaimerModal);
+  document.getElementById("openDisclaimerBtn")?.addEventListener("click", () => openDisclaimerModal("howto"));
 
   document.getElementById("globalSearchInput")?.addEventListener("input", e => {
     const val = e.target.value;

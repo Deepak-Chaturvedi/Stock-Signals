@@ -950,12 +950,21 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
 
         sr_price_map = {}
         sr_peak_map = {}
+        sr_usp_map = {}
+        sr_usp_date_map = {}
         if not sr_df.empty:
             sr_latest = sr_df.dropna(subset=["current_price"]).sort_values("Signal_date_dt").drop_duplicates(subset=["Symbol"], keep="last")
             sr_price_map = dict(zip(sr_latest["Symbol"], pd.to_numeric(sr_latest["current_price"], errors="coerce")))
+            has_usp_col = "Updated_Signal_Price" in sr_df.columns
             for _, r_sr in sr_df.iterrows():
-                key = (r_sr["Symbol"], str(r_sr["Signal_date"])[:10], str(r_sr["Signal_Type"]))
+                sdt_s = str(r_sr["Signal_date"])[:10]
+                key = (r_sr["Symbol"], sdt_s, str(r_sr["Signal_Type"]))
                 sr_peak_map[key] = pd.to_numeric(r_sr.get("ret_sinceSignal_max_price"), errors="coerce")
+                if has_usp_col:
+                    usp_v = pd.to_numeric(r_sr.get("Updated_Signal_Price"), errors="coerce")
+                    if pd.notna(usp_v) and float(usp_v) > 0:
+                        sr_usp_map[key] = float(usp_v)
+                        sr_usp_date_map[(r_sr["Symbol"], sdt_s)] = float(usp_v)
 
         details_df = pd.read_sql_query(
             """
@@ -1135,14 +1144,24 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             if pd.isna(sig_p) or sig_p <= 0:
                 continue
 
+            raw_sig_p = float(sig_p)
+            sig_dt_str = str(r["Signal_Date"])[:10]
+            adj_sig_p = sr_usp_map.get((sym, sig_dt_str, st))
+            if adj_sig_p is None:
+                adj_sig_p = sr_usp_date_map.get((sym, sig_dt_str))
+            if adj_sig_p is not None and adj_sig_p > 0:
+                sig_p = float(adj_sig_p)
+            else:
+                sig_p = raw_sig_p
+
             cur_p = pd.to_numeric(r.get("Current_Price"), errors="coerce")
             if pd.isna(cur_p) or cur_p <= 0:
                 cur_p = sr_price_map.get(sym, np.nan)
             if pd.isna(cur_p) or cur_p <= 0:
                 cur_p = sig_p
 
-            sig_p = float(sig_p)
             cur_p = float(cur_p)
+            split_ratio = (raw_sig_p / sig_p) if (raw_sig_p > 0 and sig_p > 0) else 1.0
 
             # Penny-stock filter: exclude stocks below min_price (default ₹10)
             if sig_p < min_price or cur_p < min_price:
@@ -1164,9 +1183,26 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
             flow_pen = 12.0 if has_neg_flow else 0.0
 
             ret_pct = round(((cur_p / sig_p) - 1.0) * 100.0, 2)
-            ema20_val = pd.to_numeric(r.get("Live_EMA20"), errors="coerce")
-            if pd.isna(ema20_val) or float(ema20_val) <= 0:
-                ema20_val = pd.to_numeric(r.get("Signal_EMA20"), errors="coerce")
+            live_ema20_raw = pd.to_numeric(r.get("Live_EMA20"), errors="coerce")
+            # Defense-in-depth: if a stock split occurred (split_ratio >= 1.5) and Live_EMA20 is still
+            # in pre-split scale (>= 1.75x cur_p while cur_p is near post-split sig_p), treat live
+            # moving averages / 52W high as unadjusted until the next price refresh repairs them.
+            stale_unadj_emas = bool(
+                split_ratio >= 1.5
+                and pd.notna(live_ema20_raw)
+                and float(live_ema20_raw) > 0
+                and (float(live_ema20_raw) / cur_p) >= 1.75
+                and abs(cur_p - sig_p) / sig_p < 0.35
+            )
+            if stale_unadj_emas:
+                ema20_val = np.nan
+            else:
+                ema20_val = live_ema20_raw
+                if pd.isna(ema20_val) or float(ema20_val) <= 0:
+                    sig_ema20 = pd.to_numeric(r.get("Signal_EMA20"), errors="coerce")
+                    if pd.notna(sig_ema20) and float(sig_ema20) > 0 and raw_sig_p > 0 and sig_p != raw_sig_p:
+                        sig_ema20 = float(sig_ema20) * (sig_p / raw_sig_p)
+                    ema20_val = sig_ema20
             pct_above_ema20 = (
                 round(((cur_p / float(ema20_val)) - 1.0) * 100.0, 2)
                 if pd.notna(ema20_val) and float(ema20_val) > 0
@@ -1181,8 +1217,8 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 entry_high = round(sig_p * 1.03, 2)
 
             # Live structural & trend health checks (v1.4.1)
-            live_ema50 = pd.to_numeric(r.get("Live_EMA50"), errors="coerce")
-            live_ema200 = pd.to_numeric(r.get("Live_EMA200"), errors="coerce")
+            live_ema50 = np.nan if stale_unadj_emas else pd.to_numeric(r.get("Live_EMA50"), errors="coerce")
+            live_ema200 = np.nan if stale_unadj_emas else pd.to_numeric(r.get("Live_EMA200"), errors="coerce")
             below_50 = pd.notna(live_ema50) and float(live_ema50) > 0 and cur_p < float(live_ema50)
             below_200 = pd.notna(live_ema200) and float(live_ema200) > 0 and cur_p < float(live_ema200)
             live_broken_trend = bool(
@@ -1190,8 +1226,10 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                 or ((below_50 or below_200) and ret_pct <= -4.0)
             )
 
-            live_high52 = pd.to_numeric(r.get("Live_High_52W"), errors="coerce")
-            if pd.notna(live_high52) and float(live_high52) > 0:
+            live_high52 = np.nan if stale_unadj_emas else pd.to_numeric(r.get("Live_High_52W"), errors="coerce")
+            if stale_unadj_emas:
+                pct_from_52wh = np.nan
+            elif pd.notna(live_high52) and float(live_high52) > 0:
                 pct_from_52wh = round(((cur_p / float(live_high52)) - 1.0) * 100.0, 2)
             else:
                 pct_from_52wh = pd.to_numeric(r.get("Live_Pct_From_52WH"), errors="coerce")
@@ -1302,6 +1340,8 @@ def generate_recommendations(db_path, lookback_days=365, table_name="SIGNAL_RECO
                     climax_warn = 1
 
             post_max_p = sr_peak_map.get((sym, str(r["Signal_Date"])[:10], st), np.nan)
+            if pd.notna(post_max_p) and split_ratio >= 1.5 and float(post_max_p) / max(sig_p, cur_p) >= split_ratio * 0.75:
+                post_max_p = float(post_max_p) / split_ratio
 
             h_stats_st = hist_stats.get(st, hist_stats.get("Accumulation", default_hist) if "Accumulation" in st else default_hist)
             sym_hist_1m = get_symbol_matured_history(sym_lookup, sym, sdt, st, 30)

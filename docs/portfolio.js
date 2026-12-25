@@ -2575,7 +2575,8 @@
     const appPrefs = {
       theme: _readRawStorage("stock_signals_theme_v1", "dark"),
       activeTab: _readRawStorage("stock_signals_active_tab_v1", "recommendations"),
-      newsLastSeen: _readRawStorage("stock_signals_news_last_seen_v1", null)
+      newsLastSeen: _readRawStorage("stock_signals_news_last_seen_v1", null),
+      newsRead: _getStorage("stock_signals_news_read_v1", {})
     };
     const notesCount = userState && userState.notes ? Object.keys(userState.notes).length : 0;
     const alertsCount = userState && Array.isArray(userState.alerts) ? userState.alerts.length : 0;
@@ -2726,6 +2727,16 @@
           const incSeen = parseInt(data.appPrefs.newsLastSeen, 10) || 0;
           if (incSeen > curSeen) _writeRawStorage("stock_signals_news_last_seen_v1", String(incSeen));
         }
+        if (data.appPrefs.newsRead && typeof data.appPrefs.newsRead === "object" && !Array.isArray(data.appPrefs.newsRead)) {
+          const curRead = _getStorage("stock_signals_news_read_v1", {});
+          const mergedRead = (curRead && typeof curRead === "object" && !Array.isArray(curRead)) ? { ...curRead } : {};
+          Object.entries(data.appPrefs.newsRead).forEach(([k, v]) => {
+            const ts = Number(v) || 0;
+            if (k && ts > (Number(mergedRead[k]) || 0)) mergedRead[k] = ts;
+          });
+          _setStorage("stock_signals_news_read_v1", mergedRead);
+          if (typeof global.reloadReadNewsCache === "function") global.reloadReadNewsCache();
+        }
       }
     } else {
       if (Array.isArray(data.trades)) saveTrades(data.trades);
@@ -2739,6 +2750,10 @@
         if (data.appPrefs.theme) _writeRawStorage("stock_signals_theme_v1", data.appPrefs.theme);
         if (data.appPrefs.activeTab) _writeRawStorage("stock_signals_active_tab_v1", data.appPrefs.activeTab);
         if (data.appPrefs.newsLastSeen) _writeRawStorage("stock_signals_news_last_seen_v1", data.appPrefs.newsLastSeen);
+        if (data.appPrefs.newsRead && typeof data.appPrefs.newsRead === "object" && !Array.isArray(data.appPrefs.newsRead)) {
+          _setStorage("stock_signals_news_read_v1", data.appPrefs.newsRead);
+          if (typeof global.reloadReadNewsCache === "function") global.reloadReadNewsCache();
+        }
       }
     }
 

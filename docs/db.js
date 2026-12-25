@@ -72,8 +72,16 @@
     });
   }
 
+  function sanitizeBranchParam(raw) {
+    const val = String(raw || "").trim();
+    if (!val || val.length > 120) return "";
+    if (!/^[A-Za-z0-9._\/-]+$/.test(val)) return "";
+    if (val.includes("..") || val.startsWith("/") || val.endsWith("/")) return "";
+    return val;
+  }
+
   async function fetchJsonWithFallback(relPath) {
-    const urlBranch = new URLSearchParams(global.location.search).get("branch");
+    const urlBranch = sanitizeBranchParam(new URLSearchParams(global.location.search).get("branch"));
     if (urlBranch) {
       const safeBranch = encodeURIComponent(urlBranch).replace(/%2F/g, "/");
       const url = `https://raw.githubusercontent.com/Deepak-Chaturvedi/Stock-Signals/${safeBranch}/docs/${relPath}`;
@@ -122,7 +130,7 @@
   }
 
   async function fetchDbBuffer() {
-    const urlBranch = new URLSearchParams(global.location.search).get("branch");
+    const urlBranch = sanitizeBranchParam(new URLSearchParams(global.location.search).get("branch"));
     const isLocal =
       global.location.hostname === "localhost" ||
       global.location.hostname === "127.0.0.1";

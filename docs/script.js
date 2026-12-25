@@ -169,9 +169,14 @@ function buildSignalColumns(sampleRow) {
         const val = cell.getValue();
         if (c === "Symbol" && val) {
           const isStarred = window.getWatchlist ? window.getWatchlist().has(val) : false;
-          const star = isStarred ? "★" : "☆";
+          const star = window.getWatchlistIconHtml
+            ? window.getWatchlistIconHtml(isStarred)
+            : (isStarred
+              ? `<svg class="ui-icon watch-icon" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`
+              : `<svg class="ui-icon watch-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`);
           const starCls = isStarred ? "starred" : "";
-          const starBtn = `<button class="star-btn ${starCls}" data-sym="${val}" onclick="toggleWatchlist('${val}', event)">${star}</button>`;
+          const starTip = isStarred ? "Remove from Watchlist" : "Add to Watchlist";
+          const starBtn = `<button class="star-btn ${starCls}" data-sym="${val}" title="${starTip}" aria-label="${starTip}" onclick="toggleWatchlist('${val}', event)">${star}</button>`;
           const pb = window.PortfolioEngine && typeof window.PortfolioEngine.getPortfolioBadgeHtml === "function"
             ? window.PortfolioEngine.getPortfolioBadgeHtml(val)
             : "";
@@ -210,9 +215,14 @@ function renderSignalsCards(rows) {
     const secStr = d["Sector"] && d["Sector"] !== "-" ? ` • ${d["Sector"]}` : "";
     const sym = d["Symbol"];
     const isStarred = watchlist.has(sym);
-    const star = isStarred ? "★" : "☆";
+    const star = window.getWatchlistIconHtml
+      ? window.getWatchlistIconHtml(isStarred)
+      : (isStarred
+        ? `<svg class="ui-icon watch-icon" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`
+        : `<svg class="ui-icon watch-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`);
     const starCls = isStarred ? "starred" : "";
-    const starBtn = `<button class="star-btn ${starCls}" data-sym="${sym}" onclick="toggleWatchlist('${sym}', event)">${star}</button>`;
+    const starTip = isStarred ? "Remove from Watchlist" : "Add to Watchlist";
+    const starBtn = `<button class="star-btn ${starCls}" data-sym="${sym}" title="${starTip}" aria-label="${starTip}" onclick="toggleWatchlist('${sym}', event)">${star}</button>`;
     const pb = window.PortfolioEngine && typeof window.PortfolioEngine.getPortfolioBadgeHtml === "function"
       ? window.PortfolioEngine.getPortfolioBadgeHtml(sym, portStatus)
       : "";

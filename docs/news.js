@@ -3,8 +3,12 @@
 (function (global) {
   const WATCHLIST_KEY = "stock_signals_watchlist_v1";
   const NEWS_LAST_SEEN_KEY = "stock_signals_news_last_seen_v1";
+  const NEWS_READ_KEY = "stock_signals_news_read_v1";
+  const NEWS_READ_MAX_AGE_MS = 95 * 86400000;
+  const NEWS_READ_MAX_ITEMS = 3500;
   const PAGE_SIZE = 50;
   let sessionPrevSeenMs = null;
+  let readNewsCache = null;
 
   const UI_ICONS = {
     picks: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
@@ -19,7 +23,11 @@
     risk: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
     smartMoney: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>`,
     news: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/></svg>`,
-    watch: `<svg class="ui-icon" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+    watch: `<svg class="ui-icon watch-badge-icon" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>`,
+    check: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
+    checkAll: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>`,
+    eye: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
+    eyeOff: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`,
   };
 
   const CATALYST_META = {
@@ -88,8 +96,113 @@
     sector: "ALL",        // ALL | <sector name>
     rangeDays: "7",       // 1 | 7 | 30 | ALL
     catalysts: new Set(), // Empty = ALL; multi-select: RESULTS | ORDER | DIVIDEND | DEAL | RISK
+    showRead: false,      // Hide read stories by default; user can toggle Show Read anytime
     visibleCount: PAGE_SIZE,
   };
+
+  function getStoryId(it) {
+    return String((it && (it.id || it.u)) || "").trim();
+  }
+
+  function loadReadNewsMap(forceReload = false) {
+    if (readNewsCache && !forceReload) return readNewsCache;
+    let map = {};
+    try {
+      if (typeof localStorage !== "undefined") {
+        const raw = localStorage.getItem(NEWS_READ_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const cutoff = Date.now() - NEWS_READ_MAX_AGE_MS;
+          const entries = Object.entries(parsed)
+            .filter(([k, v]) => k && Number(v) > cutoff)
+            .sort((a, b) => Number(b[1]) - Number(a[1]))
+            .slice(0, NEWS_READ_MAX_ITEMS);
+          entries.forEach(([k, v]) => { map[k] = Number(v); });
+        }
+      }
+    } catch {
+      map = {};
+    }
+    readNewsCache = map;
+    return readNewsCache;
+  }
+
+  function saveReadNewsMap(map) {
+    const cutoff = Date.now() - NEWS_READ_MAX_AGE_MS;
+    const pruned = {};
+    Object.entries(map || {})
+      .filter(([k, v]) => k && Number(v) > cutoff)
+      .sort((a, b) => Number(b[1]) - Number(a[1]))
+      .slice(0, NEWS_READ_MAX_ITEMS)
+      .forEach(([k, v]) => { pruned[k] = Number(v); });
+    readNewsCache = pruned;
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(NEWS_READ_KEY, JSON.stringify(pruned));
+      }
+    } catch (err) {
+      console.warn("Could not save read news state:", err);
+    }
+    if (global.UserState && typeof global.UserState.markModified === "function") {
+      global.UserState.markModified();
+    }
+  }
+
+  function isStoryRead(id) {
+    if (!id) return false;
+    const map = loadReadNewsMap();
+    return Boolean(map[id]);
+  }
+
+  function markNewsRead(id, rerender = true) {
+    const key = String(id || "").trim();
+    if (!key) return;
+    const map = loadReadNewsMap();
+    if (!map[key]) {
+      map[key] = Date.now();
+      saveReadNewsMap(map);
+      updateNewsNavUnreadDot(Boolean(typeof document !== "undefined" && document.getElementById("newsView")?.style.display !== "none"));
+      if (rerender) renderNewsView();
+    }
+  }
+
+  function toggleNewsRead(id, evt) {
+    if (evt) {
+      evt.stopPropagation();
+      evt.preventDefault();
+    }
+    const key = String(id || "").trim();
+    if (!key) return;
+    const map = loadReadNewsMap();
+    if (map[key]) {
+      delete map[key];
+    } else {
+      map[key] = Date.now();
+    }
+    saveReadNewsMap(map);
+    updateNewsNavUnreadDot(Boolean(typeof document !== "undefined" && document.getElementById("newsView")?.style.display !== "none"));
+    renderNewsView();
+  }
+
+  function toggleShowReadNews() {
+    newsState.showRead = !newsState.showRead;
+    newsState.visibleCount = PAGE_SIZE;
+    renderNewsView();
+  }
+
+  function markAllNewsRead() {
+    const { unreadItems } = computeFilteredNews();
+    if (!unreadItems.length) return;
+    const map = loadReadNewsMap();
+    const now = Date.now();
+    unreadItems.forEach(it => {
+      const sid = getStoryId(it);
+      if (sid) map[sid] = now;
+    });
+    saveReadNewsMap(map);
+    updateNewsNavUnreadDot(true);
+    renderNewsView();
+  }
 
   function syncScopeButtons() {
     const grp = document.getElementById("newsScopeSelector");
@@ -266,6 +379,7 @@
   }
 
   function updateNewsNavUnreadDot(forceClear = false) {
+    if (typeof document === "undefined") return;
     const dBtn = document.getElementById("tabNews");
     const mBtn = document.getElementById("mTabNews");
     if (forceClear) {
@@ -281,12 +395,16 @@
     }
     const cutoff = lastSeen > 0 ? lastSeen : Date.now() - 24 * 3600 * 1000;
     const portfolioSyms = getPortfolioSymbolSet();
+    const watchlistSyms = getWatchlistSymbolSet();
+    const readMap = loadReadNewsMap();
     const hasUnread = (newsPayload.items || []).some(it => {
       if (!it || !it.p) return false;
+      const sid = getStoryId(it);
+      if (sid && readMap[sid]) return false;
       const ts = new Date(it.p).getTime();
       if (isNaN(ts) || ts <= cutoff) return false;
       const syms = Array.isArray(it.syms) ? it.syms : [];
-      return syms.some(s => portfolioSyms.has(s) || coreCtx.recSymbols.has(s));
+      return syms.some(s => portfolioSyms.has(s) || watchlistSyms.has(s) || coreCtx.recSymbols.has(s));
     });
     dBtn?.classList.toggle("has-unread", hasUnread);
     mBtn?.classList.toggle("has-unread", hasUnread);
@@ -372,13 +490,14 @@
     if (sel.value !== current) newsState.sector = "ALL";
   }
 
-  function getFilteredNews() {
-    const q = (document.getElementById("globalSearchInput")?.value || "").trim().toLowerCase();
+  function computeFilteredNews() {
+    const q = (typeof document !== "undefined" ? (document.getElementById("globalSearchInput")?.value || "") : "").trim().toLowerCase();
     const portfolioSyms = getPortfolioSymbolSet();
+    const watchlistSyms = getWatchlistSymbolSet();
     const nowMs = Date.now();
     const maxAgeMs = newsState.rangeDays === "ALL" ? Infinity : parseInt(newsState.rangeDays, 10) * 86400000;
 
-    return (newsPayload.items || []).filter(it => {
+    const baseItems = (newsPayload.items || []).filter(it => {
       const syms = Array.isArray(it.syms) ? it.syms : [];
       const secs = Array.isArray(it.secs) ? it.secs : [];
       const cats = Array.isArray(it.cat) ? it.cat : [];
@@ -390,6 +509,7 @@
 
       const entitySets = [];
       if (newsState.scopes.has("PORTFOLIO")) entitySets.push(portfolioSyms);
+      if (newsState.scopes.has("WATCHLIST")) entitySets.push(watchlistSyms);
       if (newsState.scopes.has("SIGNALS")) entitySets.push(coreCtx.signalSymbols);
       if (newsState.scopes.has("RECOMMENDED")) entitySets.push(coreCtx.recSymbols);
       if (entitySets.length > 0) {
@@ -420,6 +540,19 @@
 
       return true;
     });
+
+    const readMap = loadReadNewsMap();
+    const unreadItems = baseItems.filter(it => {
+      const sid = getStoryId(it);
+      return !(sid && readMap[sid]);
+    });
+    const readHiddenCount = baseItems.length - unreadItems.length;
+    const items = newsState.showRead ? baseItems : unreadItems;
+    return { baseItems, unreadItems, items, readHiddenCount };
+  }
+
+  function getFilteredNews() {
+    return computeFilteredNews().items;
   }
 
   function syncHeaderUpdatedForNews() {
@@ -453,7 +586,11 @@
     return !isNaN(ts) && ts > sessionPrevSeenMs;
   }
 
-  function renderMetaAndTrending(filteredItems) {
+  function renderMetaAndTrending(filterResult) {
+    const filteredItems = Array.isArray(filterResult) ? filterResult : (filterResult?.items || []);
+    const unreadItems = Array.isArray(filterResult) ? filteredItems : (filterResult?.unreadItems || []);
+    const readHiddenCount = Array.isArray(filterResult) ? 0 : (filterResult?.readHiddenCount || 0);
+
     syncHeaderUpdatedForNews();
     const metaEl = document.getElementById("newsMetaStrip");
     const { active: portfolioSyms, soldOff: soldOffSyms } = getPortfolioSymbolStatus();
@@ -462,17 +599,31 @@
       const filteredCount = filteredItems.length;
       const filingCount = filteredItems.reduce((n, it) => n + (it.k === "filing" ? 1 : 0), 0);
       const newCount = filteredItems.reduce((n, it) => n + (isNewSinceLastVisit(it.p) ? 1 : 0), 0);
-      const parts = [`${filteredCount} of ${total} stories`];
+      const parts = [newsState.showRead ? `${filteredCount} of ${total} stories` : `${filteredCount} unread of ${total} stories`];
       if (filingCount > 0) parts.push(`${filingCount} filings`);
       if (newCount > 0) parts.push(`${newCount} new`);
+      if (newsState.showRead && readHiddenCount > 0) parts.push(`${readHiddenCount} read`);
       const countText = parts.join(" · ");
+      const watchlistSymsMeta = getWatchlistSymbolSet();
       const scopeHint =
         newsState.scopes.has("PORTFOLIO") && portfolioSyms.size === 0
           ? `<span class="news-hint">No portfolio uploaded yet — import CSV in Portfolio tab</span>`
-          : "";
+          : newsState.scopes.has("WATCHLIST") && watchlistSymsMeta.size === 0
+            ? `<span class="news-hint">No stocks bookmarked yet — tap the bookmark icon on any stock</span>`
+            : "";
+      const toggleReadLabel = newsState.showRead
+        ? `${UI_ICONS.eyeOff}<span>Hide Read${readHiddenCount > 0 ? ` (${readHiddenCount})` : ""}</span>`
+        : `${UI_ICONS.eye}<span>Show Read${readHiddenCount > 0 ? ` (${readHiddenCount})` : ""}</span>`;
+      const markAllBtn = unreadItems.length > 0
+        ? `<button type="button" id="newsMarkAllReadBtn" class="news-meta-btn" onclick="window.markAllNewsRead()" title="Mark all matching unread stories as read">${UI_ICONS.checkAll}<span>Mark all read</span></button>`
+        : "";
       metaEl.innerHTML =
         `<span class="news-meta-pill">${escapeHtml(countText)}</span>` +
-        `${scopeHint}`;
+        `${scopeHint}` +
+        `<span class="news-meta-actions">` +
+          `<button type="button" id="newsToggleReadBtn" class="news-meta-btn ${newsState.showRead ? "active" : ""}" onclick="window.toggleShowReadNews()" title="${newsState.showRead ? "Hide read stories" : "Include read stories"}">${toggleReadLabel}</button>` +
+          `${markAllBtn}` +
+        `</span>`;
     }
 
     const trendEl = document.getElementById("newsTrendingStrip");
@@ -484,6 +635,7 @@
       }
       trendEl.style.display = "flex";
       const q = (document.getElementById("globalSearchInput")?.value || "").trim().toUpperCase();
+      const watchlistSyms = getWatchlistSymbolSet();
       const activeBadge = (global.PortfolioEngine && global.PortfolioEngine.PORTFOLIO_BADGE_ACTIVE_HTML) || UI_ICONS.portfolio;
       const soldBadge = (global.PortfolioEngine && global.PortfolioEngine.PORTFOLIO_BADGE_SOLD_HTML) || UI_ICONS.portfolio;
       trendEl.innerHTML =
@@ -493,10 +645,15 @@
           const active = q === sym ? "active" : "";
           const isHeld = portfolioSyms.has(sym);
           const isSoldOff = !isHeld && soldOffSyms.has(sym);
+          const isWatch = watchlistSyms.has(sym);
           const badge = isHeld ? activeBadge : isSoldOff ? soldBadge : coreCtx.recSymbols.has(sym) ? UI_ICONS.picks : "";
-          const titleBase = tr.sec || ("Filter by " + sym);
-          const title = isHeld ? `${titleBase} · In Your Portfolio` : isSoldOff ? `${titleBase} · Previously Held (Sold Off)` : titleBase;
-          return `<button type="button" class="news-trend-chip ${active}" onclick="window.filterNewsBySymbol('${escapeHtml(sym)}')" title="${escapeHtml(title)}">${badge}<span>${escapeHtml(sym)}</span><span class="cnt">${Number(tr.count) || 0}</span></button>`;
+          const watchIcon = isWatch ? UI_ICONS.watch : "";
+          const titleParts = [tr.sec || ("Filter by " + sym)];
+          if (isHeld) titleParts.push("In Your Portfolio");
+          else if (isSoldOff) titleParts.push("Previously Held (Sold Off)");
+          else if (coreCtx.recSymbols.has(sym)) titleParts.push("In Picks");
+          if (isWatch) titleParts.push("In Watchlist");
+          return `<button type="button" class="news-trend-chip ${active}" onclick="window.filterNewsBySymbol('${escapeHtml(sym)}')" title="${escapeHtml(titleParts.join(" · "))}">${badge}${watchIcon}<span>${escapeHtml(sym)}</span><span class="cnt">${Number(tr.count) || 0}</span></button>`;
         }).join("");
     }
   }
@@ -521,11 +678,14 @@
       const isWatch = watchlistSyms.has(sym);
       const rm = coreCtx.recMeta[sym];
       const isStrong = rm && rm.action === "STRONG BUY";
-      const prefix = isHeld ? activeBadge : isSoldOff ? soldBadge : isRec ? UI_ICONS.picks : isWatch ? UI_ICONS.watch : "";
+      const primaryIcon = isHeld ? activeBadge : isSoldOff ? soldBadge : isRec ? UI_ICONS.picks : "";
+      const watchIcon = isWatch ? UI_ICONS.watch : "";
+      const prefix = primaryIcon + watchIcon;
       const cls = isHeld ? "held" : isSoldOff ? "sold-off" : isStrong ? "rec strong-rec" : isRec ? "rec" : "";
       const tipParts = [sym];
       if (isHeld) tipParts.push("In Portfolio");
       else if (isSoldOff) tipParts.push("Previously Held (Sold Off)");
+      if (isWatch) tipParts.push("In Watchlist");
       if (rm && rm.action) tipParts.push(`${rm.action}${rm.score != null ? ` (Score ${rm.score})` : ""}`);
       const uNote = global.UserState && typeof global.UserState.getNote === "function" ? global.UserState.getNote(sym) : null;
       const uAlerts = global.UserState && typeof global.UserState.getAlerts === "function"
@@ -552,22 +712,27 @@
       ? `<button type="button" class="news-sec-chip" onclick="window.filterNewsBySector('${escapeHtml(secs[0])}')" title="Filter by ${escapeHtml(secs[0])}">${escapeHtml(secs[0])}</button>`
       : "";
 
+    const sid = getStoryId(it);
+    const sidEsc = escapeHtml(sid);
+    const isRead = isStoryRead(sid);
+
     const alsoHtml = also.length
-      ? `<span class="news-also-links">${also.map(a => `<a href="${safeUrl(a.u)}" target="_blank" rel="noopener noreferrer">${escapeHtml(a.s)}</a>`).join(" · ")}</span>`
+      ? `<span class="news-also-links">${also.map(a => `<a href="${safeUrl(a.u)}" target="_blank" rel="noopener noreferrer" onclick="window.markNewsRead && window.markNewsRead('${sidEsc}')">${escapeHtml(a.s)}</a>`).join(" · ")}</span>`
       : "";
 
     const isRisk = cats.includes("RISK");
-    const isNew = isNewSinceLastVisit(it.p);
+    const isNew = !isRead && isNewSinceLastVisit(it.p);
     return `
-      <article class="news-card ${isFiling ? "is-filing" : ""} ${isRisk ? "has-risk" : ""}">
+      <article class="news-card ${isFiling ? "is-filing" : ""} ${isRisk ? "has-risk" : ""} ${isRead ? "is-read" : ""}">
         <div class="news-card-top">
           ${isNew ? `<span class="news-new-dot" title="New since last visit" aria-label="New"></span>` : ""}
           <span class="news-source-badge ${isFiling ? "filing" : ""}">${isFiling ? `${UI_ICONS.filings}<span>${escapeHtml(it.s || "NSE Filing")}</span>` : escapeHtml(it.s || "News")}</span>
           <span class="news-time" title="${escapeHtml(fullTs)}">${escapeHtml(rel)}</span>
           ${catBadges}
+          <button type="button" class="news-read-btn ${isRead ? "active" : ""}" onclick="window.toggleNewsRead('${sidEsc}', event)" title="${isRead ? "Mark as unread" : "Mark as read"}" aria-label="${isRead ? "Mark as unread" : "Mark as read"}">${UI_ICONS.check}</button>
         </div>
         <h3 class="news-headline">
-          <a href="${safeUrl(it.u)}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.t)}<span class="news-ext-arrow" aria-hidden="true">↗</span></a>
+          <a href="${safeUrl(it.u)}" target="_blank" rel="noopener noreferrer" onclick="window.markNewsRead && window.markNewsRead('${sidEsc}')">${escapeHtml(it.t)}<span class="news-ext-arrow" aria-hidden="true">↗</span></a>
         </h3>
         ${it.d ? `<p class="news-summary">${escapeHtml(it.d)}</p>` : ""}
         <div class="news-card-footer">
@@ -579,25 +744,34 @@
   }
 
   function renderNewsView() {
+    if (typeof document === "undefined") return;
     const container = document.getElementById("newsFeedContainer");
     const moreWrap = document.getElementById("newsLoadMoreWrap");
     if (!container) return;
 
-    const filtered = getFilteredNews();
-    renderMetaAndTrending(filtered);
+    const filterResult = computeFilteredNews();
+    const filtered = filterResult.items;
+    renderMetaAndTrending(filterResult);
 
     const { active: portfolioSyms, soldOff: soldOffSyms } = getPortfolioSymbolStatus();
+    const watchlistSyms = getWatchlistSymbolSet();
     if (!filtered.length) {
-      const msg =
-        newsState.scopes.has("PORTFOLIO") && portfolioSyms.size === 0
-          ? "Upload your portfolio CSV in the Portfolio tab to filter news strictly for your holdings (100% browser-local)."
-          : "No matching news or NSE filings for the selected filters.";
-      container.innerHTML = `<div class="news-empty-card">${escapeHtml(msg)}</div>`;
+      if (!newsState.showRead && filterResult.readHiddenCount > 0) {
+        const cnt = filterResult.readHiddenCount;
+        container.innerHTML = `<div class="news-empty-card">All ${cnt} matching ${cnt === 1 ? "story is" : "stories are"} marked as read.<button type="button" class="news-meta-btn active" style="margin-left:8px;" onclick="window.toggleShowReadNews()">${UI_ICONS.eye}<span>Show Read (${cnt})</span></button></div>`;
+      } else {
+        const msg =
+          newsState.scopes.has("PORTFOLIO") && portfolioSyms.size === 0
+            ? "Upload your portfolio CSV in the Portfolio tab to filter news strictly for your holdings (100% browser-local)."
+            : newsState.scopes.has("WATCHLIST") && watchlistSyms.size === 0
+              ? "No stocks in your Watchlist yet — tap the bookmark icon on any stock in Picks, Signals, or the Stock Drawer."
+              : "No matching news or NSE filings for the selected filters.";
+        container.innerHTML = `<div class="news-empty-card">${escapeHtml(msg)}</div>`;
+      }
       if (moreWrap) moreWrap.innerHTML = "";
       return;
     }
 
-    const watchlistSyms = getWatchlistSymbolSet();
     const slice = filtered.slice(0, newsState.visibleCount);
     container.innerHTML = slice.map(it => renderNewsCard(it, portfolioSyms, watchlistSyms, soldOffSyms)).join("");
 
@@ -921,5 +1095,10 @@
   global.getNewsBadgeHtml = getNewsBadgeHtml;
   global.getPortfolioNewsSummary = getPortfolioNewsSummary;
   global.openPortfolioNews = openPortfolioNews;
+  global.markNewsRead = markNewsRead;
+  global.toggleNewsRead = toggleNewsRead;
+  global.toggleShowReadNews = toggleShowReadNews;
+  global.markAllNewsRead = markAllNewsRead;
+  global.reloadReadNewsCache = () => loadReadNewsMap(true);
   global.getCachedNewsItems = () => (newsPayload && Array.isArray(newsPayload.items) ? newsPayload.items : []);
 })(window);
