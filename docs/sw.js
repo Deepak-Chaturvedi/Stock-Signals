@@ -1,6 +1,6 @@
 // sw.js — Network-First Service Worker for StockSignals PWA (UI + Tabulator CDN)
 
-const CACHE_NAME = "stock-signals-ui-v74";
+const CACHE_NAME = "stock-signals-ui-v84";
 const CDN_CACHE_NAME = "stock-signals-cdn-v1";
 const STATIC_ASSETS = [
   "./",
@@ -9,6 +9,7 @@ const STATIC_ASSETS = [
   "./db.js",
   "./queries.js",
   "./portfolio.js",
+  "./user_state.js",
   "./script.js",
   "./news.js",
   "./recommendations.js",
@@ -54,8 +55,12 @@ self.addEventListener("fetch", event => {
     return;
   }
 
-  // Cache-first for Tabulator CDN assets so the Signals tab works offline
-  if (url.startsWith("https://unpkg.com/tabulator-tables@")) {
+  // Cache-first for Tabulator & SheetJS CDN assets so Signals & Excel import work offline
+  if (
+    url.startsWith("https://unpkg.com/tabulator-tables@")
+    || url.startsWith("https://cdn.sheetjs.com/")
+    || url.startsWith("https://unpkg.com/xlsx@")
+  ) {
     event.respondWith(
       caches.open(CDN_CACHE_NAME).then(async cache => {
         const cached = await cache.match(req);

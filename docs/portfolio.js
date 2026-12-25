@@ -80,13 +80,39 @@
   }
 
   function normalizeDate(raw) {
-    const s = String(raw || "").trim();
+    if (raw === null || raw === undefined || raw === "") return "";
+    // JS Date object (from SheetJS cellDates: true)
+    if (raw instanceof Date) {
+      if (isNaN(raw.getTime())) return "";
+      const y = raw.getFullYear();
+      const m = String(raw.getMonth() + 1).padStart(2, "0");
+      const d = String(raw.getDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    }
+    // Excel serial date number (e.g. 46380 or 46380.40434)
+    if (typeof raw === "number" && isFinite(raw) && raw > 25000 && raw < 75000) {
+      const dt = new Date(Math.round((raw - 25569) * 86400000));
+      if (!isNaN(dt.getTime())) {
+        const y = dt.getUTCFullYear();
+        const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+        const d = String(dt.getUTCDate()).padStart(2, "0");
+        return `${y}-${m}-${d}`;
+      }
+    }
+    const s = String(raw).trim();
     if (!s) return "";
-    // YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS
-    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
-    // DD-MMM-YY or DD-MMM-YYYY (e.g., 08-May-26, 08-May-2026)
-    const dmyText = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3})[-/\s](\d{2,4})/);
+    // Numeric string Excel serial date
+    if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+      const serial = parseFloat(s);
+      if (serial > 25000 && serial < 75000) return normalizeDate(serial);
+    }
+    // YYYY-MM-DD or YYYY/MM/DD with optional time (T09:33:55 or 09:33:55)
+    const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/);
+    if (iso) {
+      return `${iso[1]}-${iso[2].padStart(2, "0")}-${iso[3].padStart(2, "0")}`;
+    }
+    // DD-MMM-YY or DD-MMM-YYYY or "24 Dec 2026, 09:42 AM"
+    const dmyText = s.match(/^(\d{1,2})[-/\s,]+([A-Za-z]{3})[a-z]*[-/\s,]+(\d{2,4})(?:[\s,T].*)?$/);
     if (dmyText) {
       const dd = dmyText[1].padStart(2, "0");
       const mm = MONTHS[dmyText[2].toLowerCase()];
@@ -99,12 +125,31 @@
         return `${yyyy}-${mm}-${dd}`;
       }
     }
-    // DD/MM/YYYY or DD-MM-YYYY
-    const dmyNum = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+    // MMM DD, YYYY with optional time (e.g. "Dec 24, 2026 09:42 AM")
+    const mdyText = s.match(/^([A-Za-z]{3})[a-z]*[\s]+(\d{1,2})[\s,]+(\d{2,4})(?:[\s,T].*)?$/);
+    if (mdyText) {
+      const mm = MONTHS[mdyText[1].toLowerCase()];
+      if (mm) {
+        const dd = mdyText[2].padStart(2, "0");
+        let yyyy = mdyText[3];
+        if (yyyy.length === 2) {
+          const yy = parseInt(yyyy, 10);
+          yyyy = String(yy <= 79 ? 2000 + yy : 1900 + yy);
+        }
+        return `${yyyy}-${mm}-${dd}`;
+      }
+    }
+    // DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY or 2-digit year with optional time ("24-12-2026 09:42:15 AM")
+    const dmyNum = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?:[\s,T].*)?$/);
     if (dmyNum) {
       const dd = dmyNum[1].padStart(2, "0");
       const mm = dmyNum[2].padStart(2, "0");
-      return `${dmyNum[3]}-${mm}-${dd}`;
+      let yyyy = dmyNum[3];
+      if (yyyy.length === 2) {
+        const yy = parseInt(yyyy, 10);
+        yyyy = String(yy <= 79 ? 2000 + yy : 1900 + yy);
+      }
+      return `${yyyy}-${mm}-${dd}`;
     }
     return "";
   }
@@ -194,8 +239,12 @@
     return rows;
   }
 
+  function _normalizeHeader(h) {
+    return String(h ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  }
+
   function findColIndex(headers, aliases) {
-    const norm = headers.map(h => h.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""));
+    const norm = headers.map(_normalizeHeader);
     for (const a of aliases) {
       const idx = norm.indexOf(a);
       if (idx !== -1) return idx;
@@ -204,31 +253,107 @@
   }
 
   function parseNum(raw) {
-    if (raw === null || raw === undefined) return NaN;
+    if (raw === null || raw === undefined || raw === "") return NaN;
+    if (typeof raw === "number") return isFinite(raw) ? raw : NaN;
     const cleaned = String(raw).replace(/[₹,\s]/g, "");
     return parseFloat(cleaned);
   }
 
-  function parseNormalizedCSV(csvText) {
-    const matrix = parseCSVMatrix(csvText);
+  const SYM_ALIASES = [
+    "symbol", "trading_symbol", "tradingsymbol", "scrip", "scrip_name", "instrument",
+    "stock_symbol", "stock", "stock_name", "company", "company_name", "security",
+    "security_name", "ticker", "name"
+  ];
+  const ISIN_ALIASES = ["isin", "isin_no", "isin_number", "isin_code"];
+  const QTY_ALIASES = [
+    "quantity", "qty", "quantity_available", "net_qty", "net_quantity",
+    "shares", "units", "avail_qty", "executed_qty", "traded_qty", "filled_qty"
+  ];
+  const PRICE_ALIASES = [
+    "price", "avg_price", "average_price", "average_buy_price", "avg_buy_price",
+    "avg_cost", "buy_avg", "buy_price", "rate", "execution_price", "trade_price",
+    "executed_price", "unit_price", "cost_per_share"
+  ];
+  const VALUE_ALIASES = [
+    "value", "trade_value", "order_value", "buy_value", "invested_value", "invested_amount",
+    "total_value", "net_value", "amount", "total_amount", "net_amount", "consideration",
+    "turnover", "cost"
+  ];
+  const TYPE_ALIASES = ["trade_type", "type", "buy_sell", "side", "action", "transaction_type", "order_type"];
+  const STATUS_ALIASES = ["order_status", "status", "trade_status", "state"];
+  const DATE_ALIASES = [
+    "trade_date", "execution_date", "execution_date_and_time", "order_execution_time",
+    "execution_time", "date", "date_time", "datetime", "buy_date", "timestamp",
+    "transaction_date", "transaction_date_time", "order_date"
+  ];
+  const DIV_ALIASES = ["dividend", "net_dividend", "dividend_amount", "net_dividend_amount", "div_amount", "amount"];
+  const DIV_DATE_ALIASES = ["ex_date", "date", "dividend_date", "payment_date", "trade_date"];
+  const ID_ALIASES = ["trade_id", "exchange_order_id", "order_id", "trade_no", "id"];
+  const LTP_ALIASES = ["ltp", "last_price", "close", "closing_price", "previous_closing_price", "current_price", "cmp", "market_price"];
+  const MKT_VAL_ALIASES = ["market_value", "cur_val", "current_value", "present_value", "closing_value"];
+  const BAL_QTY_ALIASES = ["balance_quantity", "bal_qty", "balance_qty", "quantity_available"];
+
+  function findHeaderRowIndex(matrix, maxScan = 45) {
+    if (!Array.isArray(matrix) || !matrix.length) return 0;
+    const limit = Math.min(matrix.length, maxScan);
+    let bestIdx = 0;
+    let bestScore = -1;
+    for (let i = 0; i < limit; i++) {
+      const row = matrix[i];
+      if (!Array.isArray(row)) continue;
+      const nonEmpty = row.filter(c => String(c ?? "").trim() !== "").length;
+      if (nonEmpty < 2) continue;
+      let score = 0;
+      const hasSym = findColIndex(row, SYM_ALIASES) !== -1;
+      const hasIsin = findColIndex(row, ISIN_ALIASES) !== -1;
+      const hasQty = findColIndex(row, QTY_ALIASES) !== -1;
+      const hasPrice = findColIndex(row, PRICE_ALIASES) !== -1;
+      const hasVal = findColIndex(row, VALUE_ALIASES) !== -1;
+      const hasDate = findColIndex(row, DATE_ALIASES) !== -1 || findColIndex(row, DIV_DATE_ALIASES) !== -1;
+      const hasType = findColIndex(row, TYPE_ALIASES) !== -1;
+      const hasDiv = row.some(c => _normalizeHeader(c).includes("dividend"));
+      if (hasSym) score += 3;
+      if (hasIsin) score += 2;
+      if (hasQty) score += 3;
+      if (hasPrice) score += 3;
+      else if (hasVal) score += 2;
+      if (hasDate) score += 2;
+      if (hasType) score += 2;
+      if (hasDiv) score += 3;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    return bestScore >= 5 ? bestIdx : 0;
+  }
+
+  function parseNormalizedMatrix(rawMatrix) {
+    if (!Array.isArray(rawMatrix) || rawMatrix.length < 2) {
+      return { kind: "INVALID", rows: [], headers: [] };
+    }
+    const headerIdx = findHeaderRowIndex(rawMatrix);
+    const matrix = rawMatrix.slice(headerIdx).filter(r => Array.isArray(r) && r.some(c => String(c ?? "").trim() !== ""));
     if (matrix.length < 2) return { kind: "INVALID", rows: [], headers: [] };
 
-    const headers = matrix[0];
-    const normHeaders = headers.map(h => h.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""));
+    const headers = matrix[0].map(h => String(h ?? "").trim());
+    const normHeaders = headers.map(_normalizeHeader);
 
-    const symIdx = findColIndex(headers, ["symbol", "instrument", "scrip", "stock", "stock_name", "trading_symbol", "tradingsymbol", "ticker", "company"]);
-    const isinIdx = findColIndex(headers, ["isin", "isin_no", "isin_number", "isin_code"]);
-    const divIdx = findColIndex(headers, ["dividend", "net_dividend", "dividend_amount", "net_dividend_amount", "div_amount", "amount"]);
-    const amountIdx = findColIndex(headers, ["amount", "net_amount", "dividend", "net_dividend", "dividend_amount", "net_dividend_amount", "div_amount"]);
+    const symIdx = findColIndex(headers, SYM_ALIASES);
+    const isinIdx = findColIndex(headers, ISIN_ALIASES);
+    const divIdx = findColIndex(headers, DIV_ALIASES);
+    const amountIdx = findColIndex(headers, VALUE_ALIASES);
     const isDividend = (symIdx !== -1 || isinIdx !== -1) && divIdx !== -1 && normHeaders.some(h => h.includes("dividend"));
 
     if (isDividend) {
-      const dtIdx = findColIndex(headers, ["ex_date", "date", "dividend_date", "payment_date", "trade_date"]);
+      const dtIdx = findColIndex(headers, DIV_DATE_ALIASES);
       const divs = [];
       const divOcc = {};
       for (let i = 1; i < matrix.length; i++) {
         const cols = matrix[i];
-        const sym = resolveSymbol(symIdx !== -1 ? cols[symIdx] : "", isinIdx !== -1 ? cols[isinIdx] : "");
+        const rawSymVal = symIdx !== -1 ? String(cols[symIdx] ?? "").trim() : "";
+        if (/^(total|grand\s+total|subtotal|summary)$/i.test(rawSymVal)) continue;
+        const sym = resolveSymbol(rawSymVal, isinIdx !== -1 ? cols[isinIdx] : "");
         const amt = Math.abs(parseNum(cols[divIdx]));
         const dt = dtIdx !== -1 ? normalizeDate(cols[dtIdx]) : "";
         if (sym && !isNaN(amt) && amt > 0) {
@@ -240,16 +365,18 @@
       return { kind: "DIVIDEND", rows: divs, headers };
     }
 
-    const qtyIdx = findColIndex(headers, ["quantity", "qty", "net_qty", "net_quantity", "shares", "units", "avail_qty"]);
-    const priceIdx = findColIndex(headers, ["price", "avg_price", "average_price", "avg_cost", "buy_avg", "buy_price", "rate", "execution_price", "trade_price"]);
-    const typeIdx = findColIndex(headers, ["trade_type", "type", "buy_sell", "side", "action", "transaction_type"]);
-    const dateIdx = findColIndex(headers, ["trade_date", "date", "execution_date", "order_execution_time", "buy_date", "timestamp", "transaction_date"]);
-    const idIdx = findColIndex(headers, ["trade_id", "order_id", "id"]);
-    const ltpIdx = findColIndex(headers, ["ltp", "last_price", "close", "current_price", "cmp", "market_price"]);
-    const mktValIdx = findColIndex(headers, ["market_value", "cur_val", "current_value", "present_value"]);
-    const balQtyIdx = findColIndex(headers, ["balance_quantity", "bal_qty", "balance_qty"]);
+    const qtyIdx = findColIndex(headers, QTY_ALIASES);
+    const priceIdx = findColIndex(headers, PRICE_ALIASES);
+    const valIdx = amountIdx;
+    const typeIdx = findColIndex(headers, TYPE_ALIASES);
+    const statusIdx = findColIndex(headers, STATUS_ALIASES);
+    const dateIdx = findColIndex(headers, DATE_ALIASES);
+    const idIdx = findColIndex(headers, ID_ALIASES);
+    const ltpIdx = findColIndex(headers, LTP_ALIASES);
+    const mktValIdx = findColIndex(headers, MKT_VAL_ALIASES);
+    const balQtyIdx = findColIndex(headers, BAL_QTY_ALIASES);
 
-    if ((symIdx === -1 && isinIdx === -1) || qtyIdx === -1 || priceIdx === -1) {
+    if ((symIdx === -1 && isinIdx === -1) || qtyIdx === -1 || (priceIdx === -1 && valIdx === -1)) {
       return { kind: "NEEDS_MAPPER", rows: matrix, headers };
     }
 
@@ -260,19 +387,32 @@
     const divOcc = {};
     for (let i = 1; i < matrix.length; i++) {
       const cols = matrix[i];
-      const maxReqIdx = Math.max(symIdx, isinIdx, qtyIdx, priceIdx);
+      const maxReqIdx = Math.max(symIdx, isinIdx, qtyIdx, priceIdx !== -1 ? priceIdx : valIdx);
       if (cols.length <= maxReqIdx) continue;
 
-      const sym = resolveSymbol(symIdx !== -1 ? cols[symIdx] : "", isinIdx !== -1 ? cols[isinIdx] : "");
+      // Skip cancelled / rejected / pending orders (common in Groww & broker order books)
+      if (statusIdx !== -1) {
+        const rawStatus = String(cols[statusIdx] ?? "").trim();
+        if (rawStatus && /cancel|reject|fail|expire|pending|open/i.test(rawStatus)) continue;
+      }
+
+      const rawSymVal = symIdx !== -1 ? String(cols[symIdx] ?? "").trim() : "";
+      if (/^(total|grand\s+total|subtotal|summary)$/i.test(rawSymVal)) continue;
+
+      const sym = resolveSymbol(rawSymVal, isinIdx !== -1 ? cols[isinIdx] : "");
       if (!sym) continue;
 
       const dt = dateIdx !== -1 ? normalizeDate(cols[dateIdx]) : "";
 
-      // Extract fallback LTP from LTP column or Market Value / Balance Quantity
+      const rawQty = parseNum(cols[qtyIdx]);
+      const rawPrice = priceIdx !== -1 ? parseNum(cols[priceIdx]) : NaN;
+      const rawVal = valIdx !== -1 ? parseNum(cols[valIdx]) : NaN;
+
+      // Extract fallback LTP from LTP column or Market/Closing Value / Qty
       let impliedLtp = ltpIdx !== -1 ? parseNum(cols[ltpIdx]) : NaN;
-      if ((isNaN(impliedLtp) || impliedLtp <= 0) && mktValIdx !== -1 && balQtyIdx !== -1) {
+      if ((isNaN(impliedLtp) || impliedLtp <= 0) && mktValIdx !== -1) {
         const mv = parseNum(cols[mktValIdx]);
-        const bq = parseNum(cols[balQtyIdx]);
+        const bq = balQtyIdx !== -1 ? parseNum(cols[balQtyIdx]) : Math.abs(rawQty);
         if (!isNaN(mv) && !isNaN(bq) && mv > 0 && bq > 0) {
           impliedLtp = mv / bq;
         }
@@ -284,13 +424,10 @@
         }
       }
 
-      const rawType = typeIdx !== -1 ? String(cols[typeIdx] || "").trim().toLowerCase() : "";
-      const rawQty = parseNum(cols[qtyIdx]);
-      const rawPrice = parseNum(cols[priceIdx]);
-      const rawAmt = amountIdx !== -1 ? parseNum(cols[amountIdx]) : NaN;
+      const rawType = typeIdx !== -1 ? String(cols[typeIdx] ?? "").trim().toLowerCase() : "";
 
       if (rawType.includes("dividend")) {
-        const amt = !isNaN(rawAmt) ? Math.abs(rawAmt) : (!isNaN(rawPrice) ? Math.abs(rawPrice) : NaN);
+        const amt = !isNaN(rawVal) ? Math.abs(rawVal) : (!isNaN(rawPrice) ? Math.abs(rawPrice) : NaN);
         if (!isNaN(amt) && amt > 0) {
           const base = `${sym}|${dt}|${amt}`;
           divOcc[base] = (divOcc[base] || 0) + 1;
@@ -329,10 +466,14 @@
 
       const qty = Math.abs(rawQty);
       let price = rawPrice;
-      if (!isNaN(qty) && qty > 0 && isNaN(price)) {
-        price = (!isNaN(rawAmt) && Math.abs(rawAmt) > 0) ? Math.abs(rawAmt) / qty : 0;
+      if (!isNaN(qty) && qty > 0 && (isNaN(price) || price < 0)) {
+        if (!isNaN(rawVal) && Math.abs(rawVal) > 0) {
+          price = Number((Math.abs(rawVal) / qty).toFixed(4));
+        } else {
+          price = 0;
+        }
       }
-      const tid = idIdx !== -1 ? String(cols[idIdx] || "") : "";
+      const tid = idIdx !== -1 ? String(cols[idIdx] ?? "").trim() : "";
       if (!isNaN(qty) && !isNaN(price) && qty > 0 && price >= 0) {
         let dedupId;
         if (tid) {
@@ -346,6 +487,97 @@
       }
     }
     return { kind: "TRADES", rows: trades, dividends: inlineDividends, csvPrices, headers };
+  }
+
+  function parseNormalizedCSV(csvText) {
+    return parseNormalizedMatrix(parseCSVMatrix(csvText));
+  }
+
+  let sheetJsPromise = null;
+  function loadSheetJS() {
+    if (global.XLSX && typeof global.XLSX.read === "function") {
+      return Promise.resolve(global.XLSX);
+    }
+    if (sheetJsPromise) return sheetJsPromise;
+    if (typeof document === "undefined") {
+      return Promise.reject(new Error("Excel parser requires a browser environment or XLSX library."));
+    }
+    const urls = [
+      "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js",
+      "https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js"
+    ];
+    const loadScript = url => new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = url;
+      s.async = true;
+      s.onload = () => (global.XLSX ? resolve(global.XLSX) : reject(new Error("XLSX global missing")));
+      s.onerror = () => reject(new Error(`Failed to load ${url}`));
+      document.head.appendChild(s);
+    });
+    sheetJsPromise = loadScript(urls[0])
+      .catch(() => loadScript(urls[1]))
+      .catch(err => {
+        sheetJsPromise = null;
+        throw err;
+      });
+    return sheetJsPromise;
+  }
+
+  function parseWorkbookArrayBuffer(arrayBuffer, xlsxLib) {
+    const XLSX = xlsxLib || global.XLSX;
+    if (!XLSX || typeof XLSX.read !== "function") {
+      throw new Error("Excel parser not loaded.");
+    }
+    const wb = XLSX.read(arrayBuffer, { type: "array", cellDates: true, raw: true });
+    const sheetNames = Array.isArray(wb.SheetNames) ? wb.SheetNames : [];
+    const allTrades = [];
+    const allDividends = [];
+    const allCsvPrices = {};
+    let bestMapper = null;
+    let lastHeaders = [];
+
+    for (const name of sheetNames) {
+      const sheet = wb.Sheets[name];
+      if (!sheet) continue;
+      const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", raw: true });
+      if (!Array.isArray(matrix) || matrix.length < 2) continue;
+      const parsed = parseNormalizedMatrix(matrix);
+      if (parsed.kind === "TRADES" && (parsed.rows.length || (parsed.dividends && parsed.dividends.length))) {
+        allTrades.push(...parsed.rows);
+        if (Array.isArray(parsed.dividends)) allDividends.push(...parsed.dividends);
+        if (parsed.csvPrices) Object.assign(allCsvPrices, parsed.csvPrices);
+        lastHeaders = parsed.headers || lastHeaders;
+      } else if (parsed.kind === "DIVIDEND" && parsed.rows.length) {
+        allDividends.push(...parsed.rows);
+        lastHeaders = parsed.headers || lastHeaders;
+      } else if (parsed.kind === "NEEDS_MAPPER" && (!bestMapper || parsed.rows.length > bestMapper.rows.length)) {
+        bestMapper = parsed;
+      }
+    }
+
+    if (allTrades.length) {
+      return { kind: "TRADES", rows: allTrades, dividends: allDividends, csvPrices: allCsvPrices, headers: lastHeaders };
+    }
+    if (allDividends.length) {
+      return { kind: "DIVIDEND", rows: allDividends, headers: lastHeaders };
+    }
+    if (bestMapper) return bestMapper;
+    return { kind: "INVALID", rows: [], headers: [] };
+  }
+
+  async function parseBrokerFile(file) {
+    if (!file) return { kind: "INVALID", rows: [], headers: [] };
+    const name = String(file.name || "").toLowerCase();
+    const isExcel = /\.(xlsx|xls|xlsb|ods)$/i.test(name)
+      || String(file.type || "").includes("spreadsheet")
+      || String(file.type || "").includes("ms-excel");
+    if (isExcel) {
+      const XLSX = await loadSheetJS();
+      const buf = await file.arrayBuffer();
+      return parseWorkbookArrayBuffer(buf, XLSX);
+    }
+    const text = await file.text();
+    return parseNormalizedCSV(text);
   }
 
   /* ==========================================================
@@ -397,6 +629,7 @@
 
   function saveTrades(trades) {
     _setStorage(TRADES_STORAGE_KEY, trades);
+    if (global.UserState && typeof global.UserState.markModified === "function") global.UserState.markModified();
   }
 
   function getDividends() {
@@ -405,6 +638,7 @@
 
   function saveDividends(divs) {
     _setStorage(DIVIDENDS_STORAGE_KEY, divs);
+    if (global.UserState && typeof global.UserState.markModified === "function") global.UserState.markModified();
   }
 
   function getMeta() {
@@ -427,6 +661,7 @@
 
   function saveMeta(meta) {
     _setStorage(META_STORAGE_KEY, meta);
+    if (global.UserState && typeof global.UserState.markModified === "function") global.UserState.markModified();
   }
 
   function mergeCsvPrices(newPrices) {
@@ -2056,7 +2291,12 @@
     let rows = pState.scope === "ACTIVE" ? activeRows : (pState.scope === "SOLD" ? closedRows : [...activeRows, ...closedRows]);
 
     const q = (pState.search || (document.getElementById("globalSearchInput")?.value || "")).trim().toLowerCase();
-    if (q) rows = rows.filter(r => r.Symbol.toLowerCase().includes(q));
+    if (q) {
+      rows = rows.filter(r =>
+        r.Symbol.toLowerCase().includes(q) ||
+        Boolean(global.UserState && global.UserState.matchesNoteQuery(r.Symbol, q))
+      );
+    }
 
     if (pState.action !== "ALL") {
       if (pState.action === "PYRAMID") rows = rows.filter(r => r.Action === "PYRAMID" || r.Action === "ADD");
@@ -2082,7 +2322,7 @@
         cardsWrap.innerHTML = rows.length ? rows.map(r => `
           <div class="stock-card" onclick="window.openStockDrawer && window.openStockDrawer('${r.Symbol}')">
             <div class="card-top">
-              <div class="card-sym">${r.Symbol} ${r.IsClosed ? PORTFOLIO_BADGE_SOLD_HTML : PORTFOLIO_BADGE_ACTIVE_HTML} ${global.getNewsBadgeHtml ? global.getNewsBadgeHtml(r.Symbol) : ""} <span class="card-sub" style="margin:0">(${r.Qty} @ ₹${fmtInt(r.AvgBuy)})</span></div>
+              <div class="card-sym">${r.Symbol} ${r.IsClosed ? PORTFOLIO_BADGE_SOLD_HTML : PORTFOLIO_BADGE_ACTIVE_HTML} ${global.getNewsBadgeHtml ? global.getNewsBadgeHtml(r.Symbol) : ""}${global.UserState ? global.UserState.getInlineBadgesHtml(r.Symbol) : ""} <span class="card-sub" style="margin:0">(${r.Qty} @ ₹${fmtInt(r.AvgBuy)})</span></div>
               ${_actionBadge(r.Action)}
             </div>
             <div class="card-metrics" style="margin-top:8px">
@@ -2112,7 +2352,8 @@
           const row = c.getRow().getData();
           const pb = row && row.IsClosed ? PORTFOLIO_BADGE_SOLD_HTML : PORTFOLIO_BADGE_ACTIVE_HTML;
           const nb = global.getNewsBadgeHtml ? ` ${global.getNewsBadgeHtml(sym)}` : "";
-          return `${sym} ${pb}${nb}`;
+          const ub = global.UserState ? global.UserState.getInlineBadgesHtml(sym) : "";
+          return `${sym} ${pb}${nb}${ub}`;
         }
       },
       { title: "Action", field: "Action", width: 115, formatter: c => _actionBadge(c.getValue()) },
@@ -2206,8 +2447,8 @@
     pendingMapperData = { matrix, headers, onDone };
     const modal = document.getElementById("csvMapperModal");
     if (!modal) return;
-    const opts = `<option value="-1">— None —</option>` + headers.map((h, i) => `<option value="${i}">${h}</option>`).join("");
-    ["mapSym", "mapQty", "mapPrice", "mapType", "mapDate"].forEach(id => {
+    const opts = `<option value="-1">— None —</option>` + headers.map((h, i) => `<option value="${i}">${h || `Col ${i + 1}`}</option>`).join("");
+    ["mapSym", "mapQty", "mapPrice", "mapValue", "mapType", "mapDate"].forEach(id => {
       const sel = document.getElementById(id);
       if (sel) sel.innerHTML = opts;
     });
@@ -2220,9 +2461,11 @@
     const symIdx = parseInt(document.getElementById("mapSym").value, 10);
     const qtyIdx = parseInt(document.getElementById("mapQty").value, 10);
     const priceIdx = parseInt(document.getElementById("mapPrice").value, 10);
+    const valEl = document.getElementById("mapValue");
+    const valIdx = valEl ? parseInt(valEl.value, 10) : -1;
     const typeIdx = parseInt(document.getElementById("mapType").value, 10);
     const dateIdx = parseInt(document.getElementById("mapDate").value, 10);
-    if (symIdx < 0 || qtyIdx < 0 || priceIdx < 0) return;
+    if (symIdx < 0 || qtyIdx < 0 || (priceIdx < 0 && valIdx < 0)) return;
 
     const trades = [];
     const tradeOcc = {};
@@ -2231,7 +2474,11 @@
       const sym = resolveSymbol(cols[symIdx], cols[symIdx]);
       const rawQty = parseNum(cols[qtyIdx]);
       const qty = Math.abs(rawQty);
-      const price = parseNum(cols[priceIdx]);
+      let price = priceIdx >= 0 ? parseNum(cols[priceIdx]) : NaN;
+      if ((isNaN(price) || price < 0) && valIdx >= 0 && qty > 0) {
+        const v = parseNum(cols[valIdx]);
+        if (!isNaN(v) && Math.abs(v) > 0) price = Number((Math.abs(v) / qty).toFixed(4));
+      }
       let tType = typeIdx >= 0 ? String(cols[typeIdx] || "buy").toLowerCase() : (rawQty < 0 ? "sell" : "buy");
       tType = tType.includes("sell") || tType.includes("redemption") || tType === "s" ? "sell" : "buy";
       const dt = dateIdx >= 0 ? normalizeDate(cols[dateIdx]) : "";
@@ -2274,34 +2521,232 @@
     };
     saveMeta(meta);
     modal.classList.remove("open");
-    const cb = onDoneOverride || onDone;
-    if (cb) cb();
+    if (typeof onDone === "function") onDone();
+  }
+
+  function _getIstParts(nowMs) {
+    const baseMs = typeof nowMs === "number" ? nowMs : Date.now();
+    const ist = new Date(baseMs + 5.5 * 3600000);
+    return {
+      y: ist.getUTCFullYear(),
+      m: String(ist.getUTCMonth() + 1).padStart(2, "0"),
+      d: String(ist.getUTCDate()).padStart(2, "0"),
+      hh: String(ist.getUTCHours()).padStart(2, "0"),
+      mm: String(ist.getUTCMinutes()).padStart(2, "0"),
+      ss: String(ist.getUTCSeconds()).padStart(2, "0")
+    };
+  }
+
+  function getIstTimestampIso(nowMs) {
+    const p = _getIstParts(nowMs);
+    return `${p.y}-${p.m}-${p.d}T${p.hh}:${p.mm}:${p.ss}+05:30`;
+  }
+
+  function getBackupFilename(nowMs) {
+    const p = _getIstParts(nowMs);
+    return `StockSignals_backup_${p.y}${p.m}${p.d}_${p.hh}${p.mm}.json`;
+  }
+
+  function _readRawStorage(key, fallback = null) {
+    try {
+      if (typeof localStorage === "undefined") return fallback;
+      const v = localStorage.getItem(key);
+      return v !== null ? v : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function _writeRawStorage(key, val) {
+    try {
+      if (typeof localStorage === "undefined" || val === null || val === undefined) return;
+      localStorage.setItem(key, String(val));
+    } catch {}
+  }
+
+  function buildBackupPayload() {
+    const trades = getTrades();
+    const dividends = getDividends();
+    const meta = getMeta();
+    const watchlist = _getStorage("stock_signals_watchlist_v1", []);
+    const userState = global.UserState && typeof global.UserState.exportState === "function"
+      ? global.UserState.exportState()
+      : null;
+    const appPrefs = {
+      theme: _readRawStorage("stock_signals_theme_v1", "dark"),
+      activeTab: _readRawStorage("stock_signals_active_tab_v1", "recommendations"),
+      newsLastSeen: _readRawStorage("stock_signals_news_last_seen_v1", null)
+    };
+    const notesCount = userState && userState.notes ? Object.keys(userState.notes).length : 0;
+    const alertsCount = userState && Array.isArray(userState.alerts) ? userState.alerts.length : 0;
+    return {
+      app: "StockSignals",
+      version: 3,
+      exportedAt: getIstTimestampIso(),
+      trades,
+      dividends,
+      meta,
+      watchlist: Array.isArray(watchlist) ? watchlist : [],
+      userState,
+      appPrefs,
+      summary: {
+        trades: trades.length,
+        dividends: dividends.length,
+        watchlist: Array.isArray(watchlist) ? watchlist.length : 0,
+        notes: notesCount,
+        alerts: alertsCount
+      }
+    };
+  }
+
+  function parseBackupJSON(jsonText) {
+    let data;
+    try {
+      data = JSON.parse(jsonText);
+    } catch {
+      throw new Error("Invalid JSON file — please select a StockSignals backup file.");
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error("Backup file format not recognized.");
+    }
+    const recognized = ["trades", "dividends", "meta", "watchlist", "userState", "appPrefs"];
+    if (!recognized.some(k => Object.prototype.hasOwnProperty.call(data, k))) {
+      throw new Error("This JSON file does not contain StockSignals backup data.");
+    }
+    const uState = data.userState && typeof data.userState === "object" ? data.userState : {};
+    const summary = {
+      trades: Array.isArray(data.trades) ? data.trades.length : 0,
+      dividends: Array.isArray(data.dividends) ? data.dividends.length : 0,
+      watchlist: Array.isArray(data.watchlist) ? data.watchlist.length : 0,
+      notes: uState.notes && typeof uState.notes === "object" ? Object.keys(uState.notes).length : 0,
+      alerts: Array.isArray(uState.alerts) ? uState.alerts.length : 0
+    };
+    return {
+      data,
+      summary,
+      exportedAt: data.exportedAt || null,
+      version: Number(data.version || 1)
+    };
   }
 
   function exportBackupJSON() {
-    const payload = {
-      version: 2,
-      exportedAt: new Date().toISOString(),
-      trades: getTrades(),
-      dividends: getDividends(),
-      meta: getMeta(),
-      watchlist: _getStorage("stock_signals_watchlist_v1", [])
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `stocksignals_portfolio_backup_${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
+    const payload = buildBackupPayload();
+    const filename = getBackupFilename();
+    const json = JSON.stringify(payload, null, 2);
+    if (typeof document !== "undefined") {
+      const blob = new Blob([json], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    }
+    if (global.UserState && typeof global.UserState.markBackedUp === "function") {
+      global.UserState.markBackedUp();
+    }
+    return { filename, payload };
   }
 
-  function importBackupJSON(jsonText, onDone) {
-    const data = JSON.parse(jsonText);
-    if (Array.isArray(data.trades)) saveTrades(data.trades);
-    if (Array.isArray(data.dividends)) saveDividends(data.dividends);
-    if (data.meta) saveMeta(data.meta);
-    if (Array.isArray(data.watchlist)) _setStorage("stock_signals_watchlist_v1", data.watchlist);
-    const cb = onDoneOverride || onDone;
-    if (cb) cb();
+  function canShareBackupFile() {
+    try {
+      if (
+        typeof navigator === "undefined"
+        || !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "")
+        || typeof navigator.share !== "function"
+        || typeof navigator.canShare !== "function"
+        || typeof File === "undefined"
+      ) {
+        return false;
+      }
+      const probe = new File(["{}"], "StockSignals_backup.json", { type: "application/json" });
+      return Boolean(navigator.canShare({ files: [probe] }));
+    } catch {
+      return false;
+    }
+  }
+
+  async function shareBackupJSON() {
+    if (!canShareBackupFile()) {
+      const out = exportBackupJSON();
+      return { ...out, fallbackDownloaded: true };
+    }
+    const payload = buildBackupPayload();
+    const filename = getBackupFilename();
+    const file = new File([JSON.stringify(payload, null, 2)], filename, { type: "application/json" });
+    try {
+      await navigator.share({
+        files: [file],
+        title: "StockSignals Backup",
+        text: `StockSignals full backup (${filename})`
+      });
+      if (global.UserState && typeof global.UserState.markBackedUp === "function") {
+        global.UserState.markBackedUp();
+      }
+      return { filename, payload, fallbackDownloaded: false };
+    } catch (err) {
+      if (err && err.name === "AbortError") throw err;
+      const out = exportBackupJSON();
+      return { ...out, fallbackDownloaded: true };
+    }
+  }
+
+  function importBackupJSON(jsonText, onDone, opts = {}) {
+    const mode = String((opts && opts.mode) || "REPLACE").toUpperCase() === "MERGE" ? "MERGE" : "REPLACE";
+    const parsed = parseBackupJSON(jsonText);
+    const data = parsed.data;
+
+    if (mode === "MERGE") {
+      if (Array.isArray(data.trades) && data.trades.length) mergeTrades(data.trades);
+      if (Array.isArray(data.dividends) && data.dividends.length) mergeDividends(data.dividends);
+      if (data.meta && typeof data.meta === "object") {
+        const curMeta = getMeta();
+        const mergedMeta = {
+          ...curMeta,
+          capital: (curMeta.capital && curMeta.capital !== 5000000) ? curMeta.capital : (Number(data.meta.capital) > 0 ? Number(data.meta.capital) : curMeta.capital),
+          overrides: { ...(data.meta.overrides || {}), ...(curMeta.overrides || {}) },
+          peaks: { ...(data.meta.peaks || {}), ...(curMeta.peaks || {}) },
+          csvPrices: { ...(data.meta.csvPrices || {}), ...(curMeta.csvPrices || {}) }
+        };
+        saveMeta(mergedMeta);
+      }
+      if (Array.isArray(data.watchlist)) {
+        const curWl = _getStorage("stock_signals_watchlist_v1", []);
+        const union = [...new Set([...(Array.isArray(curWl) ? curWl : []), ...data.watchlist])];
+        _setStorage("stock_signals_watchlist_v1", union);
+      }
+      if (data.userState && global.UserState && typeof global.UserState.mergeState === "function") {
+        global.UserState.mergeState(data.userState);
+      }
+      if (data.appPrefs && typeof data.appPrefs === "object") {
+        if (data.appPrefs.theme && !_readRawStorage("stock_signals_theme_v1", null)) {
+          _writeRawStorage("stock_signals_theme_v1", data.appPrefs.theme);
+        }
+        if (data.appPrefs.newsLastSeen) {
+          const curSeen = parseInt(_readRawStorage("stock_signals_news_last_seen_v1", "0"), 10) || 0;
+          const incSeen = parseInt(data.appPrefs.newsLastSeen, 10) || 0;
+          if (incSeen > curSeen) _writeRawStorage("stock_signals_news_last_seen_v1", String(incSeen));
+        }
+      }
+    } else {
+      if (Array.isArray(data.trades)) saveTrades(data.trades);
+      if (Array.isArray(data.dividends)) saveDividends(data.dividends);
+      if (data.meta && typeof data.meta === "object") saveMeta(data.meta);
+      if (Array.isArray(data.watchlist)) _setStorage("stock_signals_watchlist_v1", data.watchlist);
+      if (data.userState && global.UserState && typeof global.UserState.importState === "function") {
+        global.UserState.importState(data.userState);
+      }
+      if (data.appPrefs && typeof data.appPrefs === "object") {
+        if (data.appPrefs.theme) _writeRawStorage("stock_signals_theme_v1", data.appPrefs.theme);
+        if (data.appPrefs.activeTab) _writeRawStorage("stock_signals_active_tab_v1", data.appPrefs.activeTab);
+        if (data.appPrefs.newsLastSeen) _writeRawStorage("stock_signals_news_last_seen_v1", data.appPrefs.newsLastSeen);
+      }
+    }
+
+    if (global.UserState && typeof global.UserState.markBackedUp === "function") {
+      global.UserState.markBackedUp();
+    }
+    if (typeof onDone === "function") onDone(parsed, mode);
+    return parsed;
   }
 
   const PORTFOLIO_BADGE_ACTIVE_HTML = `<span class="held-tag held-icon-only" title="In Your Portfolio" aria-label="In Your Portfolio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg></span>`;
@@ -2311,6 +2756,36 @@
     const meta = getMeta();
     const fifo = computePortfolioFIFO(getTrades(), getDividends(), meta.overrides);
     return fifo.active.map(a => ({ symbol: a.symbol, qty: a.qty, avgPrice: a.avgBuy, lastDate: a.firstBuyDate }));
+  }
+
+  function getEvaluatedActiveSummary(cachedRecommendations = [], cachedPriceMap = {}, cachedSectors = {}, cachedMarketPulse = []) {
+    const meta = getMeta();
+    const fifo = computePortfolioFIFO(getTrades(), getDividends(), meta.overrides);
+    if (!fifo.active.length) return [];
+    const recMap = {};
+    let regime = "NEUTRAL";
+    if (Array.isArray(cachedRecommendations) && cachedRecommendations.length) {
+      regime = cachedRecommendations[0].Market_Breadth_Regime || "NEUTRAL";
+      cachedRecommendations.forEach(r => {
+        if (!recMap[r.Symbol] || r.Score > recMap[r.Symbol].Score) recMap[r.Symbol] = r;
+      });
+    }
+    const resolveLtp = s => {
+      const r = recMap[s];
+      const dbP = cachedPriceMap[s] || (r ? Number(r["Current Price"]) : null);
+      if (dbP && dbP > 0) return Number(dbP);
+      const csvP = meta.csvPrices && meta.csvPrices[s] ? Number(meta.csvPrices[s].price) : null;
+      return (csvP && csvP > 0) ? csvP : null;
+    };
+    const resolvedMap = {};
+    let totalInvested = 0;
+    fifo.active.forEach(pos => {
+      totalInvested += pos.invested;
+      resolvedMap[pos.symbol] = resolveLtp(pos.symbol);
+    });
+    const alloc = computeCapitalAllocation(meta.capital, totalInvested, regime);
+    const ctx = _buildPortfolioContext(fifo.active, s => resolvedMap[s], meta.capital, cachedSectors);
+    return fifo.active.map(pos => evaluateActivePosition(pos, resolvedMap[pos.symbol], recMap[pos.symbol], alloc, meta, cachedMarketPulse, ctx));
   }
 
   function getClosedHoldingsSummary() {
@@ -2418,6 +2893,10 @@
 
   const PortfolioEngine = {
     parseNormalizedCSV,
+    parseNormalizedMatrix,
+    parseWorkbookArrayBuffer,
+    parseBrokerFile,
+    findHeaderRowIndex,
     cleanSymbol,
     loadIsinMap,
     setIsinMap,
@@ -2442,6 +2921,7 @@
     PORTFOLIO_BADGE_ACTIVE_HTML,
     PORTFOLIO_BADGE_SOLD_HTML,
     getActiveHoldingsSummary,
+    getEvaluatedActiveSummary,
     getClosedHoldingsSummary,
     getPortfolioSymbolStatus,
     getPortfolioBadgeHtml,
@@ -2451,6 +2931,11 @@
     applyCsvMapper,
     openEditModal,
     saveEditModal,
+    getBackupFilename,
+    buildBackupPayload,
+    parseBackupJSON,
+    canShareBackupFile,
+    shareBackupJSON,
     exportBackupJSON,
     importBackupJSON,
     clearAll: () => {

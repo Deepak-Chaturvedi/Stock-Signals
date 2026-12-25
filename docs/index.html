@@ -21,7 +21,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=59" />
+  <link rel="stylesheet" href="style.css?v=64" />
 </head>
 
 <body>
@@ -50,11 +50,15 @@
         <input id="globalSearchInput" type="search" placeholder="Search symbol…" autocomplete="off" />
       </div>
       <span id="offlineStatusPill" class="offline-pill" style="display:none;" title="Viewing cached data offline">Offline</span>
-      <button id="refreshDataBtn" class="icon-btn" type="button" title="Refresh latest data" aria-label="Refresh data">↻</button>
+      <button id="refreshDataBtn" class="icon-btn" type="button" title="Refresh latest data" aria-label="Refresh data"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>
+      <button id="alertsBellBtn" class="icon-btn alerts-bell-btn" type="button" title="Alerts &amp; Notes" aria-label="Alerts and Notes">
+        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span id="alertsBellCount" class="alerts-bell-count" style="display:none;">0</span>
+      </button>
       <button id="installAppBtn" class="icon-btn install-icon-btn" type="button" style="display:none;" title="Install StockSignals App" aria-label="Install StockSignals App"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>
-      <button id="themeToggleBtn" class="icon-btn" title="Toggle Light / Dark Theme" aria-label="Toggle Theme">☀️</button>
-      <button id="downloadCSV" class="export-btn" title="Export active table to CSV">⬇ CSV</button>
-      <button id="openDisclaimerBtn" class="icon-btn" title="SEBI Disclaimer &amp; Info" aria-label="Disclaimer">ℹ</button>
+      <button id="themeToggleBtn" class="icon-btn" title="Toggle Light / Dark Theme" aria-label="Toggle Theme"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg></button>
+      <button id="downloadCSV" class="export-btn" title="Export active table to CSV"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>CSV</span></button>
+      <button id="openDisclaimerBtn" class="icon-btn" title="SEBI Disclaimer &amp; Info" aria-label="Disclaimer"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></button>
     </div>
   </header>
 
@@ -98,7 +102,7 @@
             <span class="control-label">Scope</span>
             <div id="portfolioFilterSelector" class="pill-group">
               <button data-pfilter="ALL" class="active">All</button>
-              <button data-pfilter="WATCHLIST">★ Watchlist</button>
+              <button data-pfilter="WATCHLIST"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><span>Watchlist</span></button>
               <button data-pfilter="HELD">In Portfolio</button>
               <button data-pfilter="NEW">New Ideas</button>
             </div>
@@ -117,7 +121,7 @@
 
       <div id="recSummary" class="quick-filters">
         <button data-action="ALL" class="active">All</button>
-        <button data-action="TOP10">🔥 Top 10</button>
+        <button data-action="TOP10"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg><span>Top 10</span></button>
         <button data-action="STRONG BUY">Strong Buy</button>
         <button data-action="BUY">Buy</button>
         <button data-action="BOOK PROFIT">Book Profit</button>
@@ -195,34 +199,34 @@
             <button data-ptf="CUR_FY" title="Current Financial Year">CY</button>
             <button data-ptf="PREV_FY" title="Previous Financial Year">PY</button>
             <button data-ptf="1Y">1Y</button>
-            <button data-ptf="YTD">YTD</button>
             <button data-ptf="6M">6M</button>
             <button data-ptf="3M">3M</button>
             <button data-ptf="1M">1M</button>
           </div>
         </div>
-        <button id="togglePortfolioManageBtn" class="icon-btn mobile-manage-btn" type="button" aria-label="Manage portfolio">⚙️ Manage</button>
+        <button id="togglePortfolioManageBtn" class="icon-btn mobile-manage-btn" type="button" aria-label="Manage portfolio"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg><span>Manage</span></button>
         <div class="portfolio-actions portfolio-actions-compact">
           <label class="cap-inline">
             <span>Capital ₹</span>
             <input id="portfolioCapitalInput" type="text" inputmode="numeric" value="50,00,000" />
           </label>
-          <label class="upload-btn">
-            Upload CSV
-            <input type="file" id="portfolioFileInput" accept=".csv" multiple style="display:none;" />
+          <label id="portfolioUploadLabel" class="upload-btn" title="Import Trades or Holdings (CSV, XLS, XLSX — Zerodha, Groww &amp; all brokers)">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span id="portfolioUploadText">Import</span>
+            <input type="file" id="portfolioFileInput" accept=".csv,.xlsx,.xls,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple style="display:none;" />
           </label>
-          <button id="backupExportBtn" class="icon-btn" title="Download JSON Backup">💾 Backup</button>
-          <label class="icon-btn" title="Restore JSON Backup" style="cursor:pointer;">
-            📂 Restore
-            <input type="file" id="backupImportInput" accept=".json" style="display:none;" />
-          </label>
+          <button id="openBackupModalBtn" class="icon-btn backup-trigger-btn" type="button" title="Backup &amp; Restore all app data (JSON)" aria-label="Backup and Restore">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+            <span>Backup</span>
+            <span id="backupDirtyDot" class="backup-dirty-dot" style="display:none;" title="Unsaved changes since last backup"></span>
+          </button>
           <button id="toggleManualAddBtn" class="icon-btn" type="button">+ Add</button>
           <button id="clearPortfolioBtn" class="clear-btn" style="display:none;">Clear</button>
         </div>
       </div>
 
       <div id="iosPortfolioHint" class="ios-portfolio-hint" style="display:none;">
-        <span>📱 Installed as iPhone App? Safari &amp; Home Screen apps store data separately — tap <b>Restore</b> above to import your JSON backup.</span>
+        <span>📱 Installed as iPhone App? Safari &amp; Home Screen apps store data separately — tap <b>Backup</b> above to restore your JSON backup.</span>
         <button id="dismissIosPortfolioHint" class="icon-btn" type="button" aria-label="Dismiss">✕</button>
       </div>
 
@@ -393,18 +397,40 @@
     <div id="drawerBody" class="drawer-body"></div>
   </aside>
 
+  <!-- Alerts & Snooze Center Modal -->
+  <div id="alertsModal" class="modal-backdrop" onclick="if(event.target===this) window.UserState && window.UserState.closeAlertsModal()">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h3 style="display:flex;align-items:center;gap:7px;"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span>Alerts &amp; Notes</span></h3>
+        <button class="icon-btn" type="button" onclick="window.UserState && window.UserState.closeAlertsModal()" aria-label="Close">✕</button>
+      </div>
+      <div id="alertsModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Universal Backup & Restore Modal -->
+  <div id="backupModal" class="modal-backdrop" onclick="if(event.target===this) closeBackupModal()">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 style="display:flex;align-items:center;gap:7px;"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg><span>Backup &amp; Restore</span></h3>
+        <button class="icon-btn" type="button" onclick="closeBackupModal()" aria-label="Close">✕</button>
+      </div>
+      <div id="backupModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
   <!-- Info, Disclaimer & Glossary Modal -->
   <div id="disclaimerModal" class="modal-backdrop" onclick="if(event.target===this) closeDisclaimerModal()">
     <div class="modal-card modal-card-wide">
       <div class="modal-header">
-        <h3>ℹ️ Info, Glossary &amp; Model Audit</h3>
+        <h3 style="display:flex;align-items:center;gap:7px;"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg><span>Info, Glossary &amp; Model Audit</span></h3>
         <button class="icon-btn" onclick="closeDisclaimerModal()" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
         <div class="pill-group" style="margin-bottom:12px;">
-          <button id="infoTabDisclaimerBtn" class="active" onclick="switchInfoTab('disclaimer')">⚠️ Disclaimer &amp; Privacy</button>
-          <button id="infoTabGlossaryBtn" onclick="switchInfoTab('glossary')">📖 Glossary</button>
-          <button id="infoTabAuditBtn" onclick="switchInfoTab('audit')">📘 Rules &amp; Audit</button>
+          <button id="infoTabDisclaimerBtn" class="active" onclick="switchInfoTab('disclaimer')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>Disclaimer &amp; Privacy</span></button>
+          <button id="infoTabGlossaryBtn" onclick="switchInfoTab('glossary')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg><span>Glossary</span></button>
+          <button id="infoTabAuditBtn" onclick="switchInfoTab('audit')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span>Rules &amp; Audit</span></button>
         </div>
 
         <div id="infoDisclaimerTab">
@@ -537,19 +563,20 @@
   <div id="csvMapperModal" class="modal-backdrop" onclick="if(event.target===this) this.classList.remove('open')">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Map CSV Columns</h3>
+        <h3>Map File Columns</h3>
         <button class="icon-btn" onclick="document.getElementById('csvMapperModal').classList.remove('open')">✕</button>
       </div>
       <div class="modal-body">
-        <p>Match your CSV columns so we can import it cleanly:</p>
+        <p>Match your CSV / Excel columns so we can import it cleanly:</p>
         <div class="mapper-grid">
-          <label>Symbol *<select id="mapSym"></select></label>
+          <label>Symbol / ISIN *<select id="mapSym"></select></label>
           <label>Quantity *<select id="mapQty"></select></label>
-          <label>Price / Avg Cost *<select id="mapPrice"></select></label>
+          <label>Price / Avg Cost<select id="mapPrice"></select></label>
+          <label>Total Value (if no Price)<select id="mapValue"></select></label>
           <label>Buy / Sell Type<select id="mapType"></select></label>
           <label>Trade Date<select id="mapDate"></select></label>
         </div>
-        <button class="primary-btn" style="width:100%;margin-top:12px" onclick="window.PortfolioEngine.applyCsvMapper(() => window.refreshPortfolioTab && window.refreshPortfolioTab())">Import Mapped CSV</button>
+        <button class="primary-btn" style="width:100%;margin-top:12px" onclick="window.PortfolioEngine.applyCsvMapper(() => window.refreshPortfolioTab && window.refreshPortfolioTab())">Import Mapped Data</button>
       </div>
     </div>
   </div>
@@ -614,10 +641,11 @@
   <!-- Scripts -->
   <script src="queries.js?v=11"></script>
   <script src="db.js?v=11"></script>
-  <script src="portfolio.js?v=37"></script>
-  <script src="script.js?v=16"></script>
-  <script src="news.js?v=18"></script>
-  <script src="recommendations.js?v=78"></script>
+  <script src="portfolio.js?v=45"></script>
+  <script src="user_state.js?v=4"></script>
+  <script src="script.js?v=18"></script>
+  <script src="news.js?v=20"></script>
+  <script src="recommendations.js?v=84"></script>
 
 </body>
 </html>
