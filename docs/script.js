@@ -167,8 +167,11 @@ function buildSignalColumns(sampleRow) {
       formatter: cell => {
         const val = cell.getValue();
         if (c === "Symbol" && val) {
-          const nb = window.getNewsBadgeHtml ? ` ${window.getNewsBadgeHtml(val)}` : "";
-          return `${val}${nb}`;
+          const pb = window.PortfolioEngine && typeof window.PortfolioEngine.getPortfolioBadgeHtml === "function"
+            ? window.PortfolioEngine.getPortfolioBadgeHtml(val)
+            : "";
+          const nb = window.getNewsBadgeHtml ? window.getNewsBadgeHtml(val) : "";
+          return `${val}${pb ? ` ${pb}` : ""}${nb ? ` ${nb}` : ""}`;
         }
         if (typeof val === "string" && val.includes("%")) {
           const num = parseFloat(val.replace(/[^\d.-]/g, ""));
@@ -190,14 +193,22 @@ function renderSignalsCards(rows) {
     return;
   }
 
+  const portStatus = window.PortfolioEngine && typeof window.PortfolioEngine.getPortfolioSymbolStatus === "function"
+    ? window.PortfolioEngine.getPortfolioSymbolStatus()
+    : null;
+
   wrap.innerHTML = slice.map(d => {
     const curRet = parseSigPercent(d["Current Return %"]);
     const retCls = curRet >= 0 ? "positive" : "negative";
     const secStr = d["Sector"] && d["Sector"] !== "-" ? ` • ${d["Sector"]}` : "";
+    const pb = window.PortfolioEngine && typeof window.PortfolioEngine.getPortfolioBadgeHtml === "function"
+      ? window.PortfolioEngine.getPortfolioBadgeHtml(d["Symbol"], portStatus)
+      : "";
+    const nb = window.getNewsBadgeHtml ? window.getNewsBadgeHtml(d["Symbol"]) : "";
     return `
       <div class="stock-card" onclick="window.openStockDrawer && window.openStockDrawer('${d["Symbol"]}')">
         <div class="card-top">
-          <div class="card-sym">${d["Symbol"]} ${window.getNewsBadgeHtml ? window.getNewsBadgeHtml(d["Symbol"]) : ""}</div>
+          <div class="card-sym">${d["Symbol"]}${pb ? ` ${pb}` : ""}${nb ? ` ${nb}` : ""}</div>
           <span class="status-pill status-neutral">${d["Signal Type"]}</span>
         </div>
         <div class="card-sub">${d["Company Name"] || d["Symbol"]}${secStr} • ${d["Signal Date"]}</div>

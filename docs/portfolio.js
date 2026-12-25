@@ -2082,7 +2082,7 @@
         cardsWrap.innerHTML = rows.length ? rows.map(r => `
           <div class="stock-card" onclick="window.openStockDrawer && window.openStockDrawer('${r.Symbol}')">
             <div class="card-top">
-              <div class="card-sym">${r.Symbol} ${global.getNewsBadgeHtml ? global.getNewsBadgeHtml(r.Symbol) : ""} <span class="card-sub" style="margin:0">(${r.Qty} @ ₹${fmtInt(r.AvgBuy)})</span></div>
+              <div class="card-sym">${r.Symbol} ${r.IsClosed ? PORTFOLIO_BADGE_SOLD_HTML : PORTFOLIO_BADGE_ACTIVE_HTML} ${global.getNewsBadgeHtml ? global.getNewsBadgeHtml(r.Symbol) : ""} <span class="card-sub" style="margin:0">(${r.Qty} @ ₹${fmtInt(r.AvgBuy)})</span></div>
               ${_actionBadge(r.Action)}
             </div>
             <div class="card-metrics" style="margin-top:8px">
@@ -2106,11 +2106,13 @@
         title: "Symbol",
         field: "Symbol",
         frozen: true,
-        width: 135,
+        width: 145,
         formatter: c => {
           const sym = c.getValue();
+          const row = c.getRow().getData();
+          const pb = row && row.IsClosed ? PORTFOLIO_BADGE_SOLD_HTML : PORTFOLIO_BADGE_ACTIVE_HTML;
           const nb = global.getNewsBadgeHtml ? ` ${global.getNewsBadgeHtml(sym)}` : "";
-          return `${sym}${nb}`;
+          return `${sym} ${pb}${nb}`;
         }
       },
       { title: "Action", field: "Action", width: 115, formatter: c => _actionBadge(c.getValue()) },
@@ -2302,10 +2304,44 @@
     if (cb) cb();
   }
 
+  const PORTFOLIO_BADGE_ACTIVE_HTML = `<span class="held-tag held-icon-only" title="In Your Portfolio" aria-label="In Your Portfolio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg></span>`;
+  const PORTFOLIO_BADGE_SOLD_HTML = `<span class="held-tag held-icon-only held-sold-off" title="Previously Held (Sold Off)" aria-label="Previously Held (Sold Off)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg></span>`;
+
   function getActiveHoldingsSummary() {
     const meta = getMeta();
     const fifo = computePortfolioFIFO(getTrades(), getDividends(), meta.overrides);
     return fifo.active.map(a => ({ symbol: a.symbol, qty: a.qty, avgPrice: a.avgBuy, lastDate: a.firstBuyDate }));
+  }
+
+  function getClosedHoldingsSummary() {
+    const meta = getMeta();
+    const fifo = computePortfolioFIFO(getTrades(), getDividends(), meta.overrides);
+    return fifo.closed.map(c => ({ symbol: c.symbol, qtySold: c.qtySold, avgBuy: c.avgBuy, avgExit: c.avgExit, exitDate: c.exitDate }));
+  }
+
+  function getPortfolioSymbolStatus() {
+    const meta = getMeta();
+    const fifo = computePortfolioFIFO(getTrades(), getDividends(), meta.overrides);
+    const active = new Set();
+    fifo.active.forEach(a => {
+      const sym = cleanSymbol(a.symbol);
+      if (sym) active.add(sym);
+    });
+    const soldOff = new Set();
+    fifo.closed.forEach(c => {
+      const sym = cleanSymbol(c.symbol);
+      if (sym && !active.has(sym)) soldOff.add(sym);
+    });
+    return { active, soldOff };
+  }
+
+  function getPortfolioBadgeHtml(symbol, statusOverride) {
+    const sym = cleanSymbol(symbol);
+    if (!sym) return "";
+    const status = statusOverride || getPortfolioSymbolStatus();
+    if (status.active && status.active.has(sym)) return PORTFOLIO_BADGE_ACTIVE_HTML;
+    if (status.soldOff && status.soldOff.has(sym)) return PORTFOLIO_BADGE_SOLD_HTML;
+    return "";
   }
 
   function getSymbolSnapshot(symbol, cachedRecommendations = [], cachedPriceMap = {}, cachedSectors = {}) {
@@ -2403,7 +2439,12 @@
     computeBenchmarkComparison,
     computeCapitalAllocation,
     evaluateActivePosition,
+    PORTFOLIO_BADGE_ACTIVE_HTML,
+    PORTFOLIO_BADGE_SOLD_HTML,
     getActiveHoldingsSummary,
+    getClosedHoldingsSummary,
+    getPortfolioSymbolStatus,
+    getPortfolioBadgeHtml,
     getSymbolSnapshot,
     renderPortfolioView,
     openCsvMapper,

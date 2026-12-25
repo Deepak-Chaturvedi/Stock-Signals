@@ -299,6 +299,13 @@ function getLocalPortfolio() {
   return window.PortfolioEngine ? window.PortfolioEngine.getActiveHoldingsSummary() : [];
 }
 
+function getLocalPortfolioStatus() {
+  if (window.PortfolioEngine && typeof window.PortfolioEngine.getPortfolioSymbolStatus === "function") {
+    return window.PortfolioEngine.getPortfolioSymbolStatus();
+  }
+  return { active: new Set(getLocalPortfolio().map(h => h.symbol)), soldOff: new Set() };
+}
+
 /* ==========================================================
    Initial Load from Shared StockDB (JSON-First)
    ========================================================== */
@@ -590,7 +597,10 @@ function actionBadgeFormatter(cell) {
   return `<span class="action-badge action-${clsMap[v] || "hold"}">${labelMap[v] || v}</span>`;
 }
 
-const PORTFOLIO_BADGE_HTML = `<span class="held-tag held-icon-only" title="In Your Portfolio" aria-label="In Your Portfolio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg></span>`;
+const PORTFOLIO_BADGE_HTML = (window.PortfolioEngine && window.PortfolioEngine.PORTFOLIO_BADGE_ACTIVE_HTML)
+  || `<span class="held-tag held-icon-only" title="In Your Portfolio" aria-label="In Your Portfolio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg></span>`;
+const PORTFOLIO_SOLD_BADGE_HTML = (window.PortfolioEngine && window.PortfolioEngine.PORTFOLIO_BADGE_SOLD_HTML)
+  || `<span class="held-tag held-icon-only held-sold-off" title="Previously Held (Sold Off)" aria-label="Previously Held (Sold Off)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg></span>`;
 
 function cardActionScoreBadge(action, score) {
   const v = normalizeAction(action || "HOLD");
@@ -699,7 +709,7 @@ function renderRecCards(rows, watchlist) {
     const isStarred = watchlist.has(r.Symbol);
     const star = isStarred ? "★" : "☆";
     const starCls = isStarred ? "starred" : "";
-    const heldTag = r._IsHeld ? PORTFOLIO_BADGE_HTML : "";
+    const heldTag = r._IsHeld ? PORTFOLIO_BADGE_HTML : (r._IsSoldOff ? PORTFOLIO_SOLD_BADGE_HTML : "");
     const newsTag = window.getNewsBadgeHtml ? window.getNewsBadgeHtml(r.Symbol) : "";
     const archTag = Number(r.Archetype_Match) === 1 ? `<span class="archetype-badge archetype-icon-only" title="Matches Historical Big-Winner Archetype">🎯</span>` : "";
     const subBadges = `${heldTag}${archTag}${newsTag}`;
@@ -744,8 +754,7 @@ function renderRecCards(rows, watchlist) {
 }
 
 function renderRecommendations() {
-  const holdings = getLocalPortfolio();
-  const heldSet = new Set(holdings.map(h => h.symbol));
+  const { active: heldSet, soldOff: soldOffSet } = getLocalPortfolioStatus();
   const watchlist = getWatchlist();
   const q = (recState.search || (document.getElementById("globalSearchInput")?.value || "")).trim().toLowerCase();
 
@@ -754,6 +763,7 @@ function renderRecommendations() {
     .map(r => {
       const proj = projectRowForHorizon(r, recState.horizon);
       proj._IsHeld = heldSet.has(r.Symbol);
+      proj._IsSoldOff = !proj._IsHeld && soldOffSet.has(r.Symbol);
       proj._IsStarred = watchlist.has(r.Symbol);
       return proj;
     });
@@ -829,7 +839,7 @@ function renderRecommendations() {
         const isStarred = getWatchlist().has(d.Symbol);
         const star = isStarred ? "★" : "☆";
         const starCls = isStarred ? "starred" : "";
-        const badge = d._IsHeld ? ` ${PORTFOLIO_BADGE_HTML}` : "";
+        const badge = d._IsHeld ? ` ${PORTFOLIO_BADGE_HTML}` : (d._IsSoldOff ? ` ${PORTFOLIO_SOLD_BADGE_HTML}` : "");
         const newsBadge = window.getNewsBadgeHtml ? ` ${window.getNewsBadgeHtml(d.Symbol)}` : "";
         return `<button class="star-btn ${starCls}" data-sym="${d.Symbol}" onclick="toggleWatchlist('${d.Symbol}', event)">${star}</button>${d.Symbol}${badge}${newsBadge}`;
       }
@@ -1770,11 +1780,12 @@ function openStockDrawer(symbol, opts = {}) {
   starBtn.setAttribute("data-sym", symbol);
   starBtn.onclick = e => toggleWatchlist(symbol, e);
 
-  // Header badge: Engine signal + Portfolio icon if held (no other badges)
+  // Header badge: Engine signal + Portfolio icon if held or previously sold off
   const badgeEl = document.getElementById("drawerActionBadge");
   const isHeld = Boolean(snap && snap.active);
+  const isSoldOff = !isHeld && Boolean(snap && snap.closed);
   const actionHtml = rec ? actionBadgeFormatter(rec.Action) : "";
-  const heldHtml = isHeld ? PORTFOLIO_BADGE_HTML : "";
+  const heldHtml = isHeld ? PORTFOLIO_BADGE_HTML : (isSoldOff ? PORTFOLIO_SOLD_BADGE_HTML : "");
   badgeEl.innerHTML = `${actionHtml}${heldHtml}`;
 
   const body = document.getElementById("drawerBody");

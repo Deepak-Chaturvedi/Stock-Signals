@@ -84,24 +84,36 @@
   };
 
   const newsState = {
-    scope: "ALL",       // ALL | RECOMMENDED | SIGNALS | PORTFOLIO | SMART_MONEY | FILINGS | CATALYSTS
-    sector: "ALL",      // ALL | <sector name>
-    rangeDays: "7",     // 1 | 7 | 30 | ALL
-    catalyst: "ALL",    // ALL | RESULTS | ORDER | DIVIDEND | DEAL | RISK
+    scopes: new Set(),    // Empty = ALL; multi-select: RECOMMENDED | SIGNALS | PORTFOLIO | SMART_MONEY | FILINGS | CATALYSTS
+    sector: "ALL",        // ALL | <sector name>
+    rangeDays: "7",       // 1 | 7 | 30 | ALL
+    catalysts: new Set(), // Empty = ALL; multi-select: RESULTS | ORDER | DIVIDEND | DEAL | RISK
     visibleCount: PAGE_SIZE,
   };
+
+  function syncScopeButtons() {
+    const grp = document.getElementById("newsScopeSelector");
+    if (!grp) return;
+    grp.querySelectorAll("button").forEach(b => {
+      const val = b.getAttribute("data-nscope");
+      const active = val === "ALL" ? newsState.scopes.size === 0 : newsState.scopes.has(val);
+      b.classList.toggle("active", active);
+    });
+  }
 
   function syncCatalystSubbar() {
     const subbar = document.getElementById("newsCatalystSubbar");
     if (!subbar) return;
-    const isCat = newsState.scope === "CATALYSTS";
+    const isCat = newsState.scopes.has("CATALYSTS");
     subbar.style.display = isCat ? "flex" : "none";
     if (!isCat) {
-      newsState.catalyst = "ALL";
-      subbar.querySelectorAll("button").forEach(b => {
-        b.classList.toggle("active", b.getAttribute("data-ncat") === "ALL");
-      });
+      newsState.catalysts.clear();
     }
+    subbar.querySelectorAll("button").forEach(b => {
+      const val = b.getAttribute("data-ncat");
+      const active = val === "ALL" ? newsState.catalysts.size === 0 : newsState.catalysts.has(val);
+      b.classList.toggle("active", active);
+    });
   }
 
   function escapeHtml(val) {
@@ -117,6 +129,17 @@
     const s = String(url || "").trim();
     if (/^https?:\/\//i.test(s)) return s;
     return "#";
+  }
+
+  function getPortfolioSymbolStatus() {
+    try {
+      if (global.PortfolioEngine && typeof global.PortfolioEngine.getPortfolioSymbolStatus === "function") {
+        return global.PortfolioEngine.getPortfolioSymbolStatus();
+      }
+    } catch (err) {
+      console.warn("Could not read portfolio symbol status for news badges:", err);
+    }
+    return { active: getPortfolioSymbolSet(), soldOff: new Set() };
   }
 
   function getPortfolioSymbolSet() {
@@ -365,26 +388,23 @@
         if (!isNaN(ts) && nowMs - ts > maxAgeMs) return false;
       }
 
-      if (newsState.scope === "PORTFOLIO") {
-        if (!syms.some(s => portfolioSyms.has(s))) return false;
-      } else if (newsState.scope === "SIGNALS") {
-        if (!syms.some(s => coreCtx.signalSymbols.has(s))) return false;
-      } else if (newsState.scope === "RECOMMENDED") {
-        if (!syms.some(s => coreCtx.recSymbols.has(s))) return false;
-      } else if (newsState.scope === "SMART_MONEY") {
-        if (!cats.includes("SMART_MONEY")) return false;
-      } else if (newsState.scope === "FILINGS") {
-        if (it.k !== "filing") return false;
-      } else if (newsState.scope === "CATALYSTS") {
+      const entitySets = [];
+      if (newsState.scopes.has("PORTFOLIO")) entitySets.push(portfolioSyms);
+      if (newsState.scopes.has("SIGNALS")) entitySets.push(coreCtx.signalSymbols);
+      if (newsState.scopes.has("RECOMMENDED")) entitySets.push(coreCtx.recSymbols);
+      if (entitySets.length > 0) {
+        if (!syms.some(s => entitySets.every(set => set.has(s)))) return false;
+      }
+
+      if (newsState.scopes.has("SMART_MONEY") && !cats.includes("SMART_MONEY")) return false;
+      if (newsState.scopes.has("FILINGS") && it.k !== "filing") return false;
+      if (newsState.scopes.has("CATALYSTS")) {
         if (!cats.length) return false;
+        if (newsState.catalysts.size > 0 && !cats.some(c => newsState.catalysts.has(c))) return false;
       }
 
       if (newsState.sector !== "ALL") {
         if (!secs.includes(newsState.sector)) return false;
-      }
-
-      if (newsState.catalyst !== "ALL") {
-        if (!cats.includes(newsState.catalyst)) return false;
       }
 
       if (q) {
@@ -436,7 +456,7 @@
   function renderMetaAndTrending(filteredItems) {
     syncHeaderUpdatedForNews();
     const metaEl = document.getElementById("newsMetaStrip");
-    const portfolioSyms = getPortfolioSymbolSet();
+    const { active: portfolioSyms, soldOff: soldOffSyms } = getPortfolioSymbolStatus();
     if (metaEl) {
       const total = (newsPayload.items || []).length;
       const filteredCount = filteredItems.length;
@@ -447,7 +467,7 @@
       if (newCount > 0) parts.push(`${newCount} new`);
       const countText = parts.join(" · ");
       const scopeHint =
-        newsState.scope === "PORTFOLIO" && portfolioSyms.size === 0
+        newsState.scopes.has("PORTFOLIO") && portfolioSyms.size === 0
           ? `<span class="news-hint">No portfolio uploaded yet — import CSV in Portfolio tab</span>`
           : "";
       metaEl.innerHTML =
@@ -464,18 +484,24 @@
       }
       trendEl.style.display = "flex";
       const q = (document.getElementById("globalSearchInput")?.value || "").trim().toUpperCase();
+      const activeBadge = (global.PortfolioEngine && global.PortfolioEngine.PORTFOLIO_BADGE_ACTIVE_HTML) || UI_ICONS.portfolio;
+      const soldBadge = (global.PortfolioEngine && global.PortfolioEngine.PORTFOLIO_BADGE_SOLD_HTML) || UI_ICONS.portfolio;
       trendEl.innerHTML =
         `<span class="news-trending-label">${UI_ICONS.flame}<span>Trending</span></span>` +
         trending.map(tr => {
           const sym = String(tr.sym || "").toUpperCase();
           const active = q === sym ? "active" : "";
-          const badge = portfolioSyms.has(sym) ? UI_ICONS.portfolio : coreCtx.recSymbols.has(sym) ? UI_ICONS.picks : "";
-          return `<button type="button" class="news-trend-chip ${active}" onclick="window.filterNewsBySymbol('${escapeHtml(sym)}')" title="${escapeHtml(tr.sec || "Filter by " + sym)}">${badge}<span>${escapeHtml(sym)}</span><span class="cnt">${Number(tr.count) || 0}</span></button>`;
+          const isHeld = portfolioSyms.has(sym);
+          const isSoldOff = !isHeld && soldOffSyms.has(sym);
+          const badge = isHeld ? activeBadge : isSoldOff ? soldBadge : coreCtx.recSymbols.has(sym) ? UI_ICONS.picks : "";
+          const titleBase = tr.sec || ("Filter by " + sym);
+          const title = isHeld ? `${titleBase} · In Your Portfolio` : isSoldOff ? `${titleBase} · Previously Held (Sold Off)` : titleBase;
+          return `<button type="button" class="news-trend-chip ${active}" onclick="window.filterNewsBySymbol('${escapeHtml(sym)}')" title="${escapeHtml(title)}">${badge}<span>${escapeHtml(sym)}</span><span class="cnt">${Number(tr.count) || 0}</span></button>`;
         }).join("");
     }
   }
 
-  function renderNewsCard(it, portfolioSyms, watchlistSyms) {
+  function renderNewsCard(it, portfolioSyms, watchlistSyms, soldOffSyms) {
     const isFiling = it.k === "filing";
     const syms = Array.isArray(it.syms) ? it.syms : [];
     const secs = Array.isArray(it.secs) ? it.secs : [];
@@ -485,17 +511,21 @@
     const fullTs = formatIstTimestamp(it.p);
 
     const catBadges = renderCatalystBadgesHtml(cats, it.side);
+    const activeBadge = (global.PortfolioEngine && global.PortfolioEngine.PORTFOLIO_BADGE_ACTIVE_HTML) || UI_ICONS.portfolio;
+    const soldBadge = (global.PortfolioEngine && global.PortfolioEngine.PORTFOLIO_BADGE_SOLD_HTML) || UI_ICONS.portfolio;
 
     const symChips = syms.slice(0, 5).map(sym => {
       const isHeld = portfolioSyms.has(sym);
+      const isSoldOff = !isHeld && soldOffSyms && soldOffSyms.has(sym);
       const isRec = coreCtx.recSymbols.has(sym);
       const isWatch = watchlistSyms.has(sym);
       const rm = coreCtx.recMeta[sym];
       const isStrong = rm && rm.action === "STRONG BUY";
-      const prefix = isHeld ? UI_ICONS.portfolio : isRec ? UI_ICONS.picks : isWatch ? UI_ICONS.watch : "";
-      const cls = isHeld ? "held" : isStrong ? "rec strong-rec" : isRec ? "rec" : "";
+      const prefix = isHeld ? activeBadge : isSoldOff ? soldBadge : isRec ? UI_ICONS.picks : isWatch ? UI_ICONS.watch : "";
+      const cls = isHeld ? "held" : isSoldOff ? "sold-off" : isStrong ? "rec strong-rec" : isRec ? "rec" : "";
       const tipParts = [sym];
       if (isHeld) tipParts.push("In Portfolio");
+      else if (isSoldOff) tipParts.push("Previously Held (Sold Off)");
       if (rm && rm.action) tipParts.push(`${rm.action}${rm.score != null ? ` (Score ${rm.score})` : ""}`);
       tipParts.push("Open drawer");
       return `<button type="button" class="news-sym-chip ${cls}" onclick="window.openStockDrawer && window.openStockDrawer('${escapeHtml(sym)}')" title="${escapeHtml(tipParts.join(" · "))}">${prefix}<span>${escapeHtml(sym)}</span></button>`;
@@ -539,9 +569,10 @@
     const filtered = getFilteredNews();
     renderMetaAndTrending(filtered);
 
+    const { active: portfolioSyms, soldOff: soldOffSyms } = getPortfolioSymbolStatus();
     if (!filtered.length) {
       const msg =
-        newsState.scope === "PORTFOLIO" && getPortfolioSymbolSet().size === 0
+        newsState.scopes.has("PORTFOLIO") && portfolioSyms.size === 0
           ? "Upload your portfolio CSV in the Portfolio tab to filter news strictly for your holdings (100% browser-local)."
           : "No matching news or NSE filings for the selected filters.";
       container.innerHTML = `<div class="news-empty-card">${escapeHtml(msg)}</div>`;
@@ -549,10 +580,9 @@
       return;
     }
 
-    const portfolioSyms = getPortfolioSymbolSet();
     const watchlistSyms = getWatchlistSymbolSet();
     const slice = filtered.slice(0, newsState.visibleCount);
-    container.innerHTML = slice.map(it => renderNewsCard(it, portfolioSyms, watchlistSyms)).join("");
+    container.innerHTML = slice.map(it => renderNewsCard(it, portfolioSyms, watchlistSyms, soldOffSyms)).join("");
 
     if (moreWrap) {
       const remaining = filtered.length - slice.length;
@@ -584,26 +614,39 @@
       });
     };
 
-    bindGroup("newsScopeSelector", "data-nscope", async val => {
-      newsState.scope = val;
-      newsState.visibleCount = PAGE_SIZE;
-      syncCatalystSubbar();
-      if (val === "SIGNALS" && !coreCtx.signalsLoaded && global.StockDB && typeof global.StockDB.loadSignals === "function") {
-        try {
-          const sigRows = await global.StockDB.loadSignals();
-          if (Array.isArray(sigRows)) {
-            sigRows.forEach(r => {
-              const sym = String(r.Symbol || "").trim().toUpperCase();
-              if (sym) coreCtx.signalSymbols.add(sym);
-            });
-          }
-          coreCtx.signalsLoaded = true;
-        } catch (err) {
-          console.warn("Could not load full signals universe for news filter:", err);
+    const scopeGrp = document.getElementById("newsScopeSelector");
+    if (scopeGrp) {
+      scopeGrp.addEventListener("click", async evt => {
+        const btn = evt.target.closest("button");
+        if (!btn || !btn.hasAttribute("data-nscope")) return;
+        const val = btn.getAttribute("data-nscope");
+        if (val === "ALL") {
+          newsState.scopes.clear();
+        } else if (newsState.scopes.has(val)) {
+          newsState.scopes.delete(val);
+        } else {
+          newsState.scopes.add(val);
         }
-      }
-      renderNewsView();
-    });
+        newsState.visibleCount = PAGE_SIZE;
+        syncScopeButtons();
+        syncCatalystSubbar();
+        if (newsState.scopes.has("SIGNALS") && !coreCtx.signalsLoaded && global.StockDB && typeof global.StockDB.loadSignals === "function") {
+          try {
+            const sigRows = await global.StockDB.loadSignals();
+            if (Array.isArray(sigRows)) {
+              sigRows.forEach(r => {
+                const sym = String(r.Symbol || "").trim().toUpperCase();
+                if (sym) coreCtx.signalSymbols.add(sym);
+              });
+            }
+            coreCtx.signalsLoaded = true;
+          } catch (err) {
+            console.warn("Could not load full signals universe for news filter:", err);
+          }
+        }
+        renderNewsView();
+      });
+    }
 
     bindGroup("newsRangeSelector", "data-nrange", val => {
       newsState.rangeDays = val;
@@ -611,11 +654,24 @@
       renderNewsView();
     });
 
-    bindGroup("newsCatalystSubbar", "data-ncat", val => {
-      newsState.catalyst = val || "ALL";
-      newsState.visibleCount = PAGE_SIZE;
-      renderNewsView();
-    });
+    const catGrp = document.getElementById("newsCatalystSubbar");
+    if (catGrp) {
+      catGrp.addEventListener("click", evt => {
+        const btn = evt.target.closest("button");
+        if (!btn || !btn.hasAttribute("data-ncat")) return;
+        const val = btn.getAttribute("data-ncat") || "ALL";
+        if (val === "ALL") {
+          newsState.catalysts.clear();
+        } else if (newsState.catalysts.has(val)) {
+          newsState.catalysts.delete(val);
+        } else {
+          newsState.catalysts.add(val);
+        }
+        newsState.visibleCount = PAGE_SIZE;
+        syncCatalystSubbar();
+        renderNewsView();
+      });
+    }
 
     document.getElementById("newsSectorSelect")?.addEventListener("change", e => {
       newsState.sector = e.target.value || "ALL";
@@ -680,13 +736,11 @@
     if (global.closeStockDrawer) global.closeStockDrawer();
     const input = document.getElementById("globalSearchInput");
     if (input) input.value = sym;
-    newsState.scope = "ALL";
+    newsState.scopes.clear();
     newsState.rangeDays = "ALL";
     newsState.sector = "ALL";
-    newsState.catalyst = "ALL";
-    document.querySelectorAll("#newsScopeSelector button").forEach(b => {
-      b.classList.toggle("active", b.getAttribute("data-nscope") === "ALL");
-    });
+    newsState.catalysts.clear();
+    syncScopeButtons();
     document.querySelectorAll("#newsRangeSelector button").forEach(b => {
       b.classList.toggle("active", b.getAttribute("data-nrange") === "ALL");
     });
@@ -822,12 +876,12 @@
   function openPortfolioNews() {
     const input = document.getElementById("globalSearchInput");
     if (input) input.value = "";
-    newsState.scope = "PORTFOLIO";
+    newsState.scopes.clear();
+    newsState.scopes.add("PORTFOLIO");
+    newsState.catalysts.clear();
     newsState.rangeDays = "7";
     newsState.sector = "ALL";
-    document.querySelectorAll("#newsScopeSelector button").forEach(b => {
-      b.classList.toggle("active", b.getAttribute("data-nscope") === "PORTFOLIO");
-    });
+    syncScopeButtons();
     document.querySelectorAll("#newsRangeSelector button").forEach(b => {
       b.classList.toggle("active", b.getAttribute("data-nrange") === "7");
     });

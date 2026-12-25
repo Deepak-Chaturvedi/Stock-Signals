@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.16] - 2026-12-25
+
+### Added
+- **Multi-Select News Filters (`docs/news.js`):** Converted Feed scopes (`Picks`, `Signals`, `Portfolio`, `Smart Money`, `NSE Filings`, `Catalysts`) and Catalyst subfilters (`Results`, `Order Win`, `Div/Split`, `Deal/Stake`, `Risk`) into `Set`-based multi-select pills — AND across Feed scopes (requiring matching symbol intersection when multiple entity scopes are selected) and OR across Catalyst subfilters within `Catalysts`. Clicking **`All`** clears the group; clicking an active pill toggles it off.
+- **Active vs Sold-Off Portfolio Badge Everywhere (`docs/portfolio.js`, `docs/recommendations.js`, `docs/script.js`, `docs/news.js`, `docs/style.css`):** Added `PORTFOLIO_BADGE_SOLD_HTML` (`.held-tag.held-sold-off` — same briefcase icon with transparent background and muted neutral color/border, tooltip `"Previously Held (Sold Off)"`), `getClosedHoldingsSummary()`, `getPortfolioSymbolStatus()`, and `getPortfolioBadgeHtml()`. Active holdings (including partially-sold lots) keep the solid blue briefcase icon unchanged; fully sold-off stocks now show the transparent/muted briefcase icon across **Picks** (desktop & mobile), **All Signals** (desktop & mobile), **Portfolio** (desktop & mobile), **News** (trending & story chips), and the **Stock 360°** drawer header.
+
+### Changed
+- **Cache Busting (`docs/index.html`, `docs/sw.js`):** Bumped `style.css?v=59`, `portfolio.js?v=37`, `script.js?v=16`, `news.js?v=18`, `recommendations.js?v=78`, and `sw.js` → `stock-signals-ui-v74`.
+
 ## [1.4.15] - 2026-12-25
 
 ### Changed
