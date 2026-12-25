@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.15] - 2026-12-25
+
+### Changed
+- **News & NSE Filing Deduplication (`src/fetch_news.py`, `docs/data/web_news.json`, `tests/test_fetch_news.py`):** Expanded pairwise deduplication window to **72 hours**, added `normalize_filing_event()` (strips leading `<prefix>:` and trailing `-XBRL`/`-PDF` suffixes), added `/corporate/xbrl/` URL symbol extraction, deduplicated repeated NSE filings (including `HORIZONIND` 10× → 1×), same-day `NSE Bulk` cards, and short/syndicated news (`token_overlap` ≥ 0.80), and raised `MAX_ITEMS` from `1200` to `3000` (keeping `MAX_AGE_DAYS = 90`).
+- **Entity Linking, Catalyst Classification & Trending Hygiene (`src/fetch_news.py`, `docs/data/web_news.json`, `tests/test_fetch_news.py`):** Narrowed `COMPANY_SUFFIX_RE` to legal suffixes only (restoring blue-chips like `ICICIBANK`, `BOSCHLTD`, `IOC`, and eliminating `MAHLOG`/`RPOWER`/`HCG`/`HNDFDS`/`PERSISTENT` false positives), prioritized primary equities over `-PP`/`-RE`/`DVR` tickers, excluded `NSE`/`BSE`, stripped brokerage attribution phrases (`BROKERAGE_QUOTE_RE`), added exact filing-prefix resolution and `" INDIA"` aliases, switched news catalyst tagging to **headline-only** with `RESULTS_EXCLUDE_RE` and `RISK_POLICY_RE` (removed `fii|dii` from `DEAL` and `capex` from `ORDER`, stripped stock-specific catalysts from unlinked news), and skipped 5+ symbol roundup listicles in `compute_trending()`.
+- **Cache Busting (`docs/index.html`, `docs/sw.js`):** Bumped `recommendations.js?v=77` and `sw.js` → `stock-signals-ui-v73`.
+
+### Fixed
+- **Desktop Picks Portfolio Badge (`docs/recommendations.js`):** Replaced the hardcoded `HELD` text pill in the desktop Picks Symbol column with `PORTFOLIO_BADGE_HTML` (briefcase icon) to match mobile cards and the Stock 360° drawer.
+- **Included Since `v1.4.14` (`3174a56`, `e7a5317`):** Stock 360° live technicals & turnover polish, mobile News/Picks filter refinements, and PDF sync.
+
 ## [1.4.14] - 2026-12-24
 
 ### Added

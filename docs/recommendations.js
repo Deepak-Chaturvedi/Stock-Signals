@@ -829,7 +829,7 @@ function renderRecommendations() {
         const isStarred = getWatchlist().has(d.Symbol);
         const star = isStarred ? "★" : "☆";
         const starCls = isStarred ? "starred" : "";
-        const badge = d._IsHeld ? ' <span class="held-tag">HELD</span>' : "";
+        const badge = d._IsHeld ? ` ${PORTFOLIO_BADGE_HTML}` : "";
         const newsBadge = window.getNewsBadgeHtml ? ` ${window.getNewsBadgeHtml(d.Symbol)}` : "";
         return `<button class="star-btn ${starCls}" data-sym="${d.Symbol}" onclick="toggleWatchlist('${d.Symbol}', event)">${star}</button>${d.Symbol}${badge}${newsBadge}`;
       }

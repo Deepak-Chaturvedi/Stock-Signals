@@ -34,12 +34,12 @@ OUT_PATH = ROOT_DIR / "docs" / "data" / "web_news.json"
 
 IST = timezone(timedelta(hours=5, minutes=30))
 MAX_AGE_DAYS = 90
-MAX_ITEMS = 1200
+MAX_ITEMS = 3000
 MAX_SUMMARY_LEN = 180
 MAX_ALSO_SOURCES = 3
 MAX_NSE_FILINGS_PER_RUN = 150
 DEDUPE_JACCARD_THRESHOLD = 0.60
-DEDUPE_WINDOW_HOURS = 36
+DEDUPE_WINDOW_HOURS = 72
 FETCH_TIMEOUT_SEC = 10
 TRENDING_WINDOW_HOURS = 48
 TRENDING_LIMIT = 10
@@ -120,25 +120,40 @@ AMBIGUOUS_SYMBOLS: set[str] = {
     "NSE", "BSE", "RBI", "SEBI", "NIFTY", "SENSEX", "DOLLAR", "RUPEE", "MARKET", "MARKETS",
 }
 
+EXCLUDED_ENTITY_SYMBOLS: set[str] = {"NSE", "BSE"}
+
+NON_EQUITY_SYM_RE = re.compile(r"(?:-RE\d*|-PP\d*|PP|DVR)$", re.I)
+
 BAD_CLEAN_NAMES: set[str] = {
     "MARKET", "MARKETS", "DOLLAR", "RUPEE", "STOCK", "STOCKS", "EXCHANGE",
     "DEFENCE", "DEFENSE", "BANKING", "METALS", "METAL", "PHARMA", "MEDIA",
-    "REALTY", "HEALTH", "SILVER", "NATIONAL", "GENERAL", "FEDERAL", "CENTRAL",
-    "UNION", "UNITED", "ROYAL", "ULTRA", "METRO", "NORTH", "SOUTH", "ORIENT",
-    "INFORMED",
+    "REALTY", "HEALTH", "HEALTHCARE", "SILVER", "NATIONAL", "GENERAL", "FEDERAL",
+    "CENTRAL", "UNION", "UNITED", "ROYAL", "ULTRA", "METRO", "NORTH", "SOUTH",
+    "ORIENT", "INFORMED", "SHELTER", "FUTURE", "SUPREME", "FRONTLINE", "FUSION",
+    "PERSISTENT", "ACTION", "ACTIVE", "ADVANCE", "ANGEL", "CHOICE", "CROWN",
+    "CRYSTAL", "DIAMOND", "DYNAMIC", "ELITE", "EMPIRE", "EQUITY", "EXCEL",
+    "FORTUNE", "GALAXY", "GOLDEN", "GRAND", "HERITAGE", "HORIZON", "IDEAL",
+    "IMPERIAL", "MODERN", "NATURAL", "NOBLE", "PIONEER", "PLATINUM", "PRECISION",
+    "QUANTUM", "RELIABLE", "SPECTRUM", "SUMMIT", "SYNERGY", "TARGET", "UNIQUE",
+    "UNIVERSAL", "VICTORY", "VISION", "SOLAR", "PRESTIGE", "MARATHON", "EMERALD",
+    "CUPID", "BLISS",
 }
 
 COMPANY_SUFFIX_RE = re.compile(
-    r"\b("
-    r"LIMITED|LTD|PRIVATE|PVT|INCORPORATED|INC|CORP|CORPORATION|"
-    r"COMPANY|CO|INDUSTRIES|HOLDINGS|HOLDING|ENTERPRISES|ENTERPRISE|"
-    r"TECHNOLOGIES|TECHNOLOGY|SERVICES|SYSTEMS|SOLUTIONS|GROUP|"
-    r"INDIA|INDIAN|INTERNATIONAL|GLOBAL|VENTURES|FINANCE|FINANCIAL|"
-    r"CAPITAL|INFRASTRUCTURE|INFRA|PHARMACEUTICALS|PHARMA|CHEMICALS|"
-    r"MOTORS|POWER|ENERGY|STEEL|BANK|TEXTILES|CEMENT|FOODS|PRODUCTS|"
-    r"ENGINEERING|EXPORTS|TRADING|AGRO|RESOURCES|PROJECTS|LOGISTICS"
-    r")\.?\b",
+    r"\b(LIMITED|LTD|PRIVATE|PVT|INCORPORATED|INC|CORP|CORPORATION|COMPANY|CO|PLC|LLP)\.?\b",
     re.IGNORECASE,
+)
+
+BROKERAGE_QUOTE_RE = re.compile(
+    r"\b(?:motilal\s+oswal|icici\s+direct|icici\s+securities|hdfc\s+securities|"
+    r"kotak\s+securities|axis\s+securities|jm\s+financial|emkay|jefferies|nomura|"
+    r"clsa|morgan\s+stanley|goldman\s+sachs|bofa|macquarie|bernstein|nuvama|"
+    r"elara|prabhudas\s+lilladher|sharekhan|anand\s+rathi|geojit|religare)\b"
+    r"(?:\s+(?:sees?|says?|said|expects?|estimates?|projects?|forecasts?|"
+    r"upgrades?|downgrades?|maintains?|retains?|initiates?|reiterates?|"
+    r"recommends?|picks?|bets?|betting|bullish|bearish|target|tp|preview|"
+    r"report|note|cuts?|hikes?|raises?)|\s+is\s+(?:betting|bullish|bearish))",
+    re.I,
 )
 
 NOISE_TOKENS = {
@@ -182,7 +197,7 @@ CATALYST_RULES: list[tuple[str, re.Pattern[str]]] = [
         re.compile(
             r"\b(order win|wins? order|bags? (?:rs|order|contract|deal|project)|"
             r"secures? (?:order|contract)|new order|work order|letter of award|\bloa\b|"
-            r"awarded contract|defence order|epc contract|export order|commissioning|capex)\b",
+            r"awarded contract|defence order|epc contract|export order|project win|commissioning)\b",
             re.I,
         ),
     ),
@@ -200,7 +215,7 @@ CATALYST_RULES: list[tuple[str, re.Pattern[str]]] = [
             r"\b(bulk deal|block deal|stake sale|acquires?|acquisition|merger|"
             r"amalgamation|demerger|joint venture|\bjv\b|preferential issue|"
             r"\bqip\b|fundraise|fund raising|open offer|promoter (?:buys?|sells?|stake)|"
-            r"fii|dii|stake buy|buys? \d+(?:\.\d+)?% stake)\b",
+            r"stake buy|(?:buys?|sells?) \d+(?:\.\d+)?% stake)\b",
             re.I,
         ),
     ),
@@ -215,6 +230,19 @@ CATALYST_RULES: list[tuple[str, re.Pattern[str]]] = [
         ),
     ),
 ]
+
+RESULTS_EXCLUDE_RE = re.compile(
+    r"\b(results?\s+preview|earnings?\s+preview|newspaper\s+publication|"
+    r"copy\s+of\s+newspaper|trading\s+window|insider\s+trading|"
+    r"beyond\s+(?:financial|quarterly)\s+results?)\b",
+    re.I,
+)
+
+RISK_POLICY_RE = re.compile(
+    r"\bsebi\s+(?:proposes?|plans?|mulls?|considers?|consultation\s+paper|"
+    r"circular|framework|norms?)\b",
+    re.I,
+)
 
 NSE_KEEP_RE = re.compile(
     r"\b(financial results?|outcome of board meeting|order|contract|award|"
@@ -293,6 +321,17 @@ def normalize_headline(title: str) -> str:
     return t
 
 
+def normalize_filing_event(title: str) -> str:
+    """Normalize NSE filing event text by stripping symbol/company prefix and XBRL/PDF suffix."""
+    raw = strip_html(title)
+    if ":" in raw:
+        _, rhs = raw.split(":", 1)
+        if rhs.strip():
+            raw = rhs.strip()
+    raw = re.sub(r"[\s\-–—]+(?:xbrl|pdf)\b\s*$", "", raw, flags=re.I)
+    return normalize_headline(raw)
+
+
 def headline_tokens(title: str) -> set[str]:
     norm = normalize_headline(title)
     return {tok for tok in norm.split() if len(tok) >= 2 and tok not in NOISE_TOKENS}
@@ -305,6 +344,12 @@ def token_jaccard(a: set[str], b: set[str]) -> float:
     if inter == 0:
         return 0.0
     return inter / len(a | b)
+
+
+def token_overlap(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / min(len(a), len(b))
 
 
 def parse_pub_datetime(raw: str | None) -> datetime:
@@ -685,7 +730,7 @@ def parse_nse_rss_xml(
 
         # Extract symbol from PDF filename prefix (e.g. /corporate/TCS_23122026120000_...)
         sym = ""
-        m = re.search(r"/corporate/([A-Z0-9&-]+?)_\d{8,}", link, flags=re.I)
+        m = re.search(r"/corporate/(?:xbrl/)?([A-Z0-9&-]+?)_\d{8,}", link, flags=re.I)
         if m:
             cand = m.group(1).upper()
             if stocks:
@@ -1057,16 +1102,44 @@ def load_reference_data(db_path: Path = DB_PATH) -> tuple[dict[str, dict[str, st
 
 
 def build_entity_index(stocks: dict[str, dict[str, str]]) -> dict[str, Any]:
-    """Build fast lookup maps for entity matching."""
+    """Build fast lookup maps for entity matching, prioritizing primary equities."""
     name_to_sym: dict[str, str] = {}
+    exact_company_names: dict[str, str] = {}
     safe_symbols: set[str] = set()
-    for sym, info in stocks.items():
-        if len(sym) >= 3 and sym not in AMBIGUOUS_SYMBOLS and sym.isalpha():
+
+    ordered_syms = sorted(
+        stocks.keys(),
+        key=lambda sym: (
+            1 if NON_EQUITY_SYM_RE.search(sym) else 0,
+            0 if (stocks[sym].get("sec") or "") else 1,
+            len(sym),
+            sym,
+        ),
+    )
+
+    for sym in ordered_syms:
+        if sym in EXCLUDED_ENTITY_SYMBOLS:
+            continue
+        info = stocks[sym]
+        if (
+            len(sym) >= 3
+            and sym not in AMBIGUOUS_SYMBOLS
+            and sym.isalpha()
+            and not NON_EQUITY_SYM_RE.search(sym)
+        ):
             safe_symbols.add(sym)
+
         cname = info.get("clean_name", "")
-        if len(cname) >= 6 and cname not in BAD_CLEAN_NAMES:
-            name_to_sym[cname] = sym
-    # Group multi-word cleaned names by first token for fast scanning
+        if len(cname) >= 4:
+            exact_company_names.setdefault(cname, sym)
+        if len(cname) >= 5 and cname not in BAD_CLEAN_NAMES and cname not in AMBIGUOUS_SYMBOLS:
+            name_to_sym.setdefault(cname, sym)
+            if cname.endswith(" INDIA"):
+                alias = cname[:-6].strip()
+                if " " in alias and len(alias) >= 8 and alias not in BAD_CLEAN_NAMES:
+                    name_to_sym.setdefault(alias, sym)
+
+    # Group cleaned names by first token for fast scanning
     names_by_first_word: dict[str, list[tuple[str, str]]] = {}
     for cname, sym in name_to_sym.items():
         first = cname.split(" ", 1)[0]
@@ -1078,6 +1151,7 @@ def build_entity_index(stocks: dict[str, dict[str, str]]) -> dict[str, Any]:
         "stocks": stocks,
         "safe_symbols": safe_symbols,
         "names_by_first_word": names_by_first_word,
+        "exact_company_names": exact_company_names,
     }
 
 
@@ -1086,43 +1160,51 @@ def match_entities(
     summary: str,
     entity_index: dict[str, Any],
     seed_syms: list[str] | None = None,
+    kind: str = "news",
 ) -> tuple[list[str], list[str]]:
     """Match NSE symbols and sectors from headline + summary."""
     stocks: dict[str, dict[str, str]] = entity_index["stocks"]
     safe_symbols: set[str] = entity_index["safe_symbols"]
     names_by_first_word: dict[str, list[tuple[str, str]]] = entity_index["names_by_first_word"]
+    exact_company_names: dict[str, str] = entity_index.get("exact_company_names", {})
 
     matched_syms: list[str] = []
     seen_syms: set[str] = set()
 
     def _add_sym(s: str) -> None:
         su = s.upper().strip()
-        if su and su not in seen_syms and su in stocks:
+        if su and su not in EXCLUDED_ENTITY_SYMBOLS and su not in seen_syms and su in stocks:
             seen_syms.add(su)
             matched_syms.append(su)
 
     if seed_syms:
         for s in seed_syms:
             su = s.upper().strip()
-            if su and su not in seen_syms:
+            if su and su not in EXCLUDED_ENTITY_SYMBOLS and su not in seen_syms:
                 seen_syms.add(su)
                 matched_syms.append(su)
 
+    if kind == "filing" and ":" in title:
+        prefix_clean = clean_company_name(title.split(":", 1)[0])
+        if prefix_clean and prefix_clean in exact_company_names:
+            _add_sym(exact_company_names[prefix_clean])
+
     combined = f"{title} {summary}".strip()
-    if combined:
+    match_text = BROKERAGE_QUOTE_RE.sub(" ", combined) if (combined and kind == "news") else combined
+    if match_text:
         # 1. Explicit NSE:SYM / (SYM) patterns (allowed even for ambiguous tickers)
-        for m in re.finditer(r"(?:\bNSE:\s*|\bBSE:\s*|\()([A-Z][A-Z0-9&-]{1,14})(?:\)|\b)", combined):
+        for m in re.finditer(r"(?:\bNSE:\s*|\bBSE:\s*|\()([A-Z][A-Z0-9&-]{1,14})(?:\)|\b)", match_text):
             cand = m.group(1).upper()
             if cand in stocks:
                 _add_sym(cand)
 
         # 2. Bare uppercase non-ambiguous symbols in text (e.g. TCS, INFY, RELIANCE, HDFCBANK)
-        for tok in re.findall(r"\b[A-Z][A-Z0-9]{2,14}\b", combined):
+        for tok in re.findall(r"\b[A-Z][A-Z0-9]{2,14}\b", match_text):
             if tok in safe_symbols:
                 _add_sym(tok)
 
         # 3. Cleaned company name matching (case-insensitive word-boundary match)
-        norm_upper = f" {re.sub(r'[^A-Z0-9&]+', ' ', combined.upper()).strip()} "
+        norm_upper = f" {re.sub(r'[^A-Z0-9&]+', ' ', match_text.upper()).strip()} "
         words = {w for w in norm_upper.split() if len(w) >= 3}
         for w in words:
             candidates = names_by_first_word.get(w)
@@ -1159,12 +1241,28 @@ def match_entities(
     return matched_syms[:8], secs[:5]
 
 
-def tag_catalysts(title: str, summary: str) -> list[str]:
-    text = f"{title} {summary}".strip()
-    if not text:
+def tag_catalysts(
+    title: str,
+    summary: str,
+    kind: str = "news",
+    syms: list[str] | None = None,
+) -> list[str]:
+    full_text = f"{title} {summary}".strip()
+    if not full_text:
         return []
-    cats = [code for code, pat in CATALYST_RULES if pat.search(text)]
-    if SUPERSTAR_RE.search(text) and "SMART_MONEY" not in cats:
+    # Match stock catalyst keywords on headline only for news to avoid summary false positives
+    scan_text = full_text if kind == "filing" else (title or "").strip()
+    cats = [code for code, pat in CATALYST_RULES if scan_text and pat.search(scan_text)]
+
+    if "RESULTS" in cats and RESULTS_EXCLUDE_RE.search(full_text):
+        cats = [c for c in cats if c != "RESULTS"]
+    if "RISK" in cats and not syms and RISK_POLICY_RE.search(full_text):
+        cats = [c for c in cats if c != "RISK"]
+
+    if syms is not None and len(syms) == 0 and kind == "news":
+        cats = [c for c in cats if c == "SMART_MONEY"]
+
+    if SUPERSTAR_RE.search(full_text) and "SMART_MONEY" not in cats:
         cats.append("SMART_MONEY")
     return cats
 
@@ -1203,8 +1301,8 @@ def finalize_item(raw: dict[str, Any], entity_index: dict[str, Any]) -> dict[str
     kind = "filing" if raw.get("k") == "filing" else "news"
     seed_syms = raw.get("_seed_syms") or raw.get("syms") or []
 
-    syms, secs = match_entities(title, summary, entity_index, seed_syms=seed_syms)
-    cat = sorted(set((raw.get("cat") or []) + tag_catalysts(title, summary)))
+    syms, secs = match_entities(title, summary, entity_index, seed_syms=seed_syms, kind=kind)
+    cat = sorted(set((raw.get("cat") or []) + tag_catalysts(title, summary, kind=kind, syms=syms)))
     also = list(raw.get("also") or [])[:MAX_ALSO_SOURCES]
     out: dict[str, Any] = {
         "id": raw.get("id") or make_item_id(url, title),
@@ -1249,18 +1347,19 @@ def merge_and_prune_news(
             dt = ref_now
         parsed_entries.append((dt, item))
 
-    # Prefer official filings and richer summaries first when deduping identical timestamps
+    # Prefer official filings, richer summaries, and non-XBRL titles first when deduping identical timestamps
     parsed_entries.sort(
         key=lambda pair: (
             pair[0],
             1 if pair[1].get("k") == "filing" else 0,
             len(pair[1].get("d") or ""),
+            0 if "-xbrl" in str(pair[1].get("t") or "").lower() else 1,
         ),
         reverse=True,
     )
 
     kept: list[dict[str, Any]] = []
-    kept_meta: list[tuple[datetime, set[str], str]] = []
+    kept_meta: list[tuple[datetime, set[str], str, str, str, set[str], str]] = []
     seen_keys: dict[Any, int] = {}
 
     for dt, item in parsed_entries:
@@ -1268,20 +1367,72 @@ def merge_and_prune_news(
         norm_title = normalize_headline(item.get("t", ""))
         tokens = headline_tokens(item.get("t", ""))
         item_kind = item.get("k", "news")
+        item_syms = set(item.get("syms") or ())
+        item_source = item.get("s", "News")
+        filing_event = normalize_filing_event(item.get("t", ""))
+        filing_event_tokens = headline_tokens(filing_event)
         dedupe_key: Any = (c_url, norm_title) if item_kind == "filing" else c_url
 
         match_idx: int | None = None
         if c_url and dedupe_key in seen_keys:
             match_idx = seen_keys[dedupe_key]
-        elif item_kind == "news" and len(tokens) >= 3:
-            for idx, (k_dt, k_tokens, k_kind) in enumerate(kept_meta):
-                if k_kind != "news":
+        else:
+            for idx, (
+                k_dt,
+                k_tokens,
+                k_kind,
+                k_norm_title,
+                k_filing_event,
+                k_filing_event_tokens,
+                k_source,
+            ) in enumerate(kept_meta):
+                if k_kind != item_kind:
                     continue
                 if abs((k_dt - dt).total_seconds()) > DEDUPE_WINDOW_HOURS * 3600:
                     continue
-                if token_jaccard(tokens, k_tokens) >= DEDUPE_JACCARD_THRESHOLD:
-                    match_idx = idx
-                    break
+                k_syms = set(kept[idx].get("syms") or ())
+                same_sym = bool(item_syms and k_syms and (item_syms & k_syms))
+                if item_kind == "filing":
+                    if norm_title and norm_title == k_norm_title:
+                        match_idx = idx
+                        break
+                    if same_sym and filing_event and filing_event == k_filing_event:
+                        match_idx = idx
+                        break
+                    if (
+                        same_sym
+                        and item_source == "NSE Bulk"
+                        and k_source == "NSE Bulk"
+                        and dt.date() == k_dt.date()
+                    ):
+                        match_idx = idx
+                        break
+                    if (
+                        same_sym
+                        and len(filing_event_tokens) >= 2
+                        and len(k_filing_event_tokens) >= 2
+                        and token_jaccard(filing_event_tokens, k_filing_event_tokens) >= DEDUPE_JACCARD_THRESHOLD
+                    ):
+                        match_idx = idx
+                        break
+                else:
+                    if norm_title and norm_title == k_norm_title:
+                        match_idx = idx
+                        break
+                    if (
+                        len(tokens) >= 3
+                        and len(k_tokens) >= 3
+                        and token_jaccard(tokens, k_tokens) >= DEDUPE_JACCARD_THRESHOLD
+                    ):
+                        match_idx = idx
+                        break
+                    if (
+                        same_sym
+                        and min(len(tokens), len(k_tokens)) >= 4
+                        and token_overlap(tokens, k_tokens) >= 0.80
+                    ):
+                        match_idx = idx
+                        break
 
         if match_idx is not None:
             primary = kept[match_idx]
@@ -1338,7 +1489,9 @@ def merge_and_prune_news(
         if c_url:
             seen_keys[dedupe_key] = len(kept)
         kept.append(entry)
-        kept_meta.append((dt, tokens, item_kind))
+        kept_meta.append(
+            (dt, tokens, item_kind, norm_title, filing_event, filing_event_tokens, item_source)
+        )
 
     kept.sort(key=lambda x: x.get("p", ""), reverse=True)
     return kept[:max_items]
@@ -1358,7 +1511,10 @@ def compute_trending(
         dt = parse_pub_datetime(item.get("p"))
         if dt < cutoff:
             continue
-        for sym in set(item.get("syms") or []):
+        uniq_syms = set(item.get("syms") or [])
+        if item.get("k") == "news" and len(uniq_syms) >= 5:
+            continue
+        for sym in uniq_syms:
             counts[sym] = counts.get(sym, 0) + 1
     ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
     return [

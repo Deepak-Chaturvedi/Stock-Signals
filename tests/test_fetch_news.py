@@ -369,3 +369,362 @@ def test_fetch_news_does_not_touch_stocks_db():
     assert isinstance(top_recs, list)
     assert before_stat.st_size == after_stat.st_size
     assert before_stat.st_mtime_ns == after_stat.st_mtime_ns
+
+
+def test_dedupe_identical_nse_xbrl_filings_and_trending_count():
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=IST)
+    items = []
+    for i in range(10):
+        items.append(
+            {
+                "id": f"hz{i}",
+                "t": "Horizon Industrial Parks Limited: Acquisition (including agreement to acquire)-XBRL",
+                "d": "Horizon Industrial Parks Limited has informed the Exchange regarding Acquisition (including agreement to acquire)",
+                "u": f"https://nsearchives.nseindia.com/corporate/xbrl/HORIZONIND_2412202612000{i}_acq.xml",
+                "s": "NSE Filing",
+                "p": (now - timedelta(hours=22)).isoformat(),
+                "k": "filing",
+                "syms": ["HORIZONIND"],
+                "secs": ["Realty"],
+                "cat": ["DEAL"],
+                "also": [],
+            }
+        )
+    items.extend(
+        [
+            {
+                "id": "bel1",
+                "t": "BEL: Order win worth Rs 1,200 crore from Defence Ministry",
+                "d": "Bharat Electronics secured a new radar contract.",
+                "u": "https://nsearchives.nseindia.com/corporate/BEL_24122026100001_order.pdf",
+                "s": "NSE Filing",
+                "p": (now - timedelta(hours=10)).isoformat(),
+                "k": "filing",
+                "syms": ["BEL"],
+                "secs": ["Capital Goods"],
+                "cat": ["ORDER"],
+                "also": [],
+            },
+            {
+                "id": "bel2",
+                "t": "BEL: Board declares interim dividend of Rs 1.50 per share",
+                "d": "Record date fixed for next month.",
+                "u": "https://nsearchives.nseindia.com/corporate/BEL_24122026150002_div.pdf",
+                "s": "NSE Filing",
+                "p": (now - timedelta(hours=5)).isoformat(),
+                "k": "filing",
+                "syms": ["BEL"],
+                "secs": ["Capital Goods"],
+                "cat": ["DIVIDEND"],
+                "also": [],
+            },
+        ]
+    )
+
+    merged = fn.merge_and_prune_news([], items, now=now)
+    horizon_items = [it for it in merged if "HORIZONIND" in (it.get("syms") or [])]
+    assert len(horizon_items) == 1
+    assert len(horizon_items[0]["also"]) == 0  # Same "NSE Filing" source is not duplicated
+
+    stocks = {
+        "HORIZONIND": {"sec": "Realty"},
+        "BEL": {"sec": "Capital Goods"},
+    }
+    trending = fn.compute_trending(merged, stocks, now=now)
+    assert trending[0]["sym"] == "BEL"
+    assert trending[0]["count"] == 2
+    assert trending[1]["sym"] == "HORIZONIND"
+    assert trending[1]["count"] == 1
+
+
+def test_dedupe_nse_pdf_and_xbrl_pair_with_different_prefixes():
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=IST)
+    ts = (now - timedelta(hours=6)).isoformat()
+    pdf_item = {
+        "id": "pdf1",
+        "t": "HORIZONIND: Acquisition (including agreement to acquire)",
+        "d": "Horizon Industrial Parks Limited has informed the Exchange regarding Acquisition (including agreement to acquire)",
+        "u": "https://nsearchives.nseindia.com/corporate/HORIZONIND_25122026040000_acq.pdf",
+        "s": "NSE Filing",
+        "p": ts,
+        "k": "filing",
+        "syms": ["HORIZONIND"],
+        "secs": ["Realty"],
+        "cat": ["DEAL"],
+        "also": [],
+    }
+    xbrl_item = {
+        "id": "xbrl1",
+        "t": "Horizon Industrial Parks Limited: Acquisition (including agreement to acquire)-XBRL",
+        "d": "Horizon Industrial Parks Limited has informed the Exchange regarding Acquisition (including agreement to acquire)",
+        "u": "https://nsearchives.nseindia.com/corporate/xbrl/HORIZONIND_25122026040000_acq.xml",
+        "s": "NSE Filing",
+        "p": ts,
+        "k": "filing",
+        "syms": ["HORIZONIND"],
+        "secs": ["Realty"],
+        "cat": ["DEAL"],
+        "also": [],
+    }
+
+    merged = fn.merge_and_prune_news([], [xbrl_item, pdf_item], now=now)
+    assert len(merged) == 1
+    assert "-XBRL" not in merged[0]["t"]
+    assert merged[0]["t"] == "HORIZONIND: Acquisition (including agreement to acquire)"
+
+
+def test_distinct_filings_same_symbol_not_merged():
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=IST)
+    filings = [
+        {
+            "id": "tcs1",
+            "t": "TCS: Acquisition (including agreement to acquire)",
+            "d": "Acquisition filing.",
+            "u": "https://nsearchives.nseindia.com/corporate/TCS_25122026090000_acq.pdf",
+            "s": "NSE Filing",
+            "p": (now - timedelta(hours=2)).isoformat(),
+            "k": "filing",
+            "syms": ["TCS"],
+            "secs": ["IT"],
+            "cat": ["DEAL"],
+            "also": [],
+        },
+        {
+            "id": "tcs2",
+            "t": "TCS: Interim dividend declared by board",
+            "d": "Dividend filing.",
+            "u": "https://nsearchives.nseindia.com/corporate/TCS_25122026093000_div.pdf",
+            "s": "NSE Filing",
+            "p": (now - timedelta(hours=1)).isoformat(),
+            "k": "filing",
+            "syms": ["TCS"],
+            "secs": ["IT"],
+            "cat": ["DIVIDEND"],
+            "also": [],
+        },
+    ]
+
+    merged = fn.merge_and_prune_news([], filings, now=now)
+    assert len(merged) == 2
+
+
+def test_dedupe_short_headline_and_syndicated_news():
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=IST)
+    items = [
+        {
+            "id": "s1",
+            "t": "Nifty hits high",
+            "d": "",
+            "u": "https://news.google.com/rss/articles/short-1",
+            "s": "Economic Times",
+            "p": (now - timedelta(hours=3)).isoformat(),
+            "k": "news",
+            "syms": [],
+            "secs": [],
+            "cat": [],
+            "also": [],
+        },
+        {
+            "id": "s2",
+            "t": "Nifty hits high",
+            "d": "Benchmark index touched a record level.",
+            "u": "https://www.livemint.com/markets/nifty-hits-high",
+            "s": "LiveMint",
+            "p": (now - timedelta(hours=2)).isoformat(),
+            "k": "news",
+            "syms": [],
+            "secs": [],
+            "cat": [],
+            "also": [],
+        },
+        {
+            "id": "syn1",
+            "t": "TCS bags Rs 1,200 crore order from European bank",
+            "d": "Deal spans five years.",
+            "u": "https://et.example.com/tcs-europe-order",
+            "s": "Economic Times",
+            "p": (now - timedelta(hours=5)).isoformat(),
+            "k": "news",
+            "syms": ["TCS"],
+            "secs": ["IT"],
+            "cat": ["ORDER"],
+            "also": [],
+        },
+        {
+            "id": "syn2",
+            "t": "Stocks in focus today: TCS bags Rs 1,200 crore order from European bank amid IT rally",
+            "d": "Shares gained in early trade.",
+            "u": "https://mint.example.com/stocks-focus-tcs-order",
+            "s": "LiveMint",
+            "p": (now - timedelta(hours=4)).isoformat(),
+            "k": "news",
+            "syms": ["TCS"],
+            "secs": ["IT"],
+            "cat": ["ORDER"],
+            "also": [],
+        },
+    ]
+
+    merged = fn.merge_and_prune_news([], items, now=now)
+    assert len(merged) == 2
+
+    nifty = [it for it in merged if "nifty" in it["t"].lower()][0]
+    assert nifty["d"] == "Benchmark index touched a record level."
+    assert len(nifty["also"]) == 1
+    assert nifty["also"][0]["s"] == "Economic Times"
+
+    tcs = [it for it in merged if "TCS" in it["syms"]][0]
+    assert len(tcs["also"]) == 1
+    assert tcs["also"][0]["s"] == "Economic Times"
+
+
+def test_dedupe_same_day_nse_bulk_card():
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=IST)
+    bulk_items = [
+        {
+            "id": "b1",
+            "t": "RPEL: Tata AIA Life buys ₹120.0 Cr (6.98L sh @ ₹1,720)",
+            "d": "Bulk Deal · Raghav Productivity Enh L",
+            "u": "https://www.nseindia.com/get-quotes/equity?symbol=RPEL",
+            "s": "NSE Bulk",
+            "p": (now - timedelta(hours=16)).isoformat(),
+            "k": "filing",
+            "syms": ["RPEL"],
+            "secs": ["Industrials"],
+            "cat": ["DEAL", "SMART_MONEY"],
+            "side": "BUY",
+            "also": [],
+        },
+        {
+            "id": "b2",
+            "t": "RPEL: Tata AIA Life, Abu Dhabi Investment buy ₹160.2 Cr (9.31L sh @ ₹1,720)",
+            "d": "Bulk Deal · Raghav Productivity Enh L · 2 deals",
+            "u": "https://www.nseindia.com/get-quotes/equity?symbol=RPEL",
+            "s": "NSE Bulk",
+            "p": (now - timedelta(hours=16)).isoformat(),
+            "k": "filing",
+            "syms": ["RPEL"],
+            "secs": ["Industrials"],
+            "cat": ["DEAL", "SMART_MONEY"],
+            "side": "BUY",
+            "also": [],
+        },
+    ]
+
+    merged = fn.merge_and_prune_news([], bulk_items, now=now)
+    assert len(merged) == 1
+    assert "2 deals" in merged[0]["d"]
+
+
+def test_entity_matching_avoids_suffix_collisions_and_links_bluechips():
+    raw_stocks = {
+        "MAHLOG": ("Mahindra Logistics Limited", "Industrials"),
+        "TECHM": ("Tech Mahindra Limited", "IT"),
+        "RPOWER": ("Reliance Power Limited", "Power"),
+        "RELIANCE": ("Reliance Industries Limited", "Energy"),
+        "PERSISTENT": ("Persistent Systems Limited", "IT"),
+        "AIRTELPP": ("Bharti Airtel Limited", "Telecom"),
+        "BHARTIARTL": ("Bharti Airtel Limited", "Telecom"),
+        "ICICIBANK": ("ICICI Bank Limited", "Financials"),
+        "BOSCHLTD": ("Bosch Limited", "Auto"),
+        "MARUTI": ("Maruti Suzuki India Limited", "Auto"),
+        "NSE": ("National Stock Exchange of India Ltd", ""),
+        "MOTILALOFS": ("Motilal Oswal Financial Services Limited", "Financials"),
+    }
+    stocks = {
+        sym: {
+            "name": name,
+            "clean_name": fn.clean_company_name(name),
+            "sec": sec,
+            "pi": "",
+        }
+        for sym, (name, sec) in raw_stocks.items()
+    }
+    idx = fn.build_entity_index(stocks)
+
+    # Tech Mahindra must NOT tag MAHLOG
+    syms, _ = fn.match_entities("Tech Mahindra slips 2% on weak IT demand", "", idx)
+    assert "TECHM" in syms
+    assert "MAHLOG" not in syms
+
+    # Reliance Industries must NOT get hijacked by RPOWER
+    syms, _ = fn.match_entities("Reliance Industries reports strong O2C margins", "", idx)
+    assert "RELIANCE" in syms
+    assert "RPOWER" not in syms
+
+    # Macro word "persistent inflation" must NOT tag PERSISTENT
+    syms, _ = fn.match_entities("Gold subdued on persistent inflation fears", "", idx)
+    assert "PERSISTENT" not in syms
+
+    # Primary equity BHARTIARTL must win over partly-paid AIRTELPP
+    syms, _ = fn.match_entities("Bharti Airtel adds 2 million subscribers", "", idx)
+    assert "BHARTIARTL" in syms
+    assert "AIRTELPP" not in syms
+
+    # Short blue-chips and "India"-suffixed alias should link cleanly
+    syms, _ = fn.match_entities("ICICI Bank and Bosch announce capex plans", "", idx)
+    assert "ICICIBANK" in syms
+    assert "BOSCHLTD" in syms
+
+    syms, _ = fn.match_entities("Maruti Suzuki launches new SUV model", "", idx)
+    assert "MARUTI" in syms
+
+    # Filing prefix resolves ICICI Bank cleanly
+    syms, _ = fn.match_entities("ICICI Bank Limited: Outcome of Board Meeting", "", idx, kind="filing")
+    assert "ICICIBANK" in syms
+
+    # NSE must never be tagged as a stock ticker
+    syms, _ = fn.match_entities("NSE debut expected next quarter (NSE)", "", idx)
+    assert "NSE" not in syms
+
+    # Brokerage attribution must NOT tag MOTILALOFS
+    syms, _ = fn.match_entities(
+        "IT Q3 preview: Where Motilal Oswal sees growth and margin pressure",
+        "",
+        idx,
+        kind="news",
+    )
+    assert "MOTILALOFS" not in syms
+
+
+def test_catalyst_tagging_title_first_and_entity_aware():
+    # SEBI insider trading with "beyond financial results" in summary must NOT be RESULTS
+    assert fn.tag_catalysts(
+        "SEBI proposes wider automated trading curbs to prevent insider trading",
+        "PAN-based restrictions to cover mergers, acquisitions, fundraisings beyond financial results.",
+        kind="news",
+        syms=[],
+    ) == []
+
+    # FII outflows must NOT be DEAL
+    assert "DEAL" not in fn.tag_catalysts("Nifty drops 200 pts on heavy FII outflows", "", kind="news", syms=["TCS"])
+
+    # Capex alone must NOT be ORDER
+    assert "ORDER" not in fn.tag_catalysts("Aeroflex plans Rs 200 crore capex expansion", "", kind="news", syms=["AEROFLEX"])
+
+    # Q3 Results Preview must NOT be RESULTS
+    assert "RESULTS" not in fn.tag_catalysts("Q3 Results Preview: TCS, Infosys outlook", "", kind="news", syms=["TCS"])
+
+    # Genuine stock Q3 results SHOULD be RESULTS
+    assert "RESULTS" in fn.tag_catalysts("TCS Q3 FY27 net profit rises 12% YoY", "", kind="news", syms=["TCS"])
+
+
+def test_compute_trending_skips_multi_stock_roundups():
+    now = datetime(2026, 12, 25, 10, 0, tzinfo=IST)
+    items = [
+        {
+            "p": (now - timedelta(hours=2)).isoformat(),
+            "k": "news",
+            "syms": ["TCS", "INFY", "WIPRO", "TECHM", "PERSISTENT"],
+        },
+        {
+            "p": (now - timedelta(hours=1)).isoformat(),
+            "k": "filing",
+            "syms": ["BEL"],
+        },
+    ]
+    stocks = {"BEL": {"sec": "Capital Goods"}, "TCS": {"sec": "IT"}}
+    trending = fn.compute_trending(items, stocks, now=now)
+    assert len(trending) == 1
+    assert trending[0]["sym"] == "BEL"
+    assert trending[0]["count"] == 1
