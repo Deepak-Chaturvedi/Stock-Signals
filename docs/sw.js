@@ -1,6 +1,6 @@
 // sw.js — Network-First Service Worker for StockSignals PWA (UI + Tabulator CDN)
 
-const CACHE_NAME = "stock-signals-ui-v73";
+const CACHE_NAME = "stock-signals-ui-v74";
 const CDN_CACHE_NAME = "stock-signals-cdn-v1";
 const STATIC_ASSETS = [
   "./",

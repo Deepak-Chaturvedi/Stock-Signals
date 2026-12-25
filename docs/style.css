@@ -660,6 +660,12 @@ body {
   display: block;
 }
 
+.held-tag.held-sold-off {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
 .star-btn {
   background: transparent;
   border: none;
@@ -2598,6 +2604,23 @@ body.drawer-open {
   background: var(--green-soft);
   border-color: rgba(34, 197, 94, 0.4);
   color: var(--green);
+}
+
+.news-sym-chip.sold-off {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text-secondary);
+}
+
+.news-sym-chip .held-tag.held-icon-only,
+.news-trend-chip .held-tag.held-icon-only {
+  padding: 1px 3px;
+}
+
+.news-sym-chip .held-tag.held-icon-only svg,
+.news-trend-chip .held-tag.held-icon-only svg {
+  width: 10.5px;
+  height: 10.5px;
 }
 
 .news-sym-chip.rec {
