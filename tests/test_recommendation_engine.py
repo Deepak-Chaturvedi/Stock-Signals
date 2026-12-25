@@ -539,3 +539,180 @@ def test_generate_signal_returns_skips_matured_and_updates_since_signal_extremes
     # Active NEWCO is computed normally
     assert out.loc["NEWCO", "current_price"] == 210.0
     assert out.loc["NEWCO", "ret_sinceSignal"] == 5.0
+
+
+def test_generate_recommendations_uses_split_adjusted_signal_price(tmp_path):
+    """Verify SIGNAL_RECOMMENDATIONS uses SIGNAL_RETURNS.Updated_Signal_Price for split stocks (BOSCHLTD / SBCL)."""
+    db_path = _create_mock_db(tmp_path)
+    conn = sqlite3.connect(db_path)
+
+    # Add BOSCHLTD (20:1 split: raw 56600 -> adjusted 2830, clean post-split EMAs)
+    # and SBCL (3:1 split: raw 1170.6 -> adjusted 390.2, stale pre-split EMAs in STOCK_PRICES)
+    pd.DataFrame([
+        {"SYMBOL": "BOSCHLTD", "COMPANY_NAME": "Bosch Limited", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11"},
+        {"SYMBOL": "SBCL", "COMPANY_NAME": "Shivalik Bimetal", "EXCHANGE": "NSE", "UPDATE_DATE": "2026-12-11"},
+    ]).to_sql("STOCK_DETAILS", conn, if_exists="append", index=False)
+
+    # Rebuild STOCK_PRICES with EMA columns
+    sp_existing = pd.read_sql_query("SELECT * FROM STOCK_PRICES", conn)
+    sp_extra = pd.DataFrame([
+        {
+            "SYMBOL": "BOSCHLTD", "Close": 2900.0, "Date": "2026-12-11",
+            "20ema": 2817.0, "50ema": 2633.0, "200ema": 2262.0, "High_52W": 3275.0,
+        },
+        {
+            "SYMBOL": "SBCL", "Close": 385.4, "Date": "2026-12-11",
+            "20ema": 724.5, "50ema": 885.3, "200ema": 829.2, "High_52W": 1284.4,
+        },
+    ])
+    pd.concat([sp_existing, sp_extra], ignore_index=True, sort=False).to_sql(
+        "STOCK_PRICES", conn, if_exists="replace", index=False
+    )
+
+    pd.DataFrame([
+        {
+            "Symbol": "BOSCHLTD", "Date": "2026-12-10", "Close": 56600.0,
+            "RSI": 60.0, "AD_Slope": 0.08, "Avg_Volume_Spike": 1.4, "Accum_Score": 84.0,
+            "Signal_Stage": "Steady Accumulation",
+        },
+        {
+            "Symbol": "SBCL", "Date": "2026-12-09", "Close": 1170.6,
+            "RSI": 58.0, "AD_Slope": 0.07, "Avg_Volume_Spike": 1.3, "Accum_Score": 80.0,
+            "Signal_Stage": "Early Accumulation",
+        },
+    ]).to_sql("SIGNAL_ACCUMULATION_STEADY", conn, if_exists="append", index=False)
+
+    sr_existing = pd.read_sql_query("SELECT * FROM SIGNAL_RETURNS", conn)
+    sr_extra = pd.DataFrame([
+        {
+            "Symbol": "BOSCHLTD", "Signal_Type": "Steady Accumulation", "Signal_date": "2026-12-10",
+            "Signal_Rank": 1, "Signal_Price": 56600.0, "Updated_Signal_Price": 2830.0,
+            "current_price": 2900.0, "ret_sinceSignal": 2.47, "ret_sinceSignal_max_price": 2920.0,
+        },
+        {
+            "Symbol": "SBCL", "Signal_Type": "Early Accumulation", "Signal_date": "2026-12-09",
+            "Signal_Rank": 2, "Signal_Price": 1170.6, "Updated_Signal_Price": 390.2,
+            "current_price": 385.4, "ret_sinceSignal": -1.23, "ret_sinceSignal_max_price": 1180.0,
+        },
+    ])
+    pd.concat([sr_existing, sr_extra], ignore_index=True, sort=False).to_sql(
+        "SIGNAL_RETURNS", conn, if_exists="replace", index=False
+    )
+    conn.commit()
+    conn.close()
+
+    rec_df = generate_recommendations(db_path, lookback_days=365)
+    bosch = rec_df[rec_df["Symbol"] == "BOSCHLTD"].iloc[0]
+    assert bosch["Signal_Price"] == 2830.0
+    assert bosch["Current_Price"] == 2900.0
+    assert abs(bosch["Return_Since_Signal_Pct"] - 2.47) < 0.05
+    assert 2700.0 <= bosch["Entry_Zone_Low"] <= 2850.0
+    assert 2400.0 <= bosch["Stop_Loss_Price"] <= 2700.0
+    assert 3100.0 <= bosch["Target1_Price"] <= 4300.0
+    assert bosch["Trade_Status"] != "STOP HIT"
+
+    sbcl = rec_df[rec_df["Symbol"] == "SBCL"].iloc[0]
+    assert sbcl["Signal_Price"] == 390.2
+    assert sbcl["Current_Price"] == 385.4
+    assert abs(sbcl["Return_Since_Signal_Pct"] - (-1.23)) < 0.05
+    # Stale pre-split Live_EMA20 (724.5) must not drag Entry Zone or trigger false STOP HIT / BROKEN TREND
+    assert 370.0 <= sbcl["Entry_Zone_Low"] <= 395.0
+    assert 390.0 <= sbcl["Entry_Zone_High"] <= 415.0
+    assert sbcl["Trade_Status"] not in {"STOP HIT", "BROKEN TREND"}
+
+
+def test_sanitize_unadjusted_splits():
+    """Verify sanitize_unadjusted_splits repairs unadjusted 3:1 splits without false triggers."""
+    from src.get_stocks_data import sanitize_unadjusted_splits
+
+    # 1. Unadjusted 3:1 split (1170 -> 390 overnight gap, Stock Splits == 0)
+    df_split = pd.DataFrame([
+        {"Ticker": "SBCL.NS", "Symbol": "SBCL", "Date": pd.Timestamp("2026-12-14"), "Open": 1150.0, "High": 1180.0, "Low": 1140.0, "Close": 1170.0, "Volume": 1000.0, "Stock Splits": 0.0},
+        {"Ticker": "SBCL.NS", "Symbol": "SBCL", "Date": pd.Timestamp("2026-12-15"), "Open": 1165.0, "High": 1185.0, "Low": 1155.0, "Close": 1170.6, "Volume": 1200.0, "Stock Splits": 0.0},
+        {"Ticker": "SBCL.NS", "Symbol": "SBCL", "Date": pd.Timestamp("2026-12-16"), "Open": 392.0, "High": 398.0, "Low": 384.0, "Close": 390.2, "Volume": 3600.0, "Stock Splits": 0.0},
+        {"Ticker": "SBCL.NS", "Symbol": "SBCL", "Date": pd.Timestamp("2026-12-17"), "Open": 389.0, "High": 394.0, "Low": 382.0, "Close": 385.4, "Volume": 3100.0, "Stock Splits": 0.0},
+    ])
+    fixed = sanitize_unadjusted_splits(df_split)
+    assert abs(fixed.loc[0, "Close"] - 390.0) < 0.01
+    assert abs(fixed.loc[1, "Close"] - 390.2) < 0.01
+    assert fixed.loc[0, "Volume"] == 3000.0
+    assert fixed.loc[2, "Stock Splits"] == 3.0
+    assert abs(fixed.loc[2, "Close"] - 390.2) < 0.01
+
+    # 2. Negative cases: normal -15% drop, 1-day corrupt glitch bounce, >10d suspension gap
+    df_neg = pd.DataFrame([
+        # Normal -15% drop
+        {"Ticker": "NORM.NS", "Symbol": "NORM", "Date": pd.Timestamp("2026-12-14"), "Open": 100.0, "High": 102.0, "Low": 98.0, "Close": 100.0, "Volume": 500.0, "Stock Splits": 0.0},
+        {"Ticker": "NORM.NS", "Symbol": "NORM", "Date": pd.Timestamp("2026-12-15"), "Open": 85.0, "High": 87.0, "Low": 84.0, "Close": 85.0, "Volume": 800.0, "Stock Splits": 0.0},
+        # 1-day corrupt quote that bounces back next day
+        {"Ticker": "GLITCH.NS", "Symbol": "GLITCH", "Date": pd.Timestamp("2026-12-14"), "Open": 500.0, "High": 510.0, "Low": 495.0, "Close": 500.0, "Volume": 500.0, "Stock Splits": 0.0},
+        {"Ticker": "GLITCH.NS", "Symbol": "GLITCH", "Date": pd.Timestamp("2026-12-15"), "Open": 100.0, "High": 102.0, "Low": 98.0, "Close": 100.0, "Volume": 500.0, "Stock Splits": 0.0},
+        {"Ticker": "GLITCH.NS", "Symbol": "GLITCH", "Date": pd.Timestamp("2026-12-16"), "Open": 495.0, "High": 505.0, "Low": 490.0, "Close": 502.0, "Volume": 500.0, "Stock Splits": 0.0},
+        # Multi-month suspension gap (>10 days)
+        {"Ticker": "SUSP.NS", "Symbol": "SUSP", "Date": pd.Timestamp("2026-06-01"), "Open": 500.0, "High": 505.0, "Low": 495.0, "Close": 500.0, "Volume": 500.0, "Stock Splits": 0.0},
+        {"Ticker": "SUSP.NS", "Symbol": "SUSP", "Date": pd.Timestamp("2026-12-15"), "Open": 50.0, "High": 52.0, "Low": 48.0, "Close": 50.0, "Volume": 500.0, "Stock Splits": 0.0},
+    ])
+    neg_fixed = sanitize_unadjusted_splits(df_neg)
+    assert neg_fixed[neg_fixed["Symbol"] == "NORM"].iloc[0]["Close"] == 100.0
+    assert neg_fixed[neg_fixed["Symbol"] == "GLITCH"].iloc[0]["Close"] == 500.0
+    assert neg_fixed[neg_fixed["Symbol"] == "SUSP"].iloc[0]["Close"] == 500.0
+
+
+def test_upsert_signal_returns_split_back_adjustment(tmp_path):
+    """Verify preserved SIGNAL_RETURNS rows back-adjust on same-day split & cross-row ratio idempotently."""
+    db_path = str(tmp_path / "split_upsert.db")
+    conn = sqlite3.connect(db_path)
+
+    pd.DataFrame([
+        {"SYMBOL": "BESTAGRO", "Close": 13.38, "Date": "2026-12-24", "UPDATE_DATE": "2026-12-24"},
+        {"SYMBOL": "SAMEDAY", "Close": 100.0, "Date": "2026-12-24", "UPDATE_DATE": "2026-12-24"},
+    ]).to_sql("STOCK_PRICES", conn, index=False)
+
+    pd.DataFrame([
+        # Newer BESTAGRO row already adjusted 15x (435 -> 29)
+        {
+            "Symbol": "BESTAGRO", "Signal_Type": "Accumulation", "Signal_date": "2026-01-14",
+            "Signal_Price": 435.0, "Updated_Signal_Price": 29.0, "Signal_Rank": 1,
+            "current_price": 13.38, "current_date": "2026-12-24", "ret_sinceSignal": -53.86,
+            "ret_sinceSignal_max_price": 32.0, "ret_sinceSignal_dd_price": 13.38,
+        },
+        # Older preserved BESTAGRO row missed the 15x split (504 -> 504)
+        {
+            "Symbol": "BESTAGRO", "Signal_Type": "Accumulation", "Signal_date": "2025-08-07",
+            "Signal_Price": 504.0, "Updated_Signal_Price": 504.0, "Signal_Rank": 2,
+            "current_price": 13.38, "current_date": "2026-12-24", "ret_sinceSignal": -97.35,
+            "ret_sinceSignal_max_price": 540.0, "ret_sinceSignal_dd_price": 13.38,
+        },
+        # Same-day split where Bhavcopy already set current_date == split_date before Yahoo posted Stock Splits
+        {
+            "Symbol": "SAMEDAY", "Signal_Type": "Golden cross", "Signal_date": "2025-05-01",
+            "Signal_Price": 500.0, "Updated_Signal_Price": 500.0, "Signal_Rank": 1,
+            "current_price": 100.0, "current_date": "2026-12-24", "ret_sinceSignal": -80.0,
+            "ret_sinceSignal_max_price": 600.0, "ret_sinceSignal_dd_price": 100.0,
+        },
+    ]).to_sql("SIGNAL_RETURNS", conn, index=False)
+    conn.commit()
+
+    stock_df = pd.DataFrame([
+        {"Symbol": "SAMEDAY", "Date": "2026-12-24", "Close": 100.0, "Stock Splits": 5.0},
+    ])
+
+    out1 = _upsert_signal_returns(conn, pd.DataFrame(), pd.DataFrame(), stock_df)
+    old_ba = out1[(out1["Symbol"] == "BESTAGRO") & (out1["Signal_date"] == "2025-08-07")].iloc[0]
+    new_ba = out1[(out1["Symbol"] == "BESTAGRO") & (out1["Signal_date"] == "2026-01-14")].iloc[0]
+    sd = out1[out1["Symbol"] == "SAMEDAY"].iloc[0]
+
+    assert abs(old_ba["Updated_Signal_Price"] - 33.6) < 0.05
+    assert abs(old_ba["ret_sinceSignal"] - (-60.18)) < 0.1
+    assert abs(new_ba["Updated_Signal_Price"] - 29.0) < 0.01  # untouched
+    assert abs(sd["Updated_Signal_Price"] - 100.0) < 0.01
+    assert abs(sd["ret_sinceSignal"] - 0.0) < 0.01
+
+    # Save and re-run to verify 100% idempotency (must NOT double-divide)
+    out1.to_sql("SIGNAL_RETURNS", conn, if_exists="replace", index=False)
+    out2 = _upsert_signal_returns(conn, pd.DataFrame(), pd.DataFrame(), stock_df)
+    old_ba2 = out2[(out2["Symbol"] == "BESTAGRO") & (out2["Signal_date"] == "2025-08-07")].iloc[0]
+    sd2 = out2[out2["Symbol"] == "SAMEDAY"].iloc[0]
+    assert abs(old_ba2["Updated_Signal_Price"] - 33.6) < 0.05
+    assert abs(sd2["Updated_Signal_Price"] - 100.0) < 0.01
+    conn.close()

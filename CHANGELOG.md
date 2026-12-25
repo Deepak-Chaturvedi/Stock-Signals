@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.18] - 2026-12-26
+
+### Added
+- **News Read / Unread Tracking (`docs/news.js`, `docs/portfolio.js`, `docs/style.css`):** Clicking any headline/link or tapping the per-card `✓` button marks a story as read and hides it by default. Added compact **`Show Read (N)` / `Hide Read`** toggle and **`Mark all read`** action in the News meta strip, dimmed styling with one-tap mark-unread when viewing read stories, and full sync in Universal Backup & Restore JSON (`appPrefs.newsRead` for both `Smart Merge` and `Replace All`).
+- **News `Watchlist` Multi-Select Filter & Unread Dot (`docs/index.html`, `docs/news.js`):** Added the **`Watchlist`** filter pill (matching Bookmark icon) between `Portfolio` and `Smart Money` in the News Feed bar for multi-select combos (`Watchlist + Catalysts`, `Watchlist + NSE Filings`, etc.), and included Watchlist stocks in the News tab unread indicator dot.
+- **Plain-English "How to Use" Playbook in Info Modal (`docs/index.html`, `docs/recommendations.js`, `docs/style.css`):** Upgraded the Info modal (`Guide, Glossary & Info`) with a default **How to Use** tab covering the 5-minute evening routine, Stock 360° pre-buy checklist, 10-minute weekly Sunday routine, and Quick Badge & Icon Key (while footer `"Read Full Disclaimer"` continues opening Disclaimer directly).
+- **Stock 360° Printable PDF Report Sync (`docs/recommendations.js`):** Added a clickable **`Link` (`Open ↗`)** column to Recent News & Filings, header **`In Portfolio` / `Previously Sold Off` / `Watchlisted`** status pills, **Personal Notes & Price Alerts** section, **Grouped Past Transactions** table, **Best Horizon `★`** marker, and clickable **Quick Links** footer (TradingView, Screener.in, Zerodha Kite).
+
+### Changed
+- **Distinct Picks (Star) vs. Watchlist (Bookmark) Icons (`docs/index.html`, `docs/recommendations.js`, `docs/script.js`, `docs/news.js`, `docs/style.css`):** Resolved icon overlap by switching all Watchlist toggles, filter pills, and badges to a crisp Lucide **Bookmark** icon (outline when unsaved, filled blue when saved) while keeping the 5-point **Star** exclusively for **Picks** — enabling dual Pick + Watchlist badges on News chips.
+- **Mobile 5-KPI Dashboard Readability (`docs/style.css`):** Enlarged mobile KPI labels and values across both **Picks** (`#recKpiStrip`: labels `10px`, values `18px`) and **Portfolio** (`#portfolioKpis`: labels/subtext `10px`, values `13.5px` / `14.5px` on 4-col) with narrow-screen (`<= 375px`) safeguards.
+- **Restored `🎯` Big-Winner Archetype Badge (`docs/recommendations.js`, `docs/style.css`):** Brought back the original `🎯` archetype badge on Picks cards to match the Stock 360° drawer and PDF report.
+- **Plain-English User-Focused `README.md`:** Rewrote `README.md` as a concise, plain-English guide to using the live StockSignals Dashboard (web & mobile PWA), stripping out internal developer setup and repository jargon.
+- **Cache Busting (`docs/index.html`, `docs/sw.js`):** Bumped `style.css?v=67`, `db.js?v=12`, `portfolio.js?v=46`, `script.js?v=19`, `news.js?v=23`, `recommendations.js?v=88`, and `sw.js` → `stock-signals-ui-v89`.
+
+### Fixed
+- **Corporate Action / Stock Split Price Handling (`src/recommendation_engine.py`, `src/get_stocks_data.py`, `src/signal_returns.py`, `tests/test_recommendation_engine.py`):**
+  - Updated `generate_recommendations()` to use split-adjusted `SIGNAL_RETURNS.Updated_Signal_Price` (scaling fallback `Signal_EMA20` and `post_max_p`, plus guarding against stale pre-split live EMAs) — immediately fixing `BOSCHLTD` (`₹56,600 → ₹2,830`) and `SBCL` (`₹1,170.6 → ₹390.2`) from false `STOP HIT / SELL` back to accurate `BUY · IN ENTRY ZONE`.
+  - Added `sanitize_unadjusted_splits()` in `fetch_stock_data()` before EMA calculation to catch and back-adjust overnight split/bonus discontinuities on Day 0 when NSE Bhavcopy updates ahead of Yahoo Finance.
+  - Hardened `_upsert_signal_returns()` with same-day split propagation and idempotent cross-row split back-adjustment for older preserved signals (fixing `BESTAGRO` 2025 preserved rows from `-97.35%` to `-59.97%`).
+- **Privacy & XSS Hardening (`docs/index.html`, `docs/db.js`, `docs/recommendations.js`):** Added `<meta name="referrer" content="no-referrer" />`, strict `?symbol=` and `?branch=` parameter sanitization, HTML escaping (`_escHtml`) in Backup modal and PDF report, `_safeHttpUrl()` validation on News links, and `rel="noopener noreferrer"` on external drawer links.
+
 ## [1.4.17] - 2026-12-26
 
 ### Added

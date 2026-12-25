@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
   <meta id="themeColorMeta" name="theme-color" content="#1A1D24" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -21,7 +22,7 @@
   <script src="https://unpkg.com/tabulator-tables@5.5.2/dist/js/tabulator.min.js"></script>
 
   <!-- App CSS -->
-  <link rel="stylesheet" href="style.css?v=64" />
+  <link rel="stylesheet" href="style.css?v=67" />
 </head>
 
 <body>
@@ -102,7 +103,7 @@
             <span class="control-label">Scope</span>
             <div id="portfolioFilterSelector" class="pill-group">
               <button data-pfilter="ALL" class="active">All</button>
-              <button data-pfilter="WATCHLIST"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><span>Watchlist</span></button>
+              <button data-pfilter="WATCHLIST"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg><span>Watchlist</span></button>
               <button data-pfilter="HELD">In Portfolio</button>
               <button data-pfilter="NEW">New Ideas</button>
             </div>
@@ -296,6 +297,7 @@
             <button data-nscope="RECOMMENDED"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><span>Picks</span></button>
             <button data-nscope="SIGNALS"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg><span>Signals</span></button>
             <button data-nscope="PORTFOLIO"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg><span>Portfolio</span></button>
+            <button data-nscope="WATCHLIST"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg><span>Watchlist</span></button>
             <button data-nscope="SMART_MONEY"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg><span>Smart Money</span></button>
             <button data-nscope="FILINGS"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="22" x2="21" y2="22"/><line x1="6" y1="18" x2="6" y2="11"/><line x1="10" y1="18" x2="10" y2="11"/><line x1="14" y1="18" x2="14" y2="11"/><line x1="18" y1="18" x2="18" y2="11"/><polygon points="12 2 20 7 4 7"/></svg><span>NSE Filings</span></button>
             <button data-nscope="CATALYSTS"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Catalysts</span></button>
@@ -387,7 +389,7 @@
       <div>
         <div class="drawer-title-row">
           <h2 id="drawerSymbol">—</h2>
-          <button id="drawerStarBtn" class="star-btn" title="Toggle Watchlist">☆</button>
+          <button id="drawerStarBtn" class="star-btn" title="Toggle Watchlist" aria-label="Toggle Watchlist"><svg class="ui-icon watch-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg></button>
           <span id="drawerActionBadge"></span>
         </div>
         <div id="drawerCompany" class="drawer-subtitle">—</div>
@@ -419,21 +421,68 @@
     </div>
   </div>
 
-  <!-- Info, Disclaimer & Glossary Modal -->
+  <!-- Info, How to Use, Disclaimer & Glossary Modal -->
   <div id="disclaimerModal" class="modal-backdrop" onclick="if(event.target===this) closeDisclaimerModal()">
     <div class="modal-card modal-card-wide">
       <div class="modal-header">
-        <h3 style="display:flex;align-items:center;gap:7px;"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg><span>Info, Glossary &amp; Model Audit</span></h3>
+        <h3 style="display:flex;align-items:center;gap:7px;"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg><span>Guide, Glossary &amp; Info</span></h3>
         <button class="icon-btn" onclick="closeDisclaimerModal()" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
         <div class="pill-group" style="margin-bottom:12px;">
-          <button id="infoTabDisclaimerBtn" class="active" onclick="switchInfoTab('disclaimer')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>Disclaimer &amp; Privacy</span></button>
+          <button id="infoTabHowtoBtn" class="active" onclick="switchInfoTab('howto')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg><span>How to Use</span></button>
           <button id="infoTabGlossaryBtn" onclick="switchInfoTab('glossary')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg><span>Glossary</span></button>
           <button id="infoTabAuditBtn" onclick="switchInfoTab('audit')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg><span>Rules &amp; Audit</span></button>
+          <button id="infoTabDisclaimerBtn" onclick="switchInfoTab('disclaimer')"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>Disclaimer &amp; Privacy</span></button>
         </div>
 
-        <div id="infoDisclaimerTab">
+        <div id="infoHowtoTab">
+          <div class="glossary-group">
+            <h4>5-Minute Daily Evening Routine (After 9:30 PM IST)</h4>
+            <ol class="howto-step-list">
+              <li><strong>Check Market Mood &amp; Sector Pulse (Picks):</strong> Glance at the Mood pill (<code>Strong</code>, <code>Mixed</code>, or <code>Weak</code>) and expand the Sector Pulse strip. Tap any <strong>Lean In</strong> sector chip to focus on leading sectors; stay cautious in <strong>Avoid</strong> sectors.</li>
+              <li><strong>Clear the Alerts Bell:</strong> Tap the bell icon in the top bar to review triggered Price Alerts and Auto-Alerts (Holdings SL/T1 hits, Holdings Risk/Smart-Money news, Watchlist Entry Zone hits). Act immediately, <strong>Adjust</strong> the level, or <strong>Snooze</strong> (<code>1D</code> / <code>3D</code> / <code>1W</code> / <code>Re-Cross</code>).</li>
+              <li><strong>Manage Existing Holdings First (Portfolio):</strong> Open Portfolio Insights and check <strong>Action Needed Today</strong> (<code>Exit</code>, <code>Book Profit</code>, <code>Reduce</code>, <code>Pyramid</code>). Always protect open capital before hunting new buys.</li>
+              <li><strong>Find Only High-Conviction Ideas (Picks):</strong> Filter Scope to <strong>New Ideas</strong> and tap <strong>Top 10</strong> or <strong>Strong Buy</strong>. Prioritize stocks showing <code>IN ENTRY ZONE</code> + <strong>🎯 Big-Winner Archetype</strong> + rising delivery.</li>
+              <li><strong>Inbox-Zero Your News (News):</strong> Filter by <strong>Portfolio + Catalysts</strong> and <strong>Watchlist + Catalysts</strong> to spot earnings, order wins, bulk deals, or risks. Reading a story (or tapping <code>✓</code> / <strong>Mark all read</strong>) hides it automatically so tomorrow's feed stays clean.</li>
+            </ol>
+          </div>
+
+          <div class="glossary-group">
+            <h4>Before Buying Any Stock (Stock 360° Drawer Checklist)</h4>
+            <ol class="howto-step-list">
+              <li><strong>Check Technical Health:</strong> Confirm <code>Stage-2 ✓</code>, near 52W High, tight base (<code>VCR ≤ 0.85</code>), and healthy A/D flow.</li>
+              <li><strong>Inspect Chart &amp; News:</strong> Expand the <strong>Chart (BSE | NSE)</strong> to verify support near the 20 EMA, and scan <strong>Recent News &amp; Filings</strong> for red flags.</li>
+              <li><strong>Size the Position:</strong> Use the built-in <strong>Position Size Calculator</strong> — it scales automatically (3% base / 5% high-conviction pilot, 8% hard cap) to protect your capital.</li>
+              <li><strong>Bookmark, Note &amp; Set Alerts:</strong> Tap the <strong>Bookmark</strong> icon to track it in Watchlist, jot your thesis in <strong>Notes &amp; Price Alerts</strong> (tag <code>Planned</code> or <code>Watching</code>), and tap <code>Entry</code> / <code>SL</code> / <code>T1</code> to arm 1-tap alerts.</li>
+              <li><strong>Execute with GTT:</strong> Tap the <strong>Zerodha</strong> icon to place your buy order along with your GTT Stop-Loss and Target 1.</li>
+            </ol>
+          </div>
+
+          <div class="glossary-group">
+            <h4>10-Minute Weekly Sunday Routine</h4>
+            <ol class="howto-step-list">
+              <li><strong>Import Latest Trades:</strong> In Portfolio, tap <strong>Import</strong> and upload your broker tradebook or holdings file (<code>.csv</code>, <code>.xls</code>, or <code>.xlsx</code> — Zerodha, Groww, Upstox, Angel One, and more).</li>
+              <li><strong>Review XIRR &amp; Closed Trades:</strong> Compare your Portfolio XIRR against <strong>Nifty 500</strong>, and switch to <strong>Sold-Off</strong> to review <code>Good Exit</code> vs <code>Sold Early</code> discipline.</li>
+              <li><strong>Audit Your Notes:</strong> Open the bell modal → <strong>Notes</strong> tab and filter by <code>Planned</code>, <code>Watching</code>, or <code>Mistake</code> to review your journal.</li>
+              <li><strong>Save a Backup:</strong> Whenever the amber dot appears on <strong>Backup</strong> (Portfolio tab), tap it to download or share your full JSON backup (trades, watchlist, notes, alerts &amp; read news).</li>
+            </ol>
+          </div>
+
+          <div class="glossary-group">
+            <h4>Quick Badge &amp; Icon Key</h4>
+            <div class="howto-badge-grid">
+              <span><strong>★ Star</strong> — Picks (Buy / Strong Buy)</span>
+              <span><strong>Blue Bookmark</strong> — Your Watchlist</span>
+              <span><strong>Blue Briefcase</strong> — Active Portfolio Holding</span>
+              <span><strong>Outlined Briefcase</strong> — Previously Sold Off</span>
+              <span><strong>🎯 Target</strong> — Big-Winner Archetype (4/4 met)</span>
+              <span><strong>Bell / Pen</strong> — Price Alert / Saved Note</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="infoDisclaimerTab" style="display:none;">
           <p><strong>Not Investment Advice:</strong> All signals, scores, entry zones, stop-losses, and target levels shown on StockSignals are generated statistically from historical NSE price/volume data for <strong>educational and research purposes only</strong>. We are not SEBI-registered investment advisers.</p>
           <p><strong>Risk Warning:</strong> Equity markets carry market risk. Past signal performance does not guarantee future returns. Always manage position sizing and consult a SEBI-registered financial adviser before investing.</p>
           <p><strong>100% On-Device Privacy:</strong> Your Watchlist and Portfolio CSV/holdings are processed strictly inside your browser using <code>localStorage</code> and are never transmitted to any server.</p>
@@ -640,12 +689,12 @@
 
   <!-- Scripts -->
   <script src="queries.js?v=11"></script>
-  <script src="db.js?v=11"></script>
-  <script src="portfolio.js?v=45"></script>
+  <script src="db.js?v=12"></script>
+  <script src="portfolio.js?v=46"></script>
   <script src="user_state.js?v=4"></script>
-  <script src="script.js?v=18"></script>
-  <script src="news.js?v=20"></script>
-  <script src="recommendations.js?v=84"></script>
+  <script src="script.js?v=19"></script>
+  <script src="news.js?v=23"></script>
+  <script src="recommendations.js?v=88"></script>
 
 </body>
 </html>

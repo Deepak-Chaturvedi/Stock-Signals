@@ -668,23 +668,36 @@ body {
 }
 
 .star-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
   background: transparent;
   border: none;
   color: var(--text-muted);
-  font-size: 16px;
+  font-size: 14px;
   cursor: pointer;
-  padding: 0 6px 0 0;
+  padding: 0 5px 0 0;
   line-height: 1;
   transition: color 0.12s ease, transform 0.12s ease;
 }
 
+.star-btn .ui-icon {
+  width: 14px;
+  height: 14px;
+}
+
 .star-btn:hover {
-  color: var(--amber);
-  transform: scale(1.15);
+  color: var(--accent);
+  transform: scale(1.12);
 }
 
 .star-btn.starred {
-  color: #F59E0B;
+  color: var(--accent);
+}
+
+.watch-badge-icon {
+  color: var(--accent);
 }
 
 /* ===== Mobile / Card Grid ===== */
@@ -1451,19 +1464,20 @@ body.drawer-open {
 
   #recKpiStrip.kpi-grid {
     grid-template-columns: repeat(5, 1fr);
-    gap: 5px;
+    gap: 4px;
     margin-bottom: 8px;
   }
 
   #recKpiStrip .kpi-card {
-    padding: 6px 3px;
+    padding: 7px 2px;
     text-align: center;
     border-radius: 8px;
   }
 
   #recKpiStrip .kpi-label {
-    font-size: 8.5px;
-    letter-spacing: 0;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
     line-height: 1.15;
     white-space: nowrap;
     overflow: hidden;
@@ -1471,7 +1485,9 @@ body.drawer-open {
   }
 
   #recKpiStrip .kpi-val {
-    font-size: 15px;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.15;
     margin-top: 2px;
   }
 
@@ -1991,7 +2007,7 @@ body.drawer-open {
 
   #portfolioKpis.kpi-grid.kpi-cols-5 {
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 4px;
+    gap: 3px;
     margin-bottom: 6px;
   }
 
@@ -2002,15 +2018,16 @@ body.drawer-open {
   }
 
   #portfolioKpis .kpi-card {
-    padding: 6px 2px;
+    padding: 7px 2px;
     text-align: center;
     border-radius: 8px;
     min-width: 0;
   }
 
   #portfolioKpis .kpi-label {
-    font-size: 8.5px;
-    letter-spacing: 0;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
     line-height: 1.15;
     white-space: nowrap;
     overflow: hidden;
@@ -2018,14 +2035,22 @@ body.drawer-open {
   }
 
   #portfolioKpis .kpi-val {
-    font-size: 11.5px;
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1.15;
     margin-top: 2px;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
 
+  #portfolioKpis.kpi-cols-4 .kpi-val {
+    font-size: 14.5px;
+  }
+
   #portfolioKpis .kpi-sub {
-    font-size: 8.5px;
+    font-size: 10px;
+    letter-spacing: -0.02em;
     margin-top: 2px;
     white-space: nowrap;
     overflow: hidden;
@@ -3623,10 +3648,105 @@ body.drawer-open {
   gap: 5px;
 }
 
-.archetype-badge.archetype-icon-only svg {
+.news-meta-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.news-meta-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.news-meta-btn .ui-icon {
   width: 12px;
   height: 12px;
-  display: block;
+}
+
+.news-meta-btn:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.news-meta-btn.active {
+  border-color: var(--accent);
+  background: var(--blue-soft);
+  color: var(--accent);
+}
+
+.news-read-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.news-read-btn .ui-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.news-read-btn:hover {
+  border-color: var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.news-read-btn.active {
+  border-color: rgba(34, 197, 94, 0.35);
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.news-card.is-read {
+  opacity: 0.62;
+}
+
+.news-card.is-read:hover {
+  opacity: 1;
+}
+
+@media (max-width: 375px) {
+  #recKpiStrip .kpi-label {
+    font-size: 9.5px;
+  }
+
+  #recKpiStrip .kpi-val {
+    font-size: 16.5px;
+  }
+
+  #portfolioKpis.kpi-cols-5 .kpi-label,
+  #portfolioKpis.kpi-cols-5 .kpi-sub {
+    font-size: 9.5px;
+  }
+
+  #portfolioKpis.kpi-cols-5 .kpi-val {
+    font-size: 12.5px;
+  }
 }
 
 .news-chip-dot {
@@ -3663,4 +3783,32 @@ body.drawer-open {
   margin-top: 4px;
   white-space: pre-wrap;
   line-height: 1.4;
+}
+
+.howto-step-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+}
+
+.howto-step-list strong {
+  color: var(--text-primary);
+}
+
+.howto-badge-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 6px 12px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.howto-badge-grid strong {
+  color: var(--text-primary);
 }

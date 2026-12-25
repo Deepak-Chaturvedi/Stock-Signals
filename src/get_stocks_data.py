@@ -72,6 +72,112 @@ def get_company_symbols(db_path, ind: str = "STOCK_DETAILS", us: str = "STOCK_DE
 # Download past 'raw_data_needed' year stock data 
 
 
+STANDARD_SPLIT_RATIOS = (
+    2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0, 50.0, 100.0
+)
+
+
+def _snap_split_factor(raw_ratio, tol=0.10):
+    """Snap an overnight drop ratio to a standard corporate-action factor if within tol."""
+    for std in STANDARD_SPLIT_RATIOS:
+        if abs(raw_ratio - std) / std <= tol:
+            return float(std)
+    return round(float(raw_ratio), 4)
+
+
+def sanitize_unadjusted_splits(df):
+    """
+    Detect and back-adjust unadjusted overnight corporate-action discontinuities
+    (stock splits, bonuses, demergers) where Yahoo Finance lagged or omitted the
+    split adjustment while recent bars (or NSE Bhavcopy) reflect post-split prices.
+
+    Conservative guards to avoid false triggers on crashes or data glitches:
+    - Only inspects bars with Stock Splits == 0 / NaN
+    - Date gap <= 10 calendar days (excludes multi-month delisting/suspension gaps)
+    - prev_Close / cur_Close >= 1.85 AND prev_Close / cur_Open >= 1.75
+      (exceeds NSE's 20% daily circuit limit and proves an overnight gap at open)
+    - |cur_Close - cur_Open| / cur_Open <= 0.25 (normal intraday range)
+    - If a next bar exists, next_Close / cur_Close < 1.50 (not a 1-day corrupt quote)
+    """
+    if df is None or df.empty or "Close" not in df.columns or "Date" not in df.columns:
+        return df
+
+    group_col = "Ticker" if "Ticker" in df.columns else "Symbol"
+    if group_col not in df.columns:
+        return df
+
+    out = df.sort_values([group_col, "Date"]).copy().reset_index(drop=True)
+    if "Stock Splits" not in out.columns:
+        out["Stock Splits"] = 0.0
+
+    ohlc_cols = [c for c in ("Open", "High", "Low", "Close") if c in out.columns]
+    has_vol = "Volume" in out.columns
+    repaired_events = 0
+
+    for _, grp in out.groupby(group_col, sort=False):
+        idxs = grp.index.values
+        n = len(idxs)
+        if n < 2:
+            continue
+
+        dates = pd.to_datetime(out.loc[idxs, "Date"], errors="coerce").values
+        closes = pd.to_numeric(out.loc[idxs, "Close"], errors="coerce").values.astype(float)
+        opens = (
+            pd.to_numeric(out.loc[idxs, "Open"], errors="coerce").values.astype(float)
+            if "Open" in out.columns
+            else closes.copy()
+        )
+        splits = pd.to_numeric(out.loc[idxs, "Stock Splits"], errors="coerce").fillna(0.0).values.astype(float)
+
+        for i in range(1, n):
+            if splits[i] > 0.0:
+                continue
+            prev_c = closes[i - 1]
+            cur_c = closes[i]
+            cur_o = opens[i] if (not np.isnan(opens[i]) and opens[i] > 0.0) else cur_c
+            if np.isnan(prev_c) or np.isnan(cur_c) or np.isnan(cur_o) or prev_c <= 0.0 or cur_c <= 0.0 or cur_o <= 0.0:
+                continue
+
+            # Date gap guard (<= 10 calendar days)
+            if pd.isna(dates[i]) or pd.isna(dates[i - 1]):
+                continue
+            gap_days = int((pd.Timestamp(dates[i]) - pd.Timestamp(dates[i - 1])).days)
+            if gap_days <= 0 or gap_days > 10:
+                continue
+
+            ratio_c = prev_c / cur_c
+            ratio_o = prev_c / cur_o
+            if ratio_c < 1.85 or ratio_o < 1.75:
+                continue
+
+            if abs(cur_c - cur_o) / cur_o > 0.25:
+                continue
+
+            # Persistence guard against 1-day corrupt quote
+            if i + 1 < n:
+                next_c = closes[i + 1]
+                if not np.isnan(next_c) and next_c > 0.0 and (next_c / cur_c) >= 1.50:
+                    continue
+
+            factor = _snap_split_factor(ratio_o)
+            prior_idxs = idxs[:i]
+            for col in ohlc_cols:
+                out.loc[prior_idxs, col] = pd.to_numeric(out.loc[prior_idxs, col], errors="coerce") / factor
+            if has_vol:
+                out.loc[prior_idxs, "Volume"] = pd.to_numeric(out.loc[prior_idxs, "Volume"], errors="coerce") * factor
+            out.at[idxs[i], "Stock Splits"] = factor
+
+            # Keep local arrays in sync if a ticker had multiple splits in the window
+            closes[:i] = closes[:i] / factor
+            opens[:i] = opens[:i] / factor
+            splits[i] = factor
+            repaired_events += 1
+
+    if repaired_events > 0:
+        logger.info(f"🔧 Repaired {repaired_events} unadjusted corporate-action split/bonus gap(s) before EMA calculation.")
+    return out
+
+
 def compute_technical_features(df):
     """
     Compute EMAs, volume averages, Wilder RSIs, A/D line, structural archetype,
@@ -765,6 +871,9 @@ def fetch_stock_data(
     df = df[df["Date"].notna() & df["Close"].notna() & (df["Close"] > 0)].copy()
     df = df.sort_values(["Ticker", "Date"]).drop_duplicates(subset=["Ticker", "Date"], keep="last")
     df["Symbol"] = df["Ticker"].astype(str).str.replace(".NS", "", regex=False)
+
+    # --- Repair any unadjusted corporate-action split/bonus gaps before EMAs ---
+    df = sanitize_unadjusted_splits(df)
 
     # --- Technical indicators & structural features ---
     df = compute_technical_features(df)

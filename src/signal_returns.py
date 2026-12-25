@@ -671,28 +671,71 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
         merged_rows.append(new_row)
         refreshed_cnt += 1
 
+    # Build per-symbol inferred split/bonus ratios from adjusted rows (Signal_Price / Updated_Signal_Price >= 1.4)
+    # so older preserved rows (< stock_df_min_date) that missed a split are back-adjusted idempotently.
+    inferred_splits = {}
+    for source_map in (new_by_key, existing_by_key):
+        for k_ref, r_ref in source_map.items():
+            raw_p = pd.to_numeric(r_ref.get("Signal_Price"), errors="coerce")
+            upd_p = pd.to_numeric(r_ref.get("Updated_Signal_Price"), errors="coerce")
+            if pd.notna(raw_p) and pd.notna(upd_p) and float(raw_p) > 0 and float(upd_p) > 0:
+                ratio = float(raw_p) / float(upd_p)
+                if ratio >= 1.4:
+                    inferred_splits.setdefault(k_ref[0], []).append((k_ref[2], ratio))
+    for sym_k in inferred_splits:
+        inferred_splits[sym_k].sort(key=lambda x: x[0])
+
     # 2. Preserve existing rows whose stock was missing from stock_df
     for key, old_row in existing_by_key.items():
         if key in new_by_key:
             continue
         row = dict(old_row)
         sym = key[0]
+        sig_dt = key[2]
         prev_cur_dt = str(row.get("current_date") or row.get("Signal_date") or "")[:10]
 
-        # Apply any Stock Split that occurred after the row's last current_date
+        def _is_unadjusted_row(r_dict):
+            rp = pd.to_numeric(r_dict.get("Signal_Price"), errors="coerce")
+            up = pd.to_numeric(r_dict.get("Updated_Signal_Price"), errors="coerce")
+            if pd.isna(rp) or pd.isna(up) or float(rp) <= 0:
+                return False
+            return abs(float(up) - float(rp)) / float(rp) < 0.05
+
+        def _divide_row_prices(r_dict, factor):
+            if factor <= 0:
+                return
+            up = pd.to_numeric(r_dict.get("Updated_Signal_Price"), errors="coerce")
+            if pd.notna(up) and float(up) > 0:
+                r_dict["Updated_Signal_Price"] = float(up) / factor
+            for ext_col in ("ret_sinceSignal_max_price", "ret_sinceSignal_dd_price"):
+                ext_val = pd.to_numeric(r_dict.get(ext_col), errors="coerce")
+                if pd.notna(ext_val) and float(ext_val) > 0:
+                    r_dict[ext_col] = float(ext_val) / factor
+
+        split_applied = False
+        # Apply any Stock Split that occurred after the row's signal date (and after prev_cur_dt,
+        # or on prev_cur_dt if Bhavcopy bumped current_date before Yahoo posted the split)
         if sym in split_events and row.get("Updated_Signal_Price") is not None:
             for sp_dt, factor in split_events[sym]:
-                if sp_dt > prev_cur_dt and factor > 0:
-                    row["Updated_Signal_Price"] = float(row["Updated_Signal_Price"]) / factor
-                    for ext_col in ("ret_sinceSignal_max_price", "ret_sinceSignal_dd_price"):
-                        ext_val = row.get(ext_col)
-                        if ext_val is not None and pd.notna(ext_val) and float(ext_val) > 0:
-                            row[ext_col] = float(ext_val) / factor
+                if factor > 0 and sp_dt > sig_dt:
+                    if sp_dt > prev_cur_dt or (sp_dt == prev_cur_dt and _is_unadjusted_row(row)):
+                        _divide_row_prices(row, factor)
+                        split_applied = True
+
+        # Cross-row split consistency: if a newer signal for the same symbol was split-adjusted
+        # (Signal_Price / Updated_Signal_Price >= 1.4) while this older row is still unadjusted,
+        # apply the earliest newer signal's cumulative factor idempotently.
+        if not split_applied and sym in inferred_splits and _is_unadjusted_row(row):
+            for ref_dt, r_factor in inferred_splits[sym]:
+                if ref_dt > sig_dt and r_factor >= 1.4:
+                    _divide_row_prices(row, r_factor)
+                    split_applied = True
+                    break
 
         # Refresh current_price, ret_sinceSignal & since-signal extremes from STOCK_PRICES if available
         if sym in sp_map:
             sp_close, sp_dt = sp_map[sym]
-            if not prev_cur_dt or sp_dt >= prev_cur_dt or pd.isna(row.get("current_price")):
+            if split_applied or not prev_cur_dt or sp_dt >= prev_cur_dt or pd.isna(row.get("current_price")):
                 row["current_price"] = sp_close
                 if sp_dt:
                     row["current_date"] = sp_dt
@@ -709,6 +752,8 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
                         row["ret_sinceSignal_max_price"] = sp_close
                         if sp_dt:
                             row["ret_sinceSignal_max_date"] = sp_dt
+                    elif split_applied and float(cur_max_p) > 0:
+                        row["ret_sinceSignal_max"] = round(((float(cur_max_p) - usp_f) / usp_f) * 100.0, 2)
 
                     cur_dd_p = pd.to_numeric(row.get("ret_sinceSignal_dd_price"), errors="coerce")
                     if pd.isna(cur_dd_p) or sp_close < float(cur_dd_p):
@@ -716,6 +761,15 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
                         row["ret_sinceSignal_dd_price"] = sp_close
                         if sp_dt:
                             row["ret_sinceSignal_dd_date"] = sp_dt
+                    elif split_applied and float(cur_dd_p) > 0:
+                        row["ret_sinceSignal_dd"] = round(((float(cur_dd_p) - usp_f) / usp_f) * 100.0, 2)
+        elif split_applied:
+            cur_p = pd.to_numeric(row.get("current_price"), errors="coerce")
+            usp = pd.to_numeric(row.get("Updated_Signal_Price"), errors="coerce")
+            if pd.notna(cur_p) and pd.notna(usp) and float(usp) > 0:
+                ret_pct = round(((float(cur_p) - float(usp)) / float(usp)) * 100.0, 2)
+                row["ret_sinceSignal"] = ret_pct
+                row["ret_sinceSignal_perc"] = f"{round(ret_pct)}%"
 
         merged_rows.append(row)
         preserved_cnt += 1
