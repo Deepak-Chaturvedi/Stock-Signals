@@ -527,8 +527,25 @@
       if (isHeld) tipParts.push("In Portfolio");
       else if (isSoldOff) tipParts.push("Previously Held (Sold Off)");
       if (rm && rm.action) tipParts.push(`${rm.action}${rm.score != null ? ` (Score ${rm.score})` : ""}`);
+      const uNote = global.UserState && typeof global.UserState.getNote === "function" ? global.UserState.getNote(sym) : null;
+      const uAlerts = global.UserState && typeof global.UserState.getAlerts === "function"
+        ? global.UserState.getAlerts(sym).filter(a => a.status !== "DONE")
+        : [];
+      const trigAlert = uAlerts.find(a => a.status === "TRIGGERED");
+      const activeAlert = uAlerts.find(a => a.status === "ACTIVE");
+      let userDot = "";
+      if (trigAlert) {
+        tipParts.push(`Alert triggered`);
+        userDot = `<span class="news-chip-dot alert-trig" aria-hidden="true"></span>`;
+      } else if (activeAlert) {
+        tipParts.push(`Alert armed`);
+        userDot = `<span class="news-chip-dot alert" aria-hidden="true"></span>`;
+      } else if (uNote) {
+        tipParts.push(uNote.tag ? `Note (${uNote.tag})` : "Has Note");
+        userDot = `<span class="news-chip-dot note" aria-hidden="true"></span>`;
+      }
       tipParts.push("Open drawer");
-      return `<button type="button" class="news-sym-chip ${cls}" onclick="window.openStockDrawer && window.openStockDrawer('${escapeHtml(sym)}')" title="${escapeHtml(tipParts.join(" · "))}">${prefix}<span>${escapeHtml(sym)}</span></button>`;
+      return `<button type="button" class="news-sym-chip ${cls}" onclick="window.openStockDrawer && window.openStockDrawer('${escapeHtml(sym)}')" title="${escapeHtml(tipParts.join(" · "))}">${prefix}<span>${escapeHtml(sym)}</span>${userDot}</button>`;
     }).join("");
 
     const secChip = secs.length
@@ -801,6 +818,9 @@
     if (warmedOnce) return;
     warmedOnce = true;
     await ensureNewsDataLoaded(false);
+    if (global.UserState && typeof global.UserState.refreshAlertsUI === "function") {
+      global.UserState.refreshAlertsUI();
+    }
     if (Object.keys(symbolNewsIndex).length > 0) {
       if (document.getElementById("recommendationsView")?.style.display !== "none" && global.renderRecommendations) {
         global.renderRecommendations();
@@ -901,4 +921,5 @@
   global.getNewsBadgeHtml = getNewsBadgeHtml;
   global.getPortfolioNewsSummary = getPortfolioNewsSummary;
   global.openPortfolioNews = openPortfolioNews;
+  global.getCachedNewsItems = () => (newsPayload && Array.isArray(newsPayload.items) ? newsPayload.items : []);
 })(window);

@@ -103,7 +103,8 @@ function getFilteredSignals() {
       const sym = String(d["Symbol"] || "").toLowerCase();
       const comp = String(d["Company Name"] || "").toLowerCase();
       const sec = String(d["Sector"] || "").toLowerCase();
-      if (!sym.includes(q) && !comp.includes(q) && !sec.includes(q)) return false;
+      const inNote = Boolean(window.UserState && window.UserState.matchesNoteQuery(d["Symbol"], q));
+      if (!sym.includes(q) && !comp.includes(q) && !sec.includes(q) && !inNote) return false;
     }
 
     if (sigState.sigType !== "ALL") {
@@ -167,11 +168,16 @@ function buildSignalColumns(sampleRow) {
       formatter: cell => {
         const val = cell.getValue();
         if (c === "Symbol" && val) {
+          const isStarred = window.getWatchlist ? window.getWatchlist().has(val) : false;
+          const star = isStarred ? "★" : "☆";
+          const starCls = isStarred ? "starred" : "";
+          const starBtn = `<button class="star-btn ${starCls}" data-sym="${val}" onclick="toggleWatchlist('${val}', event)">${star}</button>`;
           const pb = window.PortfolioEngine && typeof window.PortfolioEngine.getPortfolioBadgeHtml === "function"
             ? window.PortfolioEngine.getPortfolioBadgeHtml(val)
             : "";
           const nb = window.getNewsBadgeHtml ? window.getNewsBadgeHtml(val) : "";
-          return `${val}${pb ? ` ${pb}` : ""}${nb ? ` ${nb}` : ""}`;
+          const ub = window.UserState ? window.UserState.getInlineBadgesHtml(val) : "";
+          return `${starBtn}${val}${pb ? ` ${pb}` : ""}${nb ? ` ${nb}` : ""}${ub}`;
         }
         if (typeof val === "string" && val.includes("%")) {
           const num = parseFloat(val.replace(/[^\d.-]/g, ""));
@@ -196,19 +202,26 @@ function renderSignalsCards(rows) {
   const portStatus = window.PortfolioEngine && typeof window.PortfolioEngine.getPortfolioSymbolStatus === "function"
     ? window.PortfolioEngine.getPortfolioSymbolStatus()
     : null;
+  const watchlist = window.getWatchlist ? window.getWatchlist() : new Set();
 
   wrap.innerHTML = slice.map(d => {
     const curRet = parseSigPercent(d["Current Return %"]);
     const retCls = curRet >= 0 ? "positive" : "negative";
     const secStr = d["Sector"] && d["Sector"] !== "-" ? ` • ${d["Sector"]}` : "";
+    const sym = d["Symbol"];
+    const isStarred = watchlist.has(sym);
+    const star = isStarred ? "★" : "☆";
+    const starCls = isStarred ? "starred" : "";
+    const starBtn = `<button class="star-btn ${starCls}" data-sym="${sym}" onclick="toggleWatchlist('${sym}', event)">${star}</button>`;
     const pb = window.PortfolioEngine && typeof window.PortfolioEngine.getPortfolioBadgeHtml === "function"
-      ? window.PortfolioEngine.getPortfolioBadgeHtml(d["Symbol"], portStatus)
+      ? window.PortfolioEngine.getPortfolioBadgeHtml(sym, portStatus)
       : "";
-    const nb = window.getNewsBadgeHtml ? window.getNewsBadgeHtml(d["Symbol"]) : "";
+    const nb = window.getNewsBadgeHtml ? window.getNewsBadgeHtml(sym) : "";
+    const ub = window.UserState ? window.UserState.getInlineBadgesHtml(sym) : "";
     return `
-      <div class="stock-card" onclick="window.openStockDrawer && window.openStockDrawer('${d["Symbol"]}')">
+      <div class="stock-card" onclick="window.openStockDrawer && window.openStockDrawer('${sym}')">
         <div class="card-top">
-          <div class="card-sym">${d["Symbol"]}${pb ? ` ${pb}` : ""}${nb ? ` ${nb}` : ""}</div>
+          <div class="card-sym">${starBtn}${sym}${pb ? ` ${pb}` : ""}${nb ? ` ${nb}` : ""}${ub}</div>
           <span class="status-pill status-neutral">${d["Signal Type"]}</span>
         </div>
         <div class="card-sub">${d["Company Name"] || d["Symbol"]}${secStr} • ${d["Signal Date"]}</div>

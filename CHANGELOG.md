@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.17] - 2026-12-26
+
+### Added
+- **Per-Stock Notes, Price Alerts + Snooze & Global `Alerts | Notes` Notebook (`docs/user_state.js`, `docs/index.html`, `docs/recommendations.js`, `docs/portfolio.js`, `docs/script.js`, `docs/news.js`, `docs/style.css`):**
+  - Auto-expanding **Notes & Price Alerts** section inside Stock 360° drawer with tag pills (`Watching`, `Planned`, `Holding`, `Avoid`, `Mistake`), thesis textarea, 1-tap `SL` / `Entry` / `T1` preset price chips, `Once` / `Re-Cross` (1.5% pullback hysteresis), `Snooze (1D / 3D / 1W / Re-Cross)` with weekend-skipping `1D`, inline `Adjust`, and `Done` (auto-logs to note).
+  - Header 🔔 **`Alerts | Notes`** modal with smart auto-alerts (Holdings SL/T1, Holdings Risk/Smart Money SELL news, Watchlist Entry Zone), tag-filterable **Notes** notebook tab, clickable inline micro-icons across Picks/Signals/Portfolio, Note tag & text matching in global search, and micro-dot indicators on News ticker chips.
+- **Universal Broker Import — CSV, XLS, XLSX (`docs/portfolio.js`, `docs/index.html`, `docs/recommendations.js`, `docs/sw.js`):** Unified `parseNormalizedMatrix()` + `parseBrokerFile()` pipeline with lazy-loaded SheetJS (cached offline in `sw.js`), automatic header-row detection across preamble rows and blank leading columns, multi-sheet workbook scanning, `value / qty` price derivation for Groww-style exports, non-executed order & footer filtering, universal datetime / Excel-serial date normalization, and upgraded `Map File Columns` modal with optional `Total Value`.
+- **Universal Backup & Restore JSON (`docs/portfolio.js`, `docs/user_state.js`, `docs/recommendations.js`, `docs/index.html`):** Single compact Lucide SVG **`Backup`** button in Portfolio with unsaved-changes dot, IST-timestamped `StockSignals_backup_YYYYMMDD_HHMM.json` (`version: 3`) capturing Portfolio, Watchlist, Notes, Alerts, Snoozes & App Preferences, Drag-and-Drop / File Picker restore preview with **`Smart Merge`** vs **`Replace All`**, mobile Share Sheet support with graceful download fallback, and live full-app refresh.
+- **Watchlist `☆/★` Star Toggle on All Signals (`docs/script.js`, `docs/recommendations.js`):** Quick star/unstar buttons on both All Signals desktop table and mobile cards.
+
+### Changed
+- **UI & Icon Consistency Pass (`docs/style.css`, `docs/index.html`, `docs/recommendations.js`):** Unified desktop (`12.5px`) and mobile (`13px`) typography across all inputs, search boxes, selects, and textareas, aligned mobile header icon heights, replaced remaining raw emojis/Unicode chars with monochrome Lucide `<svg class="ui-icon">` icons, removed redundant `YTD` pill from Portfolio Timeframe selector, and bumped cache versions (`style.css?v=64`, `portfolio.js?v=45`, `user_state.js?v=4`, `script.js?v=18`, `news.js?v=20`, `recommendations.js?v=84`, `sw.js` → `stock-signals-ui-v84`).
+
 ## [1.4.16] - 2026-12-25
 
 ### Added

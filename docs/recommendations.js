@@ -60,7 +60,11 @@ function applyTheme(theme) {
   const metaTheme = document.getElementById("themeColorMeta");
   if (metaTheme) metaTheme.setAttribute("content", theme === "light" ? "#FFFFFF" : "#1A1D24");
   const btn = document.getElementById("themeToggleBtn");
-  if (btn) btn.textContent = theme === "light" ? "🌙" : "☀️";
+  if (btn) {
+    btn.innerHTML = theme === "light"
+      ? `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`
+      : `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>`;
+  }
   if (drawerCurrentSymbol) {
     const drawerOpen = document.getElementById("stockDrawer")?.classList.contains("open");
     const chartDetails = document.getElementById("drawerChartDetails");
@@ -209,6 +213,182 @@ function closeDisclaimerModal() {
   document.getElementById("disclaimerModal")?.classList.remove("open");
 }
 
+function _fmtBackupTime(iso) {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (isNaN(dt.getTime())) return "";
+  const d = dt.toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+  const t = dt.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" }).toUpperCase();
+  return `${d}, ${t}`;
+}
+
+function _fmtBackupSummary(s) {
+  if (!s) return "0 items";
+  const parts = [];
+  if (s.trades) parts.push(`${s.trades} trade${s.trades > 1 ? "s" : ""}`);
+  if (s.dividends) parts.push(`${s.dividends} div${s.dividends > 1 ? "s" : ""}`);
+  if (s.watchlist) parts.push(`${s.watchlist} watchlist`);
+  if (s.notes) parts.push(`${s.notes} note${s.notes > 1 ? "s" : ""}`);
+  if (s.alerts) parts.push(`${s.alerts} alert${s.alerts > 1 ? "s" : ""}`);
+  return parts.length ? parts.join(" · ") : "No saved data yet";
+}
+
+function _refreshAllViewsAfterRestore(restoredData) {
+  const savedTheme = (restoredData && restoredData.appPrefs && restoredData.appPrefs.theme)
+    || localStorage.getItem(THEME_STORAGE_KEY);
+  if (savedTheme === "light" || savedTheme === "dark") {
+    applyTheme(savedTheme);
+  }
+  if (dbLoaded) renderRecommendations();
+  if (window.refreshPortfolioTab) window.refreshPortfolioTab();
+  if (window.refreshAllSignalsView) window.refreshAllSignalsView();
+  if (window.refreshNewsView && activeView === "news") window.refreshNewsView();
+  if (window.UserState) {
+    window.UserState.refreshAlertsUI();
+    window.UserState.updateBackupDirtyIndicator();
+  }
+}
+
+function renderBackupModal(pendingRestore = null, feedback = null) {
+  const body = document.getElementById("backupModalBody");
+  if (!body || !window.PortfolioEngine) return;
+  const curPayload = window.PortfolioEngine.buildBackupPayload();
+  const curSum = curPayload.summary || {};
+  const hasCurData = (curSum.trades + curSum.dividends + curSum.watchlist + curSum.notes + curSum.alerts) > 0;
+  const status = window.UserState ? window.UserState.getBackupStatus() : { lastBackupAt: null, hasUnsavedChanges: false };
+  const canShare = window.PortfolioEngine.canShareBackupFile && window.PortfolioEngine.canShareBackupFile();
+  const fileName = window.PortfolioEngine.getBackupFilename();
+
+  const statusLine = status.lastBackupAt
+    ? (status.hasUnsavedChanges
+      ? `<div class="backup-status-sub dirty">Unsaved changes since last backup (${_fmtBackupTime(status.lastBackupAt)})</div>`
+      : `<div class="backup-status-sub">Last backed up: ${_fmtBackupTime(status.lastBackupAt)} · Up to date</div>`)
+    : (hasCurData ? `<div class="backup-status-sub dirty">Not backed up on this device yet</div>` : `<div class="backup-status-sub">Ready to restore a backup from another device</div>`);
+
+  const previewHtml = pendingRestore ? `
+    <div class="backup-preview-card">
+      <div><strong>Ready to restore:</strong> ${_fmtBackupSummary(pendingRestore.summary)}</div>
+      <div class="backup-preview-meta">${pendingRestore.fileName}${pendingRestore.exportedAt ? ` · Saved ${_fmtBackupTime(pendingRestore.exportedAt)}` : ""}</div>
+      <div class="backup-action-row" style="margin-bottom:0;">
+        <button type="button" id="confirmMergeRestoreBtn" class="backup-action-btn ${hasCurData ? "primary" : ""}">Smart Merge</button>
+        <button type="button" id="confirmReplaceRestoreBtn" class="backup-action-btn ${!hasCurData ? "primary" : ""}">Replace All</button>
+        <button type="button" id="cancelRestoreBtn" class="backup-action-btn">Cancel</button>
+      </div>
+    </div>` : "";
+
+  const feedbackHtml = feedback
+    ? `<div class="backup-feedback-msg ${feedback.ok ? "ok" : "err"}">${feedback.text}</div>`
+    : "";
+
+  body.innerHTML = `
+    <div class="backup-status-card">
+      <div class="backup-status-counts">On this device: ${_fmtBackupSummary(curSum)}</div>
+      ${statusLine}
+    </div>
+
+    <div class="alerts-section-head">Export Full Backup</div>
+    <div class="backup-action-row">
+      <button type="button" id="modalDownloadBackupBtn" class="backup-action-btn primary">
+        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>Download JSON</span>
+      </button>
+      ${canShare ? `
+      <button type="button" id="modalShareBackupBtn" class="backup-action-btn">
+        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+        <span>Share to Drive / Phone</span>
+      </button>` : ""}
+    </div>
+    <div class="alerts-footer-hint" style="margin-top:-6px;margin-bottom:12px;">File: <code>${fileName}</code> (Portfolio, Watchlist, Notes, Alerts &amp; Preferences)</div>
+
+    <div class="alerts-section-head">Restore From Backup</div>
+    <label id="backupDropzone" class="backup-dropzone" style="display:block;">
+      Drop <code>StockSignals_backup_*.json</code> here or <strong>tap to choose file</strong>
+      <input type="file" id="modalBackupFileInput" accept=".json,application/json" style="display:none;" />
+    </label>
+    ${previewHtml}
+    ${feedbackHtml}
+  `;
+
+  body.querySelector("#modalDownloadBackupBtn")?.addEventListener("click", () => {
+    const out = window.PortfolioEngine.exportBackupJSON();
+    renderBackupModal(null, { ok: true, text: `Downloaded ${out.filename}` });
+  });
+
+  body.querySelector("#modalShareBackupBtn")?.addEventListener("click", async () => {
+    try {
+      const out = await window.PortfolioEngine.shareBackupJSON();
+      const verb = out.fallbackDownloaded ? "Downloaded" : "Shared";
+      renderBackupModal(null, { ok: true, text: `${verb} ${out.filename}` });
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      renderBackupModal(null, { ok: false, text: "Could not share — please use Download JSON." });
+    }
+  });
+
+  const handleFile = async file => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = window.PortfolioEngine.parseBackupJSON(text);
+      let exportedAt = parsed.exportedAt;
+      if (!exportedAt && file.name) {
+        const m = file.name.match(/(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})/);
+        if (m) exportedAt = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:00+05:30`;
+      }
+      renderBackupModal({ ...parsed, exportedAt, rawText: text, fileName: file.name }, null);
+    } catch (err) {
+      renderBackupModal(null, { ok: false, text: err.message || "Could not read backup JSON." });
+    }
+  };
+
+  body.querySelector("#modalBackupFileInput")?.addEventListener("change", e => {
+    handleFile(e.target.files?.[0]);
+  });
+
+  const dz = body.querySelector("#backupDropzone");
+  if (dz) {
+    dz.addEventListener("dragover", e => { e.preventDefault(); dz.classList.add("drag-over"); });
+    dz.addEventListener("dragleave", () => dz.classList.remove("drag-over"));
+    dz.addEventListener("drop", e => {
+      e.preventDefault();
+      dz.classList.remove("drag-over");
+      handleFile(e.dataTransfer?.files?.[0]);
+    });
+  }
+
+  if (pendingRestore) {
+    const runRestore = mode => {
+      try {
+        const parsed = window.PortfolioEngine.importBackupJSON(
+          pendingRestore.rawText,
+          p => _refreshAllViewsAfterRestore(p.data),
+          { mode }
+        );
+        renderBackupModal(null, {
+          ok: true,
+          text: `Restored via ${mode === "MERGE" ? "Smart Merge" : "Replace All"} (${_fmtBackupSummary(parsed.summary)})`
+        });
+      } catch (err) {
+        renderBackupModal(null, { ok: false, text: err.message || "Restore failed." });
+      }
+    };
+    body.querySelector("#confirmMergeRestoreBtn")?.addEventListener("click", () => runRestore("MERGE"));
+    body.querySelector("#confirmReplaceRestoreBtn")?.addEventListener("click", () => runRestore("REPLACE"));
+    body.querySelector("#cancelRestoreBtn")?.addEventListener("click", () => renderBackupModal(null, null));
+  }
+}
+
+function openBackupModal() {
+  const modal = document.getElementById("backupModal");
+  if (!modal) return;
+  renderBackupModal(null, null);
+  modal.classList.add("open");
+}
+
+function closeBackupModal() {
+  document.getElementById("backupModal")?.classList.remove("open");
+}
+
 const ACTIVE_TAB_STORAGE_KEY = "stock_signals_active_tab_v1";
 const VALID_VIEWS = new Set(["recommendations", "signals", "portfolio", "news"]);
 
@@ -275,6 +455,9 @@ function toggleWatchlist(sym, evt) {
   if (isNowStarred) s.add(sym);
   else s.delete(sym);
   localStorage.setItem(WATCHLIST_STORAGE_KEY, JSON.stringify([...s]));
+  if (window.UserState && typeof window.UserState.markModified === "function") {
+    window.UserState.markModified();
+  }
 
   // Instant visual update on all matching star buttons (table, cards, drawer)
   document.querySelectorAll(`.star-btn[data-sym="${sym}"]`).forEach(btn => {
@@ -344,6 +527,19 @@ async function loadRecommendationsFromDB() {
   renderGuideTables();
   renderRecommendations();
   if (activeView === "portfolio") renderPortfolioView();
+
+  if (window.UserState && typeof window.UserState.setContextProvider === "function") {
+    window.UserState.setContextProvider(() => ({
+      priceMap: cachedPriceMap,
+      recommendations: cachedRecommendations,
+      newsItems: window.getCachedNewsItems ? window.getCachedNewsItems() : [],
+      watchlist: getWatchlist(),
+      portfolioActiveRows: window.PortfolioEngine && typeof window.PortfolioEngine.getEvaluatedActiveSummary === "function"
+        ? window.PortfolioEngine.getEvaluatedActiveSummary(cachedRecommendations, cachedPriceMap, cachedSectors, cachedMarketPulse)
+        : []
+    }));
+    window.UserState.refreshAlertsUI();
+  }
 
   if (pendingDeepLinkSymbol) {
     const sym = pendingDeepLinkSymbol;
@@ -711,8 +907,11 @@ function renderRecCards(rows, watchlist) {
     const starCls = isStarred ? "starred" : "";
     const heldTag = r._IsHeld ? PORTFOLIO_BADGE_HTML : (r._IsSoldOff ? PORTFOLIO_SOLD_BADGE_HTML : "");
     const newsTag = window.getNewsBadgeHtml ? window.getNewsBadgeHtml(r.Symbol) : "";
-    const archTag = Number(r.Archetype_Match) === 1 ? `<span class="archetype-badge archetype-icon-only" title="Matches Historical Big-Winner Archetype">🎯</span>` : "";
-    const subBadges = `${heldTag}${archTag}${newsTag}`;
+    const userTag = window.UserState ? window.UserState.getInlineBadgesHtml(r.Symbol) : "";
+    const archTag = Number(r.Archetype_Match) === 1
+      ? `<span class="archetype-badge archetype-icon-only" title="Matches Historical Big-Winner Archetype" aria-label="Big-Winner Archetype"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg></span>`
+      : "";
+    const subBadges = `${heldTag}${archTag}${newsTag}${userTag}`;
     const rankTag = r.Priority_Rank ? `<span class="card-score" style="color:var(--accent)">#${r.Priority_Rank}</span>` : "";
     const retCls = (r["Return %"] ?? 0) >= 0 ? "positive" : "negative";
     const expCls = (r._ExpNet ?? 0) >= 0 ? "positive" : "negative";
@@ -771,7 +970,8 @@ function renderRecommendations() {
   if (q) {
     rows = rows.filter(r =>
       String(r.Symbol || "").toLowerCase().includes(q) ||
-      String(r["Company Name"] || "").toLowerCase().includes(q)
+      String(r["Company Name"] || "").toLowerCase().includes(q) ||
+      Boolean(window.UserState && window.UserState.matchesNoteQuery(r.Symbol, q))
     );
   }
 
@@ -841,7 +1041,8 @@ function renderRecommendations() {
         const starCls = isStarred ? "starred" : "";
         const badge = d._IsHeld ? ` ${PORTFOLIO_BADGE_HTML}` : (d._IsSoldOff ? ` ${PORTFOLIO_SOLD_BADGE_HTML}` : "");
         const newsBadge = window.getNewsBadgeHtml ? ` ${window.getNewsBadgeHtml(d.Symbol)}` : "";
-        return `<button class="star-btn ${starCls}" data-sym="${d.Symbol}" onclick="toggleWatchlist('${d.Symbol}', event)">${star}</button>${d.Symbol}${badge}${newsBadge}`;
+        const userBadge = window.UserState ? window.UserState.getInlineBadgesHtml(d.Symbol) : "";
+        return `<button class="star-btn ${starCls}" data-sym="${d.Symbol}" onclick="toggleWatchlist('${d.Symbol}', event)">${star}</button>${d.Symbol}${badge}${newsBadge}${userBadge}`;
       }
     },
     { title: "Action", field: "_Action", width: 120, formatter: actionBadgeFormatter },
@@ -1998,6 +2199,13 @@ function openStockDrawer(symbol, opts = {}) {
     }).catch(() => {});
   }
 
+  // SECTION 3.6: Personal Notes & Price Alerts (localStorage + Backup JSON)
+  const expandNotes = Boolean(opts && opts.expandNotes);
+  const presetSl = Number((p && p._StopLoss) || (snap?.active?.StopLoss) || 0);
+  const presetEntry = Number((p && p._EntryLow) || (p && p["Signal Price"]) || 0);
+  const presetT1 = Number((p && p._Target1) || (snap?.active?.Target1) || 0);
+  html += `<div id="drawerNotesAlertsSlot"></div>`;
+
   // SECTION 4: Risk Calculator (collapsible)
   const calcEntry = Number(curPrice || (p && p["Signal Price"]) || (snap?.active?.AvgBuy) || 0);
   const calcSl = Number((p && p._StopLoss) || (snap?.active?.StopLoss) || 0);
@@ -2062,6 +2270,26 @@ function openStockDrawer(symbol, opts = {}) {
   const wasOpen = drawerEl?.classList.contains("open");
   body.innerHTML = html;
   body.scrollTop = 0;
+
+  if (window.UserState && typeof window.UserState.renderDrawerNotesAlertsHtml === "function") {
+    const mountDrawerNotes = (forceOpenNow) => {
+      const slot = document.getElementById("drawerNotesAlertsSlot");
+      if (!slot || drawerCurrentSymbol !== symbol) return;
+      slot.innerHTML = window.UserState.renderDrawerNotesAlertsHtml(
+        symbol,
+        curPrice,
+        { sl: presetSl, entry: presetEntry, t1: presetT1 },
+        forceOpenNow
+      );
+      window.UserState.bindDrawerNotesAlerts(slot, symbol, () => {
+        mountDrawerNotes(true);
+        if (activeView === "recommendations") renderRecommendations();
+        else if (activeView === "signals" && window.refreshAllSignalsView) window.refreshAllSignalsView();
+        else if (activeView === "portfolio" && window.refreshPortfolioTab) window.refreshPortfolioTab();
+      });
+    };
+    mountDrawerNotes(expandNotes);
+  }
   if (!wasOpen) {
     drawerSavedScrollY = window.scrollY || window.pageYOffset || 0;
     document.body.classList.add("drawer-open");
@@ -2121,6 +2349,7 @@ window.openStockDrawer = openStockDrawer;
 window.closeStockDrawer = closeStockDrawer;
 window.quickAddFromDrawer = quickAddFromDrawer;
 window.generateStockReport = generateStockReport;
+window.getWatchlist = getWatchlist;
 window.toggleWatchlist = toggleWatchlist;
 window.switchView = switchView;
 window.switchInfoTab = switchInfoTab;
@@ -2166,6 +2395,11 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch {}
   }
 
+  document.getElementById("alertsBellBtn")?.addEventListener("click", () => {
+    if (window.UserState && typeof window.UserState.openAlertsModal === "function") {
+      window.UserState.openAlertsModal();
+    }
+  });
   document.getElementById("themeToggleBtn")?.addEventListener("click", () => {
     const cur = document.documentElement.getAttribute("data-theme") || "dark";
     applyTheme(cur === "dark" ? "light" : "dark");
@@ -2331,39 +2565,46 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("portfolioFileInput")?.addEventListener("change", async e => {
     const files = Array.from(e.target.files || []);
-    if (!window.PortfolioEngine) return;
-    await window.PortfolioEngine.loadIsinMap();
-    for (const f of files) {
-      const text = await f.text();
-      const parsed = window.PortfolioEngine.parseNormalizedCSV(text);
-      if (parsed.kind === "TRADES") {
-        window.PortfolioEngine.mergeTrades(parsed.rows);
-        if (Array.isArray(parsed.dividends) && parsed.dividends.length) {
-          window.PortfolioEngine.mergeDividends(parsed.dividends);
+    if (!files.length || !window.PortfolioEngine) return;
+    const lblText = document.getElementById("portfolioUploadText");
+    const statusEl = document.getElementById("portfolioStatus");
+    if (lblText) lblText.textContent = "Importing…";
+    try {
+      await window.PortfolioEngine.loadIsinMap();
+      for (const f of files) {
+        try {
+          const parsed = await window.PortfolioEngine.parseBrokerFile(f);
+          if (parsed.kind === "TRADES") {
+            window.PortfolioEngine.mergeTrades(parsed.rows);
+            if (Array.isArray(parsed.dividends) && parsed.dividends.length) {
+              window.PortfolioEngine.mergeDividends(parsed.dividends);
+            }
+            if (parsed.csvPrices && Object.keys(parsed.csvPrices).length) {
+              window.PortfolioEngine.mergeCsvPrices(parsed.csvPrices);
+            }
+          } else if (parsed.kind === "DIVIDEND") {
+            window.PortfolioEngine.mergeDividends(parsed.rows);
+          } else if (parsed.kind === "NEEDS_MAPPER") {
+            window.PortfolioEngine.openCsvMapper(parsed.rows, parsed.headers, () => window.refreshPortfolioTab());
+          }
+        } catch (err) {
+          console.error("Import failed for", f.name, err);
+          if (statusEl) statusEl.textContent = `• Import failed for ${f.name}`;
         }
-        if (parsed.csvPrices && Object.keys(parsed.csvPrices).length) {
-          window.PortfolioEngine.mergeCsvPrices(parsed.csvPrices);
-        }
-      } else if (parsed.kind === "DIVIDEND") {
-        window.PortfolioEngine.mergeDividends(parsed.rows);
-      } else if (parsed.kind === "NEEDS_MAPPER") {
-        window.PortfolioEngine.openCsvMapper(parsed.rows, parsed.headers, () => window.refreshPortfolioTab());
       }
+    } finally {
+      if (lblText) lblText.textContent = "Import";
+      e.target.value = "";
+      window.refreshPortfolioTab();
     }
-    e.target.value = "";
-    window.refreshPortfolioTab();
   });
 
-  document.getElementById("backupExportBtn")?.addEventListener("click", () => {
-    window.PortfolioEngine?.exportBackupJSON();
-  });
+  if (window.UserState && typeof window.UserState.updateBackupDirtyIndicator === "function") {
+    window.UserState.updateBackupDirtyIndicator();
+  }
 
-  document.getElementById("backupImportInput")?.addEventListener("change", async e => {
-    const f = e.target.files?.[0];
-    if (!f || !window.PortfolioEngine) return;
-    const text = await f.text();
-    window.PortfolioEngine.importBackupJSON(text, () => window.refreshPortfolioTab());
-    e.target.value = "";
+  document.getElementById("openBackupModalBtn")?.addEventListener("click", () => {
+    openBackupModal();
   });
 
   document.getElementById("clearPortfolioBtn")?.addEventListener("click", () => {
