@@ -52,6 +52,11 @@ jobs:
         export PYTHONPATH="${PYTHONPATH}:${GITHUB_WORKSPACE}/src"
         papermill notebooks/Stock_signals_execution_daily.ipynb output/stock_signals_output_notebook.ipynb
 
+    - name: Update NSE price-band & surveillance guardrails
+      run: |
+        export PYTHONPATH="${PYTHONPATH}:${GITHUB_WORKSPACE}/src"
+        python src/nse_guardrails.py || echo "NSE guardrails fetch skipped"
+
     - name: Export lightweight web JSON data
       run: |
         python src/export_web_data.py

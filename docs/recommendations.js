@@ -6,6 +6,7 @@ const THEME_STORAGE_KEY = "stock_signals_theme_v1";
 
 let activeView = "recommendations";
 let recTableInstance = null;
+let recTableIsMobile = null;
 let portfolioTableInstance = null;
 let dbLoaded = false;
 
@@ -19,6 +20,30 @@ let cachedPriceMap = {};
 let cachedKiteMap = {};
 let cachedSectors = {};
 let cachedFundamentals = {};
+let cachedGuardrails = {};
+
+function getStockGuardrailBadgesHtml(symbol) {
+  const sym = String(symbol || "").trim().toUpperCase();
+  if (!sym) return "";
+  const parts = [];
+  const resInfo = window.getUpcomingResult ? window.getUpcomingResult(sym) : null;
+  if (resInfo && resInfo.daysAway >= 0 && resInfo.daysAway <= 10) {
+    const lbl = resInfo.daysAway === 0 ? "Res Today" : `Res ${resInfo.daysAway}d`;
+    parts.push(`<span class="micro-pill pill-results" title="Financial Results Board Meeting: ${resInfo.date}">${lbl}</span>`);
+  }
+  const g = cachedGuardrails[sym];
+  if (Array.isArray(g)) {
+    const [surv, band] = g;
+    if (surv) {
+      parts.push(`<span class="micro-pill pill-surv" title="NSE Surveillance: ${surv}${band ? ` · Price Band ±${band}%` : ""}">${surv}</span>`);
+    }
+    if (band != null && Number(band) <= 5) {
+      parts.push(`<span class="micro-pill pill-band" title="NSE Circuit Price Band: ±${band}%">${band}%</span>`);
+    }
+  }
+  return parts.length ? ` ${parts.join("")}` : "";
+}
+window.getStockGuardrailBadgesHtml = getStockGuardrailBadgesHtml;
 let cachedTechnicals = {};
 let drawerCurrentSymbol = null;
 let drawerChartExchange = "BSE";
@@ -554,6 +579,7 @@ async function loadRecommendationsFromDB() {
   cachedKiteMap = core.kiteTokens || {};
   cachedSectors = core.sectors || {};
   cachedFundamentals = core.fundamentals || {};
+  cachedGuardrails = core.guardrails || {};
   cachedTechnicals = core.technicals || {};
   _renderLastUpdatedPill(core.lastUpdatedAt || core.lastUpdated);
   dbLoaded = true;
@@ -699,9 +725,10 @@ function renderMarketPulsePanel() {
     ` : ""}
   ` : "";
 
+  const ICON_PULSE = `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>`;
   panel.style.display = "block";
   panel.innerHTML = `
-    <summary>📡 ${sumParts.join(" · ")}${activeFilterHtml}</summary>
+    <summary>${ICON_PULSE}<span>${sumParts.join(" · ")}</span>${activeFilterHtml}</summary>
     ${moodHtml}
     ${pulseHtml}
   `;
@@ -943,12 +970,13 @@ function renderRecCards(rows, watchlist) {
     const starCls = isStarred ? "starred" : "";
     const starTip = isStarred ? "Remove from Watchlist" : "Add to Watchlist";
     const heldTag = r._IsHeld ? PORTFOLIO_BADGE_HTML : (r._IsSoldOff ? PORTFOLIO_SOLD_BADGE_HTML : "");
+    const guardTag = getStockGuardrailBadgesHtml(r.Symbol);
     const newsTag = window.getNewsBadgeHtml ? window.getNewsBadgeHtml(r.Symbol) : "";
     const userTag = window.UserState ? window.UserState.getInlineBadgesHtml(r.Symbol) : "";
     const archTag = Number(r.Archetype_Match) === 1
       ? `<span class="archetype-badge archetype-icon-only" title="Matches Historical Big-Winner Archetype">🎯</span>`
       : "";
-    const subBadges = `${heldTag}${archTag}${newsTag}${userTag}`;
+    const subBadges = `${heldTag}${archTag}${guardTag}${newsTag}${userTag}`;
     const rankTag = r.Priority_Rank ? `<span class="card-score" style="color:var(--accent)">#${r.Priority_Rank}</span>` : "";
     const retCls = (r["Return %"] ?? 0) >= 0 ? "positive" : "negative";
     const expCls = (r._ExpNet ?? 0) >= 0 ? "positive" : "negative";
@@ -1054,12 +1082,13 @@ function renderRecommendations() {
   if (tableWrap) tableWrap.style.display = "block";
   if (cardsWrap) cardsWrap.style.display = "none";
 
+  const isMobile = window.innerWidth < 768;
   const columns = [
     {
       title: "Rank",
       field: "Priority_Rank",
-      frozen: true,
-      width: 65,
+      frozen: !isMobile,
+      minWidth: 58,
       hozAlign: "center",
       formatter: cell => {
         const v = cell.getValue();
@@ -1070,7 +1099,7 @@ function renderRecommendations() {
       title: "Symbol",
       field: "Symbol",
       frozen: true,
-      width: 145,
+      minWidth: isMobile ? 128 : 170,
       formatter: cell => {
         const d = cell.getRow().getData();
         const isStarred = getWatchlist().has(d.Symbol);
@@ -1078,23 +1107,24 @@ function renderRecommendations() {
         const starCls = isStarred ? "starred" : "";
         const starTip = isStarred ? "Remove from Watchlist" : "Add to Watchlist";
         const badge = d._IsHeld ? ` ${PORTFOLIO_BADGE_HTML}` : (d._IsSoldOff ? ` ${PORTFOLIO_SOLD_BADGE_HTML}` : "");
+        const guardBadge = getStockGuardrailBadgesHtml(d.Symbol);
         const newsBadge = window.getNewsBadgeHtml ? ` ${window.getNewsBadgeHtml(d.Symbol)}` : "";
         const userBadge = window.UserState ? window.UserState.getInlineBadgesHtml(d.Symbol) : "";
-        return `<button class="star-btn ${starCls}" data-sym="${d.Symbol}" title="${starTip}" aria-label="${starTip}" onclick="toggleWatchlist('${d.Symbol}', event)">${star}</button>${d.Symbol}${badge}${newsBadge}${userBadge}`;
+        return `<button class="star-btn ${starCls}" data-sym="${d.Symbol}" title="${starTip}" aria-label="${starTip}" onclick="toggleWatchlist('${d.Symbol}', event)">${star}</button>${d.Symbol}${badge}${guardBadge}${newsBadge}${userBadge}`;
       }
     },
-    { title: "Action", field: "_Action", width: 120, formatter: actionBadgeFormatter },
-    { title: "Score", field: "_Score", width: 70, hozAlign: "right" },
-    { title: "Horizon", field: "_ViewHorizon", width: 75, hozAlign: "center" },
-    { title: "Live Status", field: "_Status", width: 160, formatter: statusPillFormatter },
-    { title: "Signal Type", field: "Signal Type", width: 135 },
-    { title: "Date", field: "Signal Date", width: 100 },
-    { title: "Entry Zone ₹", field: "_EntryZone", width: 115, hozAlign: "right" },
-    { title: "Current ₹", field: "Current Price", width: 90, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
+    { title: "Action", field: "_Action", minWidth: 112, formatter: actionBadgeFormatter },
+    { title: "Score", field: "_Score", minWidth: 68, hozAlign: "right" },
+    { title: "Horizon", field: "_ViewHorizon", minWidth: 84, hozAlign: "center" },
+    { title: "Live Status", field: "_Status", minWidth: 156, formatter: statusPillFormatter },
+    { title: "Signal Type", field: "Signal Type", minWidth: 142 },
+    { title: "Date", field: "Signal Date", minWidth: 104 },
+    { title: "Entry Zone ₹", field: "_EntryZone", minWidth: 118, hozAlign: "right" },
+    { title: "Current ₹", field: "Current Price", minWidth: 96, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
     {
       title: "Return %",
       field: "Return %",
-      width: 85,
+      minWidth: 94,
       hozAlign: "right",
       formatter: c => {
         const v = c.getValue();
@@ -1105,7 +1135,7 @@ function renderRecommendations() {
     {
       title: "Target 1 ₹ (+%)",
       field: "_Target1",
-      width: 120,
+      minWidth: 142,
       hozAlign: "right",
       formatter: c => {
         const d = c.getRow().getData();
@@ -1115,19 +1145,19 @@ function renderRecommendations() {
     {
       title: "Stop-Loss ₹ (-%)",
       field: "_StopLoss",
-      width: 120,
+      minWidth: 146,
       hozAlign: "right",
       formatter: c => {
         const d = c.getRow().getData();
         return `${fmtInt(c.getValue())} <span class="negative">(${fmtPct(d._ExpLossPct)})</span>`;
       }
     },
-    { title: "Trail %", field: "_TrailPct", width: 70, hozAlign: "right", formatter: c => fmtPct(c.getValue()) },
-    { title: "R:R", field: "_RR", width: 60, hozAlign: "right" },
+    { title: "Trail %", field: "_TrailPct", minWidth: 80, hozAlign: "right", formatter: c => fmtPct(c.getValue()) },
+    { title: "R:R", field: "_RR", minWidth: 64, hozAlign: "right" },
     {
       title: "Exp Net %",
       field: "_ExpNet",
-      width: 90,
+      minWidth: 98,
       hozAlign: "right",
       formatter: c => {
         const v = c.getValue();
@@ -1135,20 +1165,25 @@ function renderRecommendations() {
         return `<span class="${v >= 0 ? "positive" : "negative"}">${fmtPct(v, true)}</span>`;
       }
     },
-    { title: "Hold Days", field: "_MaxHold", width: 85, hozAlign: "right" },
-    { title: "Size Hint", field: "Position_Size_Hint", width: 115 },
-    { title: "Rationale", field: "Rationale", width: 300 }
+    { title: "Hold Days", field: "_MaxHold", minWidth: 96, hozAlign: "right" },
+    { title: "Size Hint", field: "Position_Size_Hint", minWidth: 118 },
+    { title: "Rationale", field: "Rationale", minWidth: 260 }
   ];
 
   if (recTableInstance) {
+    if (recTableIsMobile !== isMobile) {
+      recTableIsMobile = isMobile;
+      recTableInstance.setColumns(columns);
+    }
     recTableInstance.replaceData(rows);
     requestAnimationFrame(() => recTableInstance.redraw(true));
   } else {
+    recTableIsMobile = isMobile;
     recTableInstance = new Tabulator("#recTable", {
       data: rows,
       columns,
-      layout: "fitData",
-      height: "66vh",
+      layout: "fitDataStretch",
+      maxHeight: "66vh",
       pagination: "local",
       paginationSize: 25,
       movableColumns: true
@@ -2097,7 +2132,8 @@ function openStockDrawer(rawSymbol, opts = {}) {
   const isSoldOff = !isHeld && Boolean(snap && snap.closed);
   const actionHtml = rec ? actionBadgeFormatter(rec.Action) : "";
   const heldHtml = isHeld ? PORTFOLIO_BADGE_HTML : (isSoldOff ? PORTFOLIO_SOLD_BADGE_HTML : "");
-  badgeEl.innerHTML = `${actionHtml}${heldHtml}`;
+  const guardHtml = getStockGuardrailBadgesHtml(symbol);
+  badgeEl.innerHTML = `${actionHtml}${heldHtml}${guardHtml}`;
 
   const body = document.getElementById("drawerBody");
   let html = "";

@@ -145,9 +145,11 @@ function getFilteredSignals() {
 }
 
 function buildSignalColumns(sampleRow) {
+  const isMobile = window.innerWidth < 768;
   return Object.keys(sampleRow).map(c => {
+    const isNumericCol = c.includes("%") || c.includes("Price") || c === "Days to Peak";
     let sorter = "string";
-    if (c.includes("%") || c.includes("Price") || c === "Days to Peak") {
+    if (isNumericCol) {
       sorter = (a, b) => {
         const num = v => parseFloat((v || "0").toString().replace(/[^\d.-]/g, "")) || 0;
         return num(a) - num(b);
@@ -157,11 +159,18 @@ function buildSignalColumns(sampleRow) {
     }
 
     const visible = sigState.colPreset === "FULL" || OVERVIEW_FIELDS.has(c);
+    let minWidth = 96;
+    if (c === "Symbol") minWidth = isMobile ? 128 : 165;
+    else if (c === "Company Name") minWidth = 165;
+    else if (c === "Signal Type") minWidth = 142;
+    else if (c === "Signal Date") minWidth = 106;
+    else if (c === "Sector") minWidth = 120;
 
-    return {
+    const colDef = {
       title: c,
       field: c,
       visible,
+      minWidth,
       headerFilter: "input",
       sorter,
       frozen: c === "Symbol",
@@ -192,6 +201,9 @@ function buildSignalColumns(sampleRow) {
         return val ?? "-";
       }
     };
+    if (c === "Company Name") colDef.maxWidth = 260;
+    if (isNumericCol) colDef.hozAlign = "right";
+    return colDef;
   });
 }
 
@@ -296,7 +308,7 @@ function renderSignalsView() {
     sigTable = new Tabulator("#table", {
       data: filtered,
       layout: "fitDataStretch",
-      height: "68vh",
+      maxHeight: "68vh",
       pagination: "local",
       paginationSize: 25,
       columns: cols,

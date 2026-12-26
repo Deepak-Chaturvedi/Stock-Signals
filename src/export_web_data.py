@@ -353,6 +353,62 @@ def _load_fundamentals_map(cur: sqlite3.Cursor) -> dict:
     return out
 
 
+def _load_guardrails_map(cur: sqlite3.Cursor) -> dict:
+    """Load flagged-only {SYMBOL: [surveillance_or_None, price_band_or_None]} from STOCK_DETAILS.
+
+    Only emits symbols with an active SURVEILLANCE tag or tight PRICE_BAND <= 5 to keep JSON tiny.
+    """
+    cols = {
+        r[1] for r in cur.execute("PRAGMA table_info(STOCK_DETAILS)").fetchall()
+    }
+    if not ({"SURVEILLANCE", "PRICE_BAND"} & cols):
+        return {}
+    surv_expr = "SURVEILLANCE" if "SURVEILLANCE" in cols else "NULL"
+    band_expr = "PRICE_BAND" if "PRICE_BAND" in cols else "NULL"
+    try:
+        rows = cur.execute(
+            f"""
+            SELECT sym, surv, band FROM (
+                SELECT UPPER(TRIM(SYMBOL)) AS sym,
+                       {surv_expr} AS surv,
+                       {band_expr} AS band,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY UPPER(TRIM(SYMBOL))
+                           ORDER BY CASE WHEN ({surv_expr} IS NOT NULL AND TRIM({surv_expr}) != '') OR {band_expr} IS NOT NULL THEN 0 ELSE 1 END ASC,
+                                    UPDATE_DATE DESC,
+                                    CASE UPPER(TRIM(EXCHANGE)) WHEN 'BOTH' THEN 0 WHEN 'NSE' THEN 1 ELSE 2 END ASC
+                       ) AS rn
+                FROM STOCK_DETAILS
+                WHERE SYMBOL IS NOT NULL AND TRIM(SYMBOL) != ''
+            )
+            WHERE rn = 1 AND (
+                (surv IS NOT NULL AND TRIM(surv) != '')
+                OR (band IS NOT NULL AND CAST(band AS INTEGER) <= 5)
+            )
+            """
+        ).fetchall()
+    except sqlite3.Error as exc:
+        print(f"Warning: STOCK_DETAILS guardrails skipped ({exc})")
+        return {}
+
+    out = {}
+    for sym, surv, band in rows:
+        if not sym:
+            continue
+        surv_s = str(surv).strip() if surv and str(surv).strip() else None
+        band_v = None
+        if band is not None:
+            try:
+                b_int = int(round(float(band)))
+                if 1 <= b_int <= 25:
+                    band_v = b_int
+            except (TypeError, ValueError):
+                pass
+        if surv_s or (band_v is not None and band_v <= 5):
+            out[str(sym)] = [surv_s, band_v]
+    return out
+
+
 def _load_technicals_map(cur: sqlite3.Cursor) -> dict:
     """Load compact live technicals + turnover from STOCK_PRICES.
 
@@ -444,6 +500,77 @@ def _load_technicals_map(cur: sqlite3.Cursor) -> dict:
         if any(x is not None for x in arr):
             out[str(sym)] = arr
     return out
+
+
+def _load_signals_2025(cur: sqlite3.Cursor) -> dict:
+    """Fast equivalent of QUERY_SIGNAL_ACCUMULATION_2025 avoiding SQLite 3.28 ROW_NUMBER join loop."""
+    name_map: dict[str, str] = {}
+    try:
+        for sym, cname in cur.execute(
+            """
+            SELECT sym, COMPANY_NAME FROM (
+                SELECT UPPER(TRIM(SYMBOL)) AS sym, COMPANY_NAME,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY UPPER(TRIM(SYMBOL))
+                        ORDER BY UPDATE_DATE DESC,
+                                 CASE UPPER(TRIM(EXCHANGE)) WHEN 'BOTH' THEN 0 WHEN 'NSE' THEN 1 ELSE 2 END ASC
+                    ) AS rn
+                FROM STOCK_DETAILS
+            )
+            WHERE rn = 1 AND COMPANY_NAME IS NOT NULL
+            """
+        ).fetchall():
+            if sym and cname:
+                name_map[str(sym)] = str(cname)
+    except sqlite3.Error:
+        pass
+
+    sql = f"""
+    SELECT DISTINCT
+      A.Symbol,
+      A.Signal_Type AS 'Signal Type',
+      DATE(A.Signal_date) AS 'Signal Date',
+      CAST(ROUND(A.Updated_Signal_Price,0) AS INTEGER) AS 'Signal Price',
+      CAST(ROUND(A.current_price,0) AS INTEGER) AS 'Current Price',
+      CAST(ROUND(A.ret_sinceSignal,0) AS INTEGER) || '%' AS 'Current Return %',
+      CAST(ROUND(A.ret_1w_max,0) AS INTEGER) || '%' AS '1W Best %',
+      CAST(ROUND(A.ret_1m_max,0) AS INTEGER) || '%' AS '1M Best %',
+      CAST(ROUND(A.ret_3m_max,0) AS INTEGER) || '%' AS '3M Best %',
+      CAST(ROUND(A.ret_6m_max,0) AS INTEGER) || '%' AS '6M Best %',
+      CAST(ROUND(A.ret_sinceSignal_max,0) AS INTEGER) || '%' AS 'Max Return %',
+      CAST(ROUND(A.ret_sinceSignal_dd,0) AS INTEGER) || '%' AS 'Max Drawdown %',
+      coalesce(A.ret_1y_time_to_peak, A.ret_3m_time_to_peak, A.ret_1m_time_to_peak,
+      A.ret_2w_time_to_peak, A.ret_1w_time_to_peak) AS 'Days to Peak',
+      CAST(ROUND(coalesce(A.ret_1y_peak_to_end, A.ret_3m_peak_to_end, A.ret_1m_peak_to_end,
+      A.ret_2w_peak_to_end, A.ret_1w_peak_to_end),0) AS INTEGER) || '%' AS 'Change From Peak %'
+    FROM SIGNAL_RETURNS AS A
+    WHERE DATE(A.Signal_date) >= '{SIGNALS_MIN_DATE}'
+    ORDER BY DATE(A.Signal_date) DESC, A.Signal_Rank ASC
+    """
+    try:
+        cur.execute(sql)
+        raw_rows = cur.fetchall()
+    except sqlite3.Error as exc:
+        print(f"Warning: signals query skipped ({exc})")
+        return {"cols": [], "rows": []}
+
+    cols = [
+        "Symbol", "Company Name", "Signal Type", "Signal Date", "Signal Price",
+        "Current Price", "Current Return %", "1W Best %", "1M Best %", "3M Best %",
+        "6M Best %", "Max Return %", "Max Drawdown %", "Days to Peak", "Change From Peak %",
+    ]
+    rows = []
+    seen = set()
+    for r in raw_rows:
+        sym = r[0]
+        sym_key = str(sym or "").strip().upper()
+        cname = name_map.get(sym_key, sym)
+        row_tuple = (sym, cname) + tuple(r[1:])
+        if row_tuple in seen:
+            continue
+        seen.add(row_tuple)
+        rows.append(list(row_tuple))
+    return {"cols": cols, "rows": rows}
 
 
 def _pack_query(cur: sqlite3.Cursor, sql: str) -> dict:
@@ -570,8 +697,9 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         benchmark_series = _load_benchmark_series(cur)
         sectors_map = _load_sectors_map(cur)
         fundamentals_map = _load_fundamentals_map(cur)
+        guardrails_map = _load_guardrails_map(cur)
         technicals_map = _load_technicals_map(cur)
-        signals = _pack_query(cur, QUERY_SIGNAL_ACCUMULATION_2025)
+        signals = _load_signals_2025(cur)
     finally:
         conn.close()
 
@@ -587,6 +715,7 @@ def export_web_data(db_path: Path = DB_PATH, out_dir: Path = OUT_DIR) -> None:
         "kiteTokens": kite_tokens,
         "sectors": sectors_map,
         "fundamentals": fundamentals_map,
+        "guardrails": guardrails_map,
         "technicals": technicals_map,
         "recommendations": recs,
         "perfSummary": perf_summary,

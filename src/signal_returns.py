@@ -1,6 +1,19 @@
+import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import numpy as np
 import pandas as pd
+
+IST = timezone(timedelta(hours=5, minutes=30))
+DEFAULT_NEWS_JSON_PATH = Path(__file__).resolve().parent.parent / "docs" / "data" / "web_news.json"
+NEWS_CAT_BITS = {
+    "RESULTS": 1,
+    "ORDER": 2,
+    "DIVIDEND": 4,
+    "DEAL": 8,
+    "RISK": 16,
+}
 
 # ============================================================
 # CONFIG
@@ -557,7 +570,169 @@ def _extract_split_events(stock_df):
     return out
 
 
-def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
+def _parse_news_dt_ist(raw: str):
+    if not raw:
+        return None
+    s = str(raw).strip()
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt.replace(tzinfo=IST) if dt.tzinfo is None else dt.astimezone(IST)
+    except ValueError:
+        return None
+
+
+def load_news_index_for_stamping(news_path=DEFAULT_NEWS_JSON_PATH):
+    """Load docs/data/web_news.json into (min_date_str, max_date_str, {SYM: [(pub_dt_ist, item), ...]})."""
+    path = Path(news_path) if news_path else None
+    if not path or not path.exists():
+        return None, None, {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        items = payload.get("items") or []
+    except Exception:
+        return None, None, {}
+    if not isinstance(items, list) or not items:
+        return None, None, {}
+
+    by_sym = {}
+    dates = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        dt = _parse_news_dt_ist(it.get("p"))
+        if dt is None:
+            continue
+        dates.append(dt.strftime("%Y-%m-%d"))
+        for sym in it.get("syms") or []:
+            s = str(sym or "").strip().upper()
+            if s:
+                by_sym.setdefault(s, []).append((dt, it))
+    if not dates:
+        return None, None, {}
+    min_dt = min(dates)
+    max_dt = max(dates)
+    updated_dt = _parse_news_dt_ist(payload.get("updatedAt"))
+    if updated_dt:
+        u_str = updated_dt.strftime("%Y-%m-%d")
+        if u_str > max_dt:
+            max_dt = u_str
+    return min_dt, max_dt, by_sym
+
+
+def compute_signal_news_context(symbol, signal_date_str, by_sym, news_min_date, news_max_date):
+    """Build compact frozen JSON News_Context strictly using items published <= Signal_date 15:30 IST.
+
+    Returns None for signals outside the active news coverage window (preserving historical NULLs).
+    """
+    if not news_min_date or not signal_date_str or len(str(signal_date_str)) < 10:
+        return None
+    sdate = str(signal_date_str)[:10]
+    if sdate < news_min_date or (news_max_date and sdate > news_max_date):
+        return None
+    try:
+        cutoff = datetime.strptime(sdate, "%Y-%m-%d").replace(hour=15, minute=30, second=0, tzinfo=IST)
+    except ValueError:
+        return None
+
+    win7_start = cutoff - timedelta(days=7)
+    win14_start = cutoff - timedelta(days=14)
+    sym_u = str(symbol or "").strip().upper()
+    entries = by_sym.get(sym_u) or []
+
+    n7 = 0
+    days7 = set()
+    tr7 = 0
+    out_max = 0
+    pos7 = 0
+    neg7 = 0
+    cat_mask = 0
+    sm_buy = 0
+    sm_sell = 0
+
+    for pub_dt, it in entries:
+        if pub_dt > cutoff or pub_dt < win14_start:
+            continue
+        cats = it.get("cat") or []
+        for cname in cats:
+            cat_mask |= NEWS_CAT_BITS.get(str(cname).upper(), 0)
+        if it.get("k") == "filing":
+            cat_mask |= 32
+        sc = int(it.get("sc") or 1)
+        is_tr = 1 if (it.get("tr") == 1 or sc >= 2) else 0
+        if is_tr:
+            cat_mask |= 64
+        if "SMART_MONEY" in cats:
+            side = str(it.get("side") or "").upper()
+            if side == "BUY":
+                sm_buy += 1
+            elif side == "SELL":
+                sm_sell += 1
+
+        if pub_dt >= win7_start:
+            n7 += 1
+            days7.add(pub_dt.strftime("%Y-%m-%d"))
+            if is_tr:
+                tr7 = 1
+            if sc > out_max:
+                out_max = sc
+            sent = it.get("sent")
+            if sent == 1:
+                pos7 += 1
+            elif sent == -1:
+                neg7 += 1
+
+    s_score = round((pos7 - neg7) / (pos7 + neg7), 2) if (pos7 + neg7) > 0 else 0.0
+    sm_net = 1 if sm_buy > sm_sell else (-1 if sm_sell > sm_buy else 0)
+    payload = {
+        "v": 1,
+        "n7": n7,
+        "d7": len(days7),
+        "tr": tr7,
+        "out": out_max,
+        "pos": pos7,
+        "neg": neg7,
+        "s": s_score,
+        "c": cat_mask,
+        "sm": sm_net,
+    }
+    return json.dumps(payload, separators=(",", ":"))
+
+
+def stamp_recent_news_context_in_db(db_path, news_path=DEFAULT_NEWS_JSON_PATH):
+    """Non-destructively stamp News_Context on SIGNAL_RETURNS rows inside the active news window."""
+    news_min, news_max, by_sym = load_news_index_for_stamping(news_path)
+    if not news_min:
+        return 0
+    conn = sqlite3.connect(str(db_path))
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(SIGNAL_RETURNS)").fetchall()}
+        if "News_Context" not in cols:
+            conn.execute("ALTER TABLE SIGNAL_RETURNS ADD COLUMN News_Context TEXT")
+            conn.commit()
+        rows = conn.execute(
+            """
+            SELECT rowid, Symbol, Signal_date
+            FROM SIGNAL_RETURNS
+            WHERE News_Context IS NULL
+              AND DATE(Signal_date) >= ?
+              AND DATE(Signal_date) <= ?
+            """,
+            (news_min, news_max),
+        ).fetchall()
+        updates = []
+        for rid, sym, sdate in rows:
+            ctx = compute_signal_news_context(sym, sdate, by_sym, news_min, news_max)
+            if ctx is not None:
+                updates.append((ctx, rid))
+        if updates:
+            conn.executemany("UPDATE SIGNAL_RETURNS SET News_Context = ? WHERE rowid = ?", updates)
+            conn.commit()
+        return len(updates)
+    finally:
+        conn.close()
+
+
+def _upsert_signal_returns(conn, signals_df, returns_df, stock_df, news_path=DEFAULT_NEWS_JSON_PATH):
     """
     Non-destructive merge of existing SIGNAL_RETURNS + newly computed returns_df + uncomputed signals:
     - Preserves all existing signals even when Yahoo Finance drops a batch.
@@ -645,6 +820,8 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
             for scol in STRUCTURAL_COLS:
                 if (scol not in new_row or pd.isna(new_row.get(scol))) and pd.notna(old_row.get(scol)):
                     new_row[scol] = old_row[scol]
+            if ("News_Context" not in new_row or pd.isna(new_row.get("News_Context"))) and pd.notna(old_row.get("News_Context")):
+                new_row["News_Context"] = old_row["News_Context"]
         s_feats = struct_lookup.get((key[0], key[2]))
         if s_feats:
             for scol, sval in s_feats.items():
@@ -829,6 +1006,21 @@ def _upsert_signal_returns(conn, signals_df, returns_df, stock_df):
             for dcol, dval in d_vals.items():
                 if pd.isna(out.at[idx, dcol]):
                     out.at[idx, dcol] = dval
+
+    # Stamp frozen point-in-time News_Context JSON on signals inside active news coverage (never overwrite existing)
+    news_min, news_max, news_by_sym = load_news_index_for_stamping(news_path)
+    if "News_Context" not in out.columns:
+        out["News_Context"] = None
+    if news_min and "Symbol" in out.columns and "Signal_date" in out.columns:
+        s_dates = pd.to_datetime(out["Signal_date"], errors="coerce").dt.strftime("%Y-%m-%d").fillna("")
+        s_syms = out["Symbol"].astype(str).str.strip().str.upper()
+        for idx in range(len(out)):
+            cur_val = out.at[idx, "News_Context"]
+            if cur_val is not None and pd.notna(cur_val) and str(cur_val).strip():
+                continue
+            ctx = compute_signal_news_context(s_syms.iloc[idx], s_dates.iloc[idx], news_by_sym, news_min, news_max)
+            if ctx is not None:
+                out.at[idx, "News_Context"] = ctx
 
     # Drop strictly redundant/derivable legacy horizon columns
     drop_legacy = [c for c in REDUNDANT_RETURN_COLS if c in out.columns]

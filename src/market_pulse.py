@@ -12,8 +12,11 @@ Maintains two SQLite tables in ``data/stocks.db``:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import csv
 import datetime
 import gzip
+import io
 import json
 import sqlite3
 import sys
@@ -23,7 +26,11 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-import yfinance as yf
+
+try:
+    import yfinance as yf
+except Exception:  # pragma: no cover - e.g. Python 3.7 local venv where multitasking needs TypedDict
+    yf = None
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = ROOT_DIR / "data" / "stocks.db"
@@ -32,7 +39,7 @@ DEFAULT_DB_PATH = ROOT_DIR / "data" / "stocks.db"
 INDEX_UNIVERSE: List[Tuple[str, str, str, Tuple[str, ...], str]] = [
     ("Nifty 50", "BROAD", "^NSEI", (), "NIFTY 50"),
     ("Nifty 500", "CAP_TIER", "^CRSLDX", (), "NIFTY 500"),
-    ("Nifty Midcap 100", "CAP_TIER", "^CNXMDCP", ("NIFTY_MIDCAP_100.NS", "^NSEMDCP50"), "NIFTY MIDCAP 100"),
+    ("Nifty Midcap 100", "CAP_TIER", "NIFTY_MIDCAP_100.NS", ("^CRSMID", "^CNXMDCP"), "NIFTY MIDCAP 100"),
     ("Nifty Smallcap 100", "CAP_TIER", "^CNXSC", ("NIFTY_SMLCAP_100.NS",), "NIFTY SMALLCAP 100"),
     ("Nifty Bank", "SECTOR", "^NSEBANK", (), "NIFTY BANK"),
     ("Nifty IT", "SECTOR", "^CNXIT", (), "NIFTY IT"),
@@ -100,7 +107,7 @@ def _fetch_indices_batch(
 ) -> Dict[str, pd.DataFrame]:
     """Fetch OHLCV for a list of tickers using a single yf.download batch."""
     results: Dict[str, pd.DataFrame] = {}
-    if not tickers:
+    if not tickers or yf is None:
         return results
 
     dl_kwargs = dict(
@@ -179,6 +186,121 @@ def _pct_return_bars(closes: pd.Series, bars: int) -> Optional[float]:
     return round((cur / prev - 1.0) * 100.0, 2)
 
 
+def _parse_nse_index_close_csv(raw_text: str) -> Dict[str, dict]:
+    """Parse NSE ind_close_all_DDMMYYYY.csv into {INDEX_NAME_UPPER: {DateStr, Open, High, Low, Close, Volume}}."""
+    out: Dict[str, dict] = {}
+    if not raw_text:
+        return out
+    reader = csv.DictReader(io.StringIO(raw_text))
+    for row in reader:
+        if not row:
+            continue
+        norm = {str(k).strip().lower(): (str(v).strip() if v is not None else "") for k, v in row.items() if k}
+        name = norm.get("index name", "").upper()
+        if not name:
+            continue
+        close_s = norm.get("closing index value", "")
+        if not close_s or close_s == "-":
+            continue
+        try:
+            close_v = float(close_s.replace(",", ""))
+        except ValueError:
+            continue
+        if close_v <= 0:
+            continue
+
+        def _f(key: str) -> Optional[float]:
+            s = norm.get(key, "")
+            if not s or s == "-":
+                return None
+            try:
+                return float(s.replace(",", ""))
+            except ValueError:
+                return None
+
+        dt_raw = norm.get("index date", "")
+        dt_str = ""
+        for fmt in ("%d-%m-%Y", "%d-%b-%Y", "%Y-%m-%d", "%d/%m/%Y"):
+            try:
+                dt_str = datetime.datetime.strptime(dt_raw, fmt).strftime("%Y-%m-%d")
+                break
+            except ValueError:
+                continue
+
+        out[name] = {
+            "DateStr": dt_str,
+            "Open": _f("open index value"),
+            "High": _f("high index value"),
+            "Low": _f("low index value"),
+            "Close": close_v,
+            "Volume": _f("volume") or 0.0,
+        }
+    return out
+
+
+def _fetch_nse_index_close_csv(trade_date: datetime.date, timeout: int = 8) -> Dict[str, dict]:
+    """Fetch a single trading day's NSE official ind_close_all_DDMMYYYY.csv."""
+    url = f"https://nsearchives.nseindia.com/content/indices/ind_close_all_{trade_date.strftime('%d%m%Y')}.csv"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Accept": "text/csv,text/plain,*/*",
+            "Referer": "https://www.nseindia.com/",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            if resp.headers.get("Content-Encoding") == "gzip":
+                raw = gzip.decompress(raw)
+        parsed = _parse_nse_index_close_csv(raw.decode("utf-8", errors="replace"))
+        date_fallback = trade_date.strftime("%Y-%m-%d")
+        for rec in parsed.values():
+            if not rec.get("DateStr"):
+                rec["DateStr"] = date_fallback
+        return parsed
+    except Exception:
+        return {}
+
+
+def _fetch_nse_index_history(
+    nse_names: set[str],
+    lookback_calendar_days: int = 330,
+    max_workers: int = 6,
+) -> Dict[str, pd.DataFrame]:
+    """Fetch multi-day NSE official index closes from ind_close_all_DDMMYYYY.csv for target index names."""
+    targets = {n.strip().upper() for n in nse_names if n}
+    if not targets:
+        return {}
+    today = datetime.date.today()
+    weekdays = [
+        today - datetime.timedelta(days=offset)
+        for offset in range(lookback_calendar_days + 1)
+        if (today - datetime.timedelta(days=offset)).weekday() < 5
+    ]
+    rows_by_name: Dict[str, List[dict]] = {t: [] for t in targets}
+
+    def _worker(dt: datetime.date) -> Dict[str, dict]:
+        return _fetch_nse_index_close_csv(dt, timeout=8)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        for parsed in pool.map(_worker, weekdays):
+            if not parsed:
+                continue
+            for t in targets:
+                rec = parsed.get(t)
+                if rec:
+                    rows_by_name[t].append(rec)
+
+    out: Dict[str, pd.DataFrame] = {}
+    for t, rows in rows_by_name.items():
+        if rows:
+            df = pd.DataFrame(rows).drop_duplicates(subset=["DateStr"]).sort_values("DateStr").reset_index(drop=True)
+            out[t] = df
+    return out
+
+
 def _fetch_nse_all_indices() -> Dict[str, dict]:
     """Fallback: fetch live NSE index snapshot from nseindia.com/api/allIndices."""
     url = "https://www.nseindia.com/api/allIndices"
@@ -219,6 +341,17 @@ def build_market_pulse_table(conn: sqlite3.Connection, nse_snapshot: Optional[Di
 
     if not hist.empty:
         for (idx_name, cat), grp in hist.groupby(["Index_Name", "Category"], sort=False):
+            # Guard against mixed tickers with different scales under one Index_Name:
+            # always pick the single Ticker with the deepest valid history (tie-break: latest Date).
+            if grp["Ticker"].nunique() > 1:
+                best_ticker = (
+                    grp.dropna(subset=["Close"])
+                    .groupby("Ticker")
+                    .agg(n=("Date", "nunique"), max_dt=("Date", "max"))
+                    .sort_values(["n", "max_dt"], ascending=[False, False])
+                    .index[0]
+                )
+                grp = grp[grp["Ticker"] == best_ticker]
             grp = grp.sort_values("Date").drop_duplicates("Date")
             closes = pd.to_numeric(grp["Close"], errors="coerce").dropna()
             if closes.empty:
@@ -340,42 +473,106 @@ def update_market_pulse(db_path: Path | str = DEFAULT_DB_PATH, backfill: bool = 
     conn = sqlite3.connect(str(db_path))
     try:
         _ensure_tables(conn)
+        # One-time cleanup of mismatched Midcap 50 ticker rows stored under Nifty Midcap 100
+        conn.execute(
+            "DELETE FROM MARKET_INDEX_HISTORY WHERE Index_Name = 'Nifty Midcap 100' AND Ticker = '^NSEMDCP50'"
+        )
+        conn.commit()
+
         cnt = conn.execute("SELECT COUNT(*) FROM MARKET_INDEX_HISTORY").fetchone()[0]
         do_backfill = backfill or (cnt < 100)
 
+        # Check per-index deepest single-ticker row count so sparse indices backfill independently
+        per_idx_counts = dict(
+            conn.execute(
+                """
+                SELECT Index_Name, MAX(cnt) FROM (
+                    SELECT Index_Name, Ticker, COUNT(DISTINCT Date) AS cnt
+                    FROM MARKET_INDEX_HISTORY
+                    WHERE Close IS NOT NULL AND Close > 0
+                    GROUP BY Index_Name, Ticker
+                ) GROUP BY Index_Name
+                """
+            ).fetchall()
+        )
+        sparse_indices = {
+            item[0] for item in INDEX_UNIVERSE if int(per_idx_counts.get(item[0], 0) or 0) < 60
+        }
+
         primary_tickers = [item[2] for item in INDEX_UNIVERSE]
         fetched = _fetch_indices_batch(primary_tickers, backfill=do_backfill)
+
+        # Per-index deep Yahoo backfill for any sparse index (e.g. Midcap 100 / Smallcap 100)
+        if not do_backfill and sparse_indices:
+            sparse_primaries = [item[2] for item in INDEX_UNIVERSE if item[0] in sparse_indices]
+            deep_fetched = _fetch_indices_batch(sparse_primaries, backfill=True)
+            for t, df in deep_fetched.items():
+                if df is not None and len(df) > len(fetched.get(t, pd.DataFrame())):
+                    fetched[t] = df
 
         total_upserted = 0
         missing_items = []
         for idx_name, cat, primary, alts, nse_name in INDEX_UNIVERSE:
             df = fetched.get(primary)
-            if df is not None and not df.empty:
+            need_deep = do_backfill or (idx_name in sparse_indices)
+            if df is not None and not df.empty and (not need_deep or len(df) >= 60):
                 total_upserted += _upsert_index_history(conn, primary, idx_name, cat, df)
             else:
+                if df is not None and not df.empty:
+                    total_upserted += _upsert_index_history(conn, primary, idx_name, cat, df)
                 missing_items.append((idx_name, cat, primary, alts, nse_name))
 
-        # Retry alternate tickers in one batch if any primary ticker was missing
+        # Retry alternate tickers in one batch if any primary ticker was missing or too shallow
         still_missing = []
         if missing_items:
             alt_tickers = [alt for _, _, _, alts, _ in missing_items for alt in alts]
-            alt_fetched = _fetch_indices_batch(alt_tickers, backfill=do_backfill) if alt_tickers else {}
+            need_any_deep = do_backfill or any(it[0] in sparse_indices for it in missing_items)
+            alt_fetched = _fetch_indices_batch(alt_tickers, backfill=need_any_deep) if alt_tickers else {}
             for idx_name, cat, primary, alts, nse_name in missing_items:
+                need_deep = do_backfill or (idx_name in sparse_indices)
                 found = False
                 for alt in alts:
                     df = alt_fetched.get(alt)
-                    if df is not None and not df.empty:
+                    if df is not None and not df.empty and (not need_deep or len(df) >= 60):
                         total_upserted += _upsert_index_history(conn, alt, idx_name, cat, df)
                         found = True
                         break
                 if not found:
                     still_missing.append((idx_name, cat, primary, nse_name))
 
-        # NSE allIndices fallback when Yahoo Finance is rate-limited
-        nse_snapshot = _fetch_nse_all_indices() if (still_missing or cnt < 100) else None
-        if still_missing and nse_snapshot:
+        # NSE official ind_close_all_DDMMYYYY.csv fallback (reliable on GitHub Actions)
+        still_missing_after_csv = []
+        if still_missing:
+            deep_needed = [it for it in still_missing if do_backfill or it[0] in sparse_indices]
+            recent_needed = [it for it in still_missing if it not in deep_needed]
+
+            if deep_needed:
+                nse_hist = _fetch_nse_index_history(
+                    {it[3] for it in deep_needed}, lookback_calendar_days=330
+                )
+                for idx_name, cat, primary, nse_name in deep_needed:
+                    df_nse = nse_hist.get(nse_name.upper())
+                    if df_nse is not None and not df_nse.empty:
+                        total_upserted += _upsert_index_history(conn, primary, idx_name, cat, df_nse)
+                    else:
+                        still_missing_after_csv.append((idx_name, cat, primary, nse_name))
+
+            if recent_needed:
+                nse_recent = _fetch_nse_index_history(
+                    {it[3] for it in recent_needed}, lookback_calendar_days=7, max_workers=4
+                )
+                for idx_name, cat, primary, nse_name in recent_needed:
+                    df_nse = nse_recent.get(nse_name.upper())
+                    if df_nse is not None and not df_nse.empty:
+                        total_upserted += _upsert_index_history(conn, primary, idx_name, cat, df_nse)
+                    else:
+                        still_missing_after_csv.append((idx_name, cat, primary, nse_name))
+
+        # Final fallback: NSE allIndices JSON snapshot if ind_close_all was also unavailable
+        nse_snapshot = _fetch_nse_all_indices() if (still_missing_after_csv or cnt < 100) else None
+        if still_missing_after_csv and nse_snapshot:
             today_str = datetime.date.today().strftime("%Y-%m-%d")
-            for idx_name, cat, primary, nse_name in still_missing:
+            for idx_name, cat, primary, nse_name in still_missing_after_csv:
                 row = nse_snapshot.get(nse_name.upper())
                 if not row or not row.get("last"):
                     continue
