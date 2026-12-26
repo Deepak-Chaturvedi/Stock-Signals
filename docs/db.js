@@ -357,6 +357,42 @@
     }
   }
 
+  function loadGuardrailsMapFromDb(db) {
+    try {
+      const info = db.exec("PRAGMA table_info(STOCK_DETAILS);");
+      const cols = new Set((info && info[0] && info[0].values ? info[0].values : []).map(r => r[1]));
+      if (!cols.has("SURVEILLANCE") && !cols.has("PRICE_BAND")) return {};
+      const survExpr = cols.has("SURVEILLANCE") ? "SURVEILLANCE" : "NULL";
+      const bandExpr = cols.has("PRICE_BAND") ? "PRICE_BAND" : "NULL";
+      const res = db.exec(`
+        SELECT sym, surv, band FROM (
+          SELECT UPPER(TRIM(SYMBOL)) AS sym,
+                 ${survExpr} AS surv,
+                 ${bandExpr} AS band,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY UPPER(TRIM(SYMBOL))
+                   ORDER BY UPDATE_DATE DESC
+                 ) AS rn
+          FROM STOCK_DETAILS
+          WHERE SYMBOL IS NOT NULL AND TRIM(SYMBOL) != ''
+        )
+        WHERE rn = 1 AND ((surv IS NOT NULL AND TRIM(surv) != '') OR (band IS NOT NULL AND CAST(band AS INTEGER) <= 5));
+      `);
+      const map = {};
+      if (res && res[0] && res[0].values) {
+        res[0].values.forEach(([sym, surv, band]) => {
+          if (!sym) return;
+          const s = surv && String(surv).trim() ? String(surv).trim() : null;
+          const b = band != null && Number.isFinite(Number(band)) ? Math.round(Number(band)) : null;
+          if (s || (b !== null && b <= 5)) map[String(sym)] = [s, b];
+        });
+      }
+      return map;
+    } catch {
+      return {};
+    }
+  }
+
   function formatLastUpdated(val) {
     if (!val) return "";
     const raw = String(val);
@@ -399,6 +435,7 @@
             kiteTokens: json.kiteTokens || {},
             sectors: json.sectors || {},
             fundamentals: json.fundamentals || {},
+            guardrails: json.guardrails || {},
             technicals: json.technicals || {},
             recommendations: unpackTable(json.recommendations),
             perfSummary: unpackTable(json.perfSummary),
@@ -423,6 +460,7 @@
             kiteTokens,
             sectors: loadSectorsMapFromDb(db),
             fundamentals: loadFundamentalsMapFromDb(db),
+            guardrails: loadGuardrailsMapFromDb(db),
             technicals: {},
             recommendations: queryObjects(db, global.QUERY_RECOMMENDATIONS),
             perfSummary: queryObjects(db, global.QUERY_SIGNAL_PERFORMANCE_SUMMARY),

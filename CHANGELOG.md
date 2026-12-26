@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.19] - 2026-12-26
+
+### Added
+- **NSE Price-Band & Surveillance Guardrails (`src/nse_guardrails.py`, `src/modules/get_indian_stocks.py`, `src/export_web_data.py`, `.github/workflows/run_notebook.yml`, `docs/db.js`, `docs/recommendations.js`, `docs/portfolio.js`):** Fetches NSE public `sec_list.csv` (daily price bands) and `REG_IND` surveillance files (ESM / ASM / GSM / IRP, handling NSE's `100` clean sentinel), stores nullable `PRICE_BAND` & `SURVEILLANCE` columns on `STOCK_DETAILS` (preserved across refreshes), exports only flagged symbols (`guardrails`) into `web_core.json`, and displays zero-clutter micro-pills (`ESM-1`, `ASM-LT1`, `5%`, `2%`) on Picks, active Portfolio holdings, and the Stock 360° drawer header.
+- **Upcoming Financial Results Indicator (`src/fetch_news.py`, `docs/news.js`, `docs/recommendations.js`, `docs/portfolio.js`):** Extracts scheduled financial-results board meeting dates from NSE `Board_Meetings.xml` into `upcomingResults` in `web_news.json` and displays a compact amber `Res Xd` micro-pill when results are within 10 days.
+- **Publicly Trending News & Sentiment Icons (`src/fetch_news.py`, `docs/news.js`, `docs/index.html`, `docs/style.css`):** Added Google News India Business Top Headlines RSS, multi-outlet story clustering (`sc` / `tr`), and headline-only positive/negative sentiment classification (`sent`); added the **`Trending`** filter pill in the News Feed bar, a clean **`Trending`** badge on trending cards, and compact green/red positive/negative trend icons.
+- **Scalable Passive News Logging for Future ML (`src/signal_returns.py`):** Added a frozen, point-in-time `News_Context` JSON column on `SIGNAL_RETURNS` (`{"v":1,"n7":...,"d7":...,"tr":...,"out":...,"pos":...,"neg":...,"s":...,"c":...,"sm":...}`) strictly capped at `<= Signal_date 15:30 IST` (leaving historical pre-news rows `NULL`) to accumulate leak-free news, trending, sentiment, catalyst, and smart-money features for future walk-forward backtesting.
+- **Unit Tests & Regression Backtest (`tests/test_market_pulse.py`, `tests/test_nse_guardrails.py`, `tests/test_signal_returns_news_context.py`, `tests/test_fetch_news.py`):** Expanded suite to `64 passed` and logged `v1.4.19` benchmark audit (`OOS PF 1.63`, `4Y CAGR +5.4%`, zero drift vs. `v1.4.18_audit`).
+
+### Changed
+- **Monochrome Lucide Icon Unification (`docs/portfolio.js`, `docs/recommendations.js`):** Replaced remaining emojis (`📊`, `🔮`, `📉`, `ℹ️`, `📡`) across Portfolio Insights & Actions, Performance vs. Benchmark, Expected Portfolio Outlook, Sold-Off Performance, and Market Pulse with matching monochrome Lucide SVGs.
+- **Flexible Mobile-Safe Table Sizing & `maxHeight` (`docs/recommendations.js`, `docs/script.js`, `docs/portfolio.js`):** Switched Picks (`66vh`), Signals (`68vh`), and Portfolio (`62vh`) Tabulator tables from fixed `height` to `maxHeight` with `fitDataStretch` and explicit numeric `minWidth` (unfreezing `Rank` and using compact `Symbol` width on `< 768px` Table view) to eliminate empty vertical scroll voids and header clipping.
+- **App-Wide Sleek Scrollbars (`docs/style.css`):** Added `color-scheme: dark/light`, unified thin (`8px`) floating rounded scrollbars across the entire app (tables, drawer, modals, page), and added `12px` breathing room below the last Tabulator row.
+- **Faster Signals Web Export (`src/export_web_data.py`):** Added `_load_signals_2025()` mapping `Company Name` via an in-memory `STOCK_DETAILS` dictionary to avoid SQLite 3.28 `ROW_NUMBER()` join overhead.
+- **Roadmap Update (`docs/FUTURE_REQUIREMENTS.md`):** Marked Smooth Stretch Penalty as Implemented (`v1.4.11`) and logged Indian FY Realized Tax Summary (STCG vs. LTCG), Brand Logo Redesign, and Public Android App (Play Store TWA) under Future.
+- **Cache Busting (`docs/index.html`, `docs/sw.js`):** Bumped `style.css?v=70`, `db.js?v=13`, `portfolio.js?v=48`, `script.js?v=20`, `news.js?v=24`, `recommendations.js?v=90`, and `sw.js` → `stock-signals-ui-v93`.
+
+### Fixed
+- **Nifty Midcap 100 & Nifty Smallcap 100 Market Pulse (`src/market_pulse.py`):** Removed mismatched `^NSEMDCP50` fallback, prevented cross-ticker mixing in `build_market_pulse_table()`, added NSE official `ind_close_all_DDMMYYYY.csv` backfill & daily fallback, and guarded `yfinance` import for local Python 3.7 venv compatibility.
+
 ## [1.4.18] - 2026-12-26
 
 ### Added

@@ -69,6 +69,10 @@ RSS_FEEDS: list[tuple[str, str]] = [
     ("Financial Express", "https://www.financialexpress.com/market/feed/"),
     ("BusinessLine", "https://www.thehindubusinessline.com/markets/feeder/default.rss"),
     (
+        "Google News Top",
+        "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-IN&gl=IN&ceid=IN:en",
+    ),
+    (
         "Google News",
         "https://news.google.com/rss/search?q=(NSE+OR+BSE+OR+Nifty+OR+Sensex)+stocks+India&hl=en-IN&gl=IN&ceid=IN:en",
     ),
@@ -694,14 +698,18 @@ def parse_nse_rss_xml(
             purpose = _extract_pipe_field(raw_desc, "PURPOSE") or _extract_pipe_field(raw_desc, "SUBJECT") or raw_desc
             if not purpose or (NSE_DROP_RE.search(purpose) and not NSE_KEEP_RE.search(purpose)):
                 continue
+            mdate = _extract_pipe_field(raw_desc, "MEETING DATE")
             headline = f"{company}: Board Meeting — {purpose}" if company else f"Board Meeting — {purpose}"
+            summary_src = raw_desc.replace("|", " · ")
+            if mdate and "meeting date" not in summary_src[: MAX_SUMMARY_LEN].lower():
+                summary_src = f"Meeting Date: {mdate} · {summary_src}"
             if not link:
                 link = "https://www.nseindia.com/companies-listing/corporate-filings-board-meetings"
             dt = parse_pub_datetime(pub)
             items.append(
                 {
                     "t": truncate_summary(headline, 140),
-                    "d": truncate_summary(raw_desc.replace("|", " · "), MAX_SUMMARY_LEN),
+                    "d": truncate_summary(summary_src, MAX_SUMMARY_LEN),
                     "u": link,
                     "s": "NSE Filing",
                     "p": format_ist_iso(dt),
@@ -1282,11 +1290,134 @@ def build_targeted_rec_feeds(top_recs: list[str], batch_size: int = 5) -> list[t
     return feeds
 
 
+POS_SENTIMENT_RE = re.compile(
+    r"\b("
+    r"(?:net\s+)?(?:profit|pat|ebitda|revenue|sales|income|margin)\s+(?:surges?|jumps?|soars?|rises?|climbs?|grows?|beats?|doubles?|triples?|up\s+\d)"
+    r"|order\s+win|bags?\s+(?:rs|₹|\d|order|contract|project|deal)|wins?\s+(?:rs|₹|\d|order|contract|project|bid)"
+    r"|letter\s+of\s+(?:award|intent)|l1\s+bidder|lowest\s+bidder"
+    r"|usfda\s+(?:nod|approval|clears?|approves?)|dcgi\s+approval|regulatory\s+approval"
+    r"|buyback|bonus\s+issue|special\s+dividend|stock\s+split"
+    r"|upgrades?\s+to|raises?\s+target|outperform|strong\s+q[1-4]|record\s+(?:high|profit|revenue|sales)"
+    r"|capacity\s+expansion|commissions?\s+new\s+plant|signs?\s+(?:mou|pact|agreement|deal)"
+    r"|acquires?\s+stake|buys?\s+stake|stake\s+buy"
+    r")\b",
+    re.I,
+)
+
+NEG_SENTIMENT_RE = re.compile(
+    r"\b("
+    r"(?:net\s+)?loss\s+widens?|posts?\s+(?:net\s+)?loss|slips?\s+into\s+(?:the\s+)?red"
+    r"|(?:net\s+)?(?:profit|pat|ebitda|revenue|sales|margin)\s+(?:falls?|drops?|slumps?|plunges?|tumbles?|declines?|misses?|dips?|down\s+\d|halves?)"
+    r"|(?:sebi|ed|income\s+tax|it\s+dept|cbi|sfio|rbi|gst)\s+(?:raid|raids|search|penalty|fine|notice|order|ban|bars?|probe|investigation|action|show[- ]cause)"
+    r"|fraud|default(?:s|ed)?|insolvency|bankruptcy|nclt|cirp|forensic\s+audit"
+    r"|downgrades?\s+to|cuts?\s+target|underperform|sell\s+rating"
+    r"|(?:auditor|cfo|ceo|md)\s+(?:resigns?|quits?|exits?|steps?\s+down)"
+    r"|plant\s+shutdown|fire\s+at\s+plant|factory\s+fire|product\s+recall|import\s+alert|warning\s+letter|usfda\s+(?:observations?|form\s+483|warning)"
+    r"|promoter\s+(?:pledge|sells?|offloads?|dumps?)|block\s+deal\s+sell|hits?\s+lower\s+circuit|tanks?\s+\d|crashes?\s+\d"
+    r")\b",
+    re.I,
+)
+
+MEETING_DATE_RE = re.compile(
+    r"Meeting\s*Date\s*:\s*(\d{1,2}-[A-Za-z]{3}-\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4})",
+    re.I,
+)
+RESULTS_BOARD_RE = re.compile(
+    r"\b(financial\s+results?|unaudited|audited\s+results?|quarterly\s+results?|earnings?)\b",
+    re.I,
+)
+
+
+def classify_sentiment(
+    headline: str,
+    catalysts: list[str] | None = None,
+    side: str | None = None,
+) -> int:
+    """Return 1 (Positive), -1 (Negative), or 0 (Neutral) from headline/catalysts/side."""
+    s_side = str(side or "").strip().upper()
+    if s_side == "BUY":
+        return 1
+    if s_side == "SELL":
+        return -1
+
+    text = str(headline or "")
+    cats = set(catalysts or ())
+    has_pos = bool(POS_SENTIMENT_RE.search(text))
+    has_neg = bool(NEG_SENTIMENT_RE.search(text))
+
+    if "RISK" in cats and not has_pos:
+        return -1
+    if "ORDER" in cats and not has_neg:
+        return 1
+    if has_pos and not has_neg:
+        return 1
+    if has_neg and not has_pos:
+        return -1
+    return 0
+
+
+def _parse_meeting_date(date_str: str) -> datetime | None:
+    raw = str(date_str or "").strip()
+    for fmt in ("%d-%b-%Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(raw, fmt).replace(tzinfo=IST)
+        except ValueError:
+            continue
+    return None
+
+
+def extract_upcoming_results(
+    items: list[dict[str, Any]],
+    now: datetime | None = None,
+    max_days: int = 45,
+) -> dict[str, str]:
+    """Extract {SYMBOL: 'YYYY-MM-DD'} for upcoming financial-results board meetings."""
+    ref_now = now.astimezone(IST) if now else datetime.now(IST)
+    today = ref_now.date()
+    max_dt = today + timedelta(days=max_days)
+    out: dict[str, str] = {}
+
+    for it in items:
+        if not isinstance(it, dict) or it.get("k") != "filing":
+            continue
+        syms = it.get("syms") or []
+        if not syms:
+            continue
+        title = str(it.get("t") or "")
+        desc = str(it.get("d") or "")
+        cats = set(it.get("cat") or ())
+        combined = f"{title} {desc}"
+        if "RESULTS" not in cats and not RESULTS_BOARD_RE.search(combined):
+            continue
+        m = MEETING_DATE_RE.search(desc) or MEETING_DATE_RE.search(title)
+        if not m:
+            continue
+        mdt = _parse_meeting_date(m.group(1))
+        if not mdt:
+            continue
+        md = mdt.date()
+        if today <= md <= max_dt:
+            iso = md.strftime("%Y-%m-%d")
+            for sym in syms:
+                sym_u = str(sym).strip().upper()
+                if not sym_u:
+                    continue
+                if sym_u not in out or iso < out[sym_u]:
+                    out[sym_u] = iso
+    return dict(sorted(out.items()))
+
+
 def _fetch_single_rss(source_url: tuple[str, str]) -> list[dict[str, Any]]:
     source, url = source_url
+    is_top = source == "Google News Top"
+    display_source = "Google News" if is_top else source
     try:
         raw = _http_get_bytes(url, timeout=FETCH_TIMEOUT_SEC)
-        return parse_rss_xml(raw, source)
+        parsed = parse_rss_xml(raw, display_source)
+        if is_top:
+            for it in parsed:
+                it["tr"] = 1
+        return parsed
     except Exception as exc:
         print(f"[warn] RSS skipped ({source}: {url[:60]}…): {exc}")
         return []
@@ -1319,6 +1450,15 @@ def finalize_item(raw: dict[str, Any], entity_index: dict[str, Any]) -> dict[str
     }
     if raw.get("side"):
         out["side"] = str(raw["side"])
+    if raw.get("tr"):
+        out["tr"] = 1
+    if raw.get("sc") and int(raw["sc"]) >= 2:
+        out["sc"] = int(raw["sc"])
+    sent = raw.get("sent")
+    if sent not in (-1, 0, 1):
+        sent = classify_sentiment(title, catalysts=cat, side=out.get("side"))
+    if sent in (-1, 1):
+        out["sent"] = int(sent)
     return out
 
 
@@ -1461,6 +1601,12 @@ def merge_and_prune_news(
                 canonical_url(a.get("u")) for a in p_also
             }
             existing_also_srcs = {primary.get("s")} | {a.get("s") for a in p_also}
+            merged_srcs = set(existing_also_srcs)
+            if item.get("s"):
+                merged_srcs.add(item.get("s"))
+            for a in item.get("also") or []:
+                if isinstance(a, dict) and a.get("s"):
+                    merged_srcs.add(a.get("s"))
             if (
                 len(p_also) < MAX_ALSO_SOURCES
                 and c_url
@@ -1469,6 +1615,24 @@ def merge_and_prune_news(
             ):
                 p_also.append({"s": item.get("s", "Source"), "u": item.get("u", "")})
             primary["also"] = p_also
+
+            sc_val = max(
+                int(primary.get("sc") or 1),
+                int(item.get("sc") or 1),
+                len({s for s in merged_srcs if s}),
+            )
+            if sc_val >= 2:
+                primary["sc"] = sc_val
+                primary["tr"] = 1
+            elif item.get("tr") == 1:
+                primary["tr"] = 1
+
+            if "sent" not in primary:
+                sent_val = item.get("sent")
+                if sent_val not in (-1, 1):
+                    sent_val = classify_sentiment(primary.get("t", ""), primary.get("cat"), primary.get("side"))
+                if sent_val in (-1, 1):
+                    primary["sent"] = int(sent_val)
             continue
 
         entry: dict[str, Any] = {
@@ -1486,6 +1650,18 @@ def merge_and_prune_news(
         }
         if item.get("side"):
             entry["side"] = str(item["side"])
+        entry_srcs = {entry["s"]} | {a.get("s") for a in entry["also"] if isinstance(a, dict) and a.get("s")}
+        sc_init = max(int(item.get("sc") or 1), len(entry_srcs))
+        if sc_init >= 2:
+            entry["sc"] = sc_init
+            entry["tr"] = 1
+        elif item.get("tr") == 1:
+            entry["tr"] = 1
+        sent_init = item.get("sent")
+        if sent_init not in (-1, 0, 1):
+            sent_init = classify_sentiment(entry["t"], entry["cat"], entry.get("side"))
+        if sent_init in (-1, 1):
+            entry["sent"] = int(sent_init)
         if c_url:
             seen_keys[dedupe_key] = len(kept)
         kept.append(entry)
@@ -1562,8 +1738,8 @@ def fetch_and_write_news(
     entity_index = build_entity_index(stocks)
 
     all_feeds = list(RSS_FEEDS) + build_targeted_rec_feeds(top_recs, batch_size=5)
-    direct_feeds = [f for f in all_feeds if f[0] != "Google News"]
-    google_feeds = [f for f in all_feeds if f[0] == "Google News"]
+    direct_feeds = [f for f in all_feeds if not f[0].startswith("Google News")]
+    google_feeds = [f for f in all_feeds if f[0].startswith("Google News")]
     raw_fetched: list[dict[str, Any]] = []
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
@@ -1605,15 +1781,18 @@ def fetch_and_write_news(
             "updatedAt": format_ist_iso(now),
             "total": len(existing),
             "trending": compute_trending(existing, stocks, now=now),
+            "upcomingResults": extract_upcoming_results(existing, now=now),
             "items": existing,
         }
     merged = merge_and_prune_news(existing, finalized_new, now=now)
     trending = compute_trending(merged, stocks, now=now)
+    upcoming_results = extract_upcoming_results(merged, now=now)
 
     payload = {
         "updatedAt": format_ist_iso(now),
         "total": len(merged),
         "trending": trending,
+        "upcomingResults": upcoming_results,
         "items": merged,
     }
 

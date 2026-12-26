@@ -2110,9 +2110,11 @@
       if (n500 && n500.coveragePct < 100) noteParts.push(`Benchmark history starts ${n500.benchStartDate.slice(0, 7)} — ${n500.coveragePct}% of capital covered`);
       if (cmp.unpricedActiveCount > 0) noteParts.push(`${cmp.unpricedActiveCount} holding(s) valued at cost (no LTP)`);
 
+      const ICON_BAR_CHART = `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`;
+      const ICON_INFO = `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
       benchSectionHtml = `
         <div class="insights-subsection">
-          <div class="insights-subhead">📊 Performance vs. Benchmark${tfTag}</div>
+          <div class="insights-subhead">${ICON_BAR_CHART}<span>Performance vs. Benchmark${tfTag}</span></div>
           <div class="benchmark-grid">
             <div class="benchmark-card benchmark-card-port">
               <div class="benchmark-card-title">
@@ -2132,7 +2134,7 @@
             ${renderBenchCard(n500, "Nifty 500")}
             ${renderBenchCard(n50, "Nifty 50")}
           </div>
-          ${noteParts.length ? `<div class="benchmark-note">ℹ️ ${noteParts.join(" · ")}</div>` : ""}
+          ${noteParts.length ? `<div class="benchmark-note">${ICON_INFO}<span>${noteParts.join(" · ")}</span></div>` : ""}
         </div>
       `;
     }
@@ -2200,9 +2202,10 @@
         `;
       }).join("");
 
+      const ICON_COMPASS = `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>`;
       outlookSectionHtml = `
         <div class="insights-subsection">
-          <div class="insights-subhead">🔮 Expected Portfolio Outlook (1M / 3M / 6M) <span>${coveragePct}% value signal-backed · statistical estimate</span></div>
+          <div class="insights-subhead">${ICON_COMPASS}<span>Expected Portfolio Outlook (1M / 3M / 6M)</span> <span class="insights-submeta">${coveragePct}% value signal-backed · statistical estimate</span></div>
           <div class="outlook-grid">${cardsHtml}</div>
         </div>
       `;
@@ -2212,9 +2215,10 @@
     let forensicsSummaryPart = "";
     if (closedRows.length) {
       forensicsSummaryPart = `${closedRows.length} closed`;
+      const ICON_TREND_DOWN = `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg>`;
       forensicsSectionHtml = `
         <div class="insights-subsection">
-          <div class="insights-subhead">📉 Sold-Off Performance${tfTag} (${closedRows.length} closed trades)</div>
+          <div class="insights-subhead">${ICON_TREND_DOWN}<span>Sold-Off Performance${tfTag} (${closedRows.length} closed trades)</span></div>
           <div class="forensics-grid">
             <div><span class="kpi-label">Avg Winner</span><br><strong class="positive">${fmtPct(f.avgWinPct, true)}</strong> (${f.avgWinDays}d avg hold)</div>
             <div><span class="kpi-label">Avg Loser</span><br><strong class="negative">${fmtPct(f.avgLossPct, true)}</strong> (${f.avgLossDays}d avg hold)</div>
@@ -2265,8 +2269,9 @@
             <span>Top Sector: ${topSecTxt}</span>
           </div>
         `;
+        const ICON_INSIGHTS = `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`;
         insightsEl.innerHTML = `
-          <summary>📊 Portfolio Insights &amp; Actions${tfTag}${topSummaryParts ? ` — <span style="font-weight:500;color:var(--text-secondary);">${topSummaryParts}</span>` : ""}</summary>
+          <summary>${ICON_INSIGHTS}<span>Portfolio Insights &amp; Actions${tfTag}</span>${topSummaryParts ? ` — <span style="font-weight:500;color:var(--text-secondary);">${topSummaryParts}</span>` : ""}</summary>
           <div class="insights-body">${guardrailsHtml}${combinedBody}</div>
         `;
         if (wasOpen) insightsEl.setAttribute("open", "");
@@ -2322,7 +2327,7 @@
         cardsWrap.innerHTML = rows.length ? rows.map(r => `
           <div class="stock-card" onclick="window.openStockDrawer && window.openStockDrawer('${r.Symbol}')">
             <div class="card-top">
-              <div class="card-sym">${r.Symbol} ${r.IsClosed ? PORTFOLIO_BADGE_SOLD_HTML : PORTFOLIO_BADGE_ACTIVE_HTML} ${global.getNewsBadgeHtml ? global.getNewsBadgeHtml(r.Symbol) : ""}${global.UserState ? global.UserState.getInlineBadgesHtml(r.Symbol) : ""} <span class="card-sub" style="margin:0">(${r.Qty} @ ₹${fmtInt(r.AvgBuy)})</span></div>
+              <div class="card-sym">${r.Symbol} ${r.IsClosed ? PORTFOLIO_BADGE_SOLD_HTML : PORTFOLIO_BADGE_ACTIVE_HTML} ${!r.IsClosed && global.getStockGuardrailBadgesHtml ? global.getStockGuardrailBadgesHtml(r.Symbol) : ""}${global.getNewsBadgeHtml ? global.getNewsBadgeHtml(r.Symbol) : ""}${global.UserState ? global.UserState.getInlineBadgesHtml(r.Symbol) : ""} <span class="card-sub" style="margin:0">(${r.Qty} @ ₹${fmtInt(r.AvgBuy)})</span></div>
               ${_actionBadge(r.Action)}
             </div>
             <div class="card-metrics" style="margin-top:8px">
@@ -2341,36 +2346,38 @@
     if (tableWrap) tableWrap.style.display = "block";
     if (cardsWrap) cardsWrap.style.display = "none";
 
+    const isMobile = typeof window !== "undefined" && window.innerWidth < 768;
     const columns = [
       {
         title: "Symbol",
         field: "Symbol",
         frozen: true,
-        width: 145,
+        minWidth: isMobile ? 128 : 170,
         formatter: c => {
           const sym = c.getValue();
           const row = c.getRow().getData();
           const pb = row && row.IsClosed ? PORTFOLIO_BADGE_SOLD_HTML : PORTFOLIO_BADGE_ACTIVE_HTML;
+          const gb = row && !row.IsClosed && global.getStockGuardrailBadgesHtml ? global.getStockGuardrailBadgesHtml(sym) : "";
           const nb = global.getNewsBadgeHtml ? ` ${global.getNewsBadgeHtml(sym)}` : "";
           const ub = global.UserState ? global.UserState.getInlineBadgesHtml(sym) : "";
-          return `${sym} ${pb}${nb}${ub}`;
+          return `${sym} ${pb}${gb}${nb}${ub}`;
         }
       },
-      { title: "Action", field: "Action", width: 115, formatter: c => _actionBadge(c.getValue()) },
-      { title: "Status", field: "Status", width: 145, formatter: c => _statusPill(c.getValue()) },
-      { title: "Qty", field: "Qty", width: 70, hozAlign: "right" },
-      { title: "Avg Buy ₹", field: "AvgBuy", width: 90, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
+      { title: "Action", field: "Action", minWidth: 112, formatter: c => _actionBadge(c.getValue()) },
+      { title: "Status", field: "Status", minWidth: 148, formatter: c => _statusPill(c.getValue()) },
+      { title: "Qty", field: "Qty", minWidth: 68, hozAlign: "right" },
+      { title: "Avg Buy ₹", field: "AvgBuy", minWidth: 98, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
       {
         title: "Current ₹",
         field: "CurrentPrice",
-        width: 90,
+        minWidth: 96,
         hozAlign: "right",
         formatter: c => c.getValue() === null ? '<span style="color:var(--text-secondary)">No LTP</span>' : fmtInt(c.getValue())
       },
       {
         title: "P&L ₹",
         field: "PnlRs",
-        width: 100,
+        minWidth: 104,
         hozAlign: "right",
         formatter: c => {
           const raw = c.getValue();
@@ -2382,7 +2389,7 @@
       {
         title: "P&L %",
         field: "PnlPct",
-        width: 80,
+        minWidth: 86,
         hozAlign: "right",
         formatter: c => {
           const raw = c.getValue();
@@ -2390,16 +2397,16 @@
           return `<span class="${raw >= 0 ? "positive" : "negative"}">${fmtPct(raw, true)}</span>`;
         }
       },
-      { title: "Wt %", field: "WeightPct", width: 65, hozAlign: "right", formatter: c => fmtPct(c.getValue()) },
-      { title: "Buy Date", field: "BuyDate", width: 105, hozAlign: "center", sorter: "string", formatter: c => _fmtShortDate(c.getValue()) },
-      { title: "Hold Left", field: "HoldRemaining", width: 105, hozAlign: "center" },
-      { title: "Target 1 ₹", field: "Target1", width: 85, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
-      { title: "Stop-Loss ₹", field: "StopLoss", width: 95, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
-      { title: "Execution Plan", field: "ExecHint", width: 320 },
+      { title: "Wt %", field: "WeightPct", minWidth: 74, hozAlign: "right", formatter: c => fmtPct(c.getValue()) },
+      { title: "Buy Date", field: "BuyDate", minWidth: 106, hozAlign: "center", sorter: "string", formatter: c => _fmtShortDate(c.getValue()) },
+      { title: "Hold Left", field: "HoldRemaining", minWidth: 108, hozAlign: "center" },
+      { title: "Target 1 ₹", field: "Target1", minWidth: 98, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
+      { title: "Stop-Loss ₹", field: "StopLoss", minWidth: 106, hozAlign: "right", formatter: c => fmtInt(c.getValue()) },
+      { title: "Execution Plan", field: "ExecHint", minWidth: 260 },
       {
         title: "",
         field: "Symbol",
-        width: 65,
+        minWidth: 64,
         hozAlign: "center",
         formatter: c => {
           const d = c.getRow().getData();
@@ -2412,7 +2419,7 @@
       columns.splice(8, 0, {
         title: "Div ₹",
         field: "Dividends",
-        width: 75,
+        minWidth: 82,
         hozAlign: "right",
         formatter: c => `₹${fmtInt(c.getValue())}`
       });
@@ -2426,8 +2433,8 @@
       portfolioTableInstance = new Tabulator("#portfolioTable", {
         data: rows,
         columns,
-        layout: "fitData",
-        height: "62vh",
+        layout: "fitDataStretch",
+        maxHeight: "62vh",
         pagination: "local",
         paginationSize: 25,
         initialSort: [{ column: "BuyDate", dir: "desc" }]

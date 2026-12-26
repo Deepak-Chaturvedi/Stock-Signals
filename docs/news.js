@@ -28,6 +28,8 @@
     checkAll: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>`,
     eye: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
     eyeOff: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`,
+    tonePos: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>`,
+    toneNeg: `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg>`,
   };
 
   const CATALYST_META = {
@@ -60,7 +62,7 @@
 
   let newsLoaded = false;
   let newsLoading = false;
-  let newsPayload = { updatedAt: null, total: 0, trending: [], items: [] };
+  let newsPayload = { updatedAt: null, total: 0, trending: [], upcomingResults: {}, items: [] };
   let symbolNewsIndex = {};
   let sectorPulseStatus = {};
   let coreCtx = {
@@ -92,7 +94,7 @@
   };
 
   const newsState = {
-    scopes: new Set(),    // Empty = ALL; multi-select: RECOMMENDED | SIGNALS | PORTFOLIO | SMART_MONEY | FILINGS | CATALYSTS
+    scopes: new Set(),    // Empty = ALL; multi-select: RECOMMENDED | SIGNALS | PORTFOLIO | WATCHLIST | SMART_MONEY | FILINGS | CATALYSTS | TRENDING
     sector: "ALL",        // ALL | <sector name>
     rangeDays: "7",       // 1 | 7 | 30 | ALL
     catalysts: new Set(), // Empty = ALL; multi-select: RESULTS | ORDER | DIVIDEND | DEAL | RISK
@@ -518,6 +520,7 @@
 
       if (newsState.scopes.has("SMART_MONEY") && !cats.includes("SMART_MONEY")) return false;
       if (newsState.scopes.has("FILINGS") && it.k !== "filing") return false;
+      if (newsState.scopes.has("TRENDING") && !(it.tr === 1 || Number(it.sc || 1) >= 2)) return false;
       if (newsState.scopes.has("CATALYSTS")) {
         if (!cats.length) return false;
         if (newsState.catalysts.size > 0 && !cats.some(c => newsState.catalysts.has(c))) return false;
@@ -722,13 +725,20 @@
 
     const isRisk = cats.includes("RISK");
     const isNew = !isRead && isNewSinceLastVisit(it.p);
+    const isTrending = it.tr === 1 || Number(it.sc || 1) >= 2;
+    const trendBadge = isTrending
+      ? `<span class="news-trending-badge" title="Trending">${UI_ICONS.flame}<span>Trending</span></span>`
+      : "";
+    const toneBadge = it.sent === 1
+      ? `<span class="news-tone-icon tone-pos" title="Positive tone" aria-label="Positive tone">${UI_ICONS.tonePos}</span>`
+      : (it.sent === -1 ? `<span class="news-tone-icon tone-neg" title="Negative tone" aria-label="Negative tone">${UI_ICONS.toneNeg}</span>` : "");
     return `
       <article class="news-card ${isFiling ? "is-filing" : ""} ${isRisk ? "has-risk" : ""} ${isRead ? "is-read" : ""}">
         <div class="news-card-top">
           ${isNew ? `<span class="news-new-dot" title="New since last visit" aria-label="New"></span>` : ""}
           <span class="news-source-badge ${isFiling ? "filing" : ""}">${isFiling ? `${UI_ICONS.filings}<span>${escapeHtml(it.s || "NSE Filing")}</span>` : escapeHtml(it.s || "News")}</span>
           <span class="news-time" title="${escapeHtml(fullTs)}">${escapeHtml(rel)}</span>
-          ${catBadges}
+          ${trendBadge}${toneBadge}${catBadges}
           <button type="button" class="news-read-btn ${isRead ? "active" : ""}" onclick="window.toggleNewsRead('${sidEsc}', event)" title="${isRead ? "Mark as unread" : "Mark as read"}" aria-label="${isRead ? "Mark as unread" : "Mark as read"}">${UI_ICONS.check}</button>
         </div>
         <h3 class="news-headline">
@@ -1085,6 +1095,21 @@
     if (global.switchView) global.switchView("news");
   }
 
+  function getUpcomingResult(symbol) {
+    const sym = String(symbol || "").trim().toUpperCase();
+    const map = newsPayload && newsPayload.upcomingResults ? newsPayload.upcomingResults : null;
+    if (!sym || !map || !map[sym]) return null;
+    const dateStr = String(map[sym]).slice(0, 10);
+    const targetMs = Date.parse(`${dateStr}T00:00:00+05:30`);
+    if (isNaN(targetMs)) return null;
+    // Current IST midnight
+    const nowIstStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    const todayMs = Date.parse(`${nowIstStr}T00:00:00+05:30`);
+    const daysAway = Math.round((targetMs - todayMs) / 86400000);
+    if (daysAway < 0) return null;
+    return { date: dateStr, daysAway };
+  }
+
   global.refreshNewsView = refreshNewsView;
   global.exportNewsCSV = exportNewsCSV;
   global.filterNewsBySymbol = filterNewsBySymbol;
@@ -1093,6 +1118,7 @@
   global.openNewsForSymbol = openNewsForSymbol;
   global.warmNewsIndex = warmNewsIndex;
   global.getNewsBadgeHtml = getNewsBadgeHtml;
+  global.getUpcomingResult = getUpcomingResult;
   global.getPortfolioNewsSummary = getPortfolioNewsSummary;
   global.openPortfolioNews = openPortfolioNews;
   global.markNewsRead = markNewsRead;

@@ -3,6 +3,7 @@
    ========================================================== */
 
 :root {
+  color-scheme: dark;
   --bg-app: #111317;
   --bg-surface: #1A1D24;
   --bg-elevated: #222630;
@@ -26,6 +27,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg-app: #F1F5F9;
   --bg-surface: #FFFFFF;
   --bg-elevated: #F8FAFC;
@@ -54,6 +56,35 @@
 
 html, body {
   overscroll-behavior-y: contain;
+}
+
+/* Global Sleek Scrollbars (Dark & Light Fintech Aesthetic) */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
 }
 
 body {
@@ -542,6 +573,34 @@ body {
 
 .tabulator-tableholder {
   background-color: var(--bg-surface) !important;
+}
+
+.tabulator .tabulator-tableholder .tabulator-table {
+  padding-bottom: 12px;
+  background-color: var(--bg-surface) !important;
+}
+
+.tabulator-tableholder::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.tabulator-tableholder::-webkit-scrollbar-track {
+  background: var(--bg-surface);
+}
+
+.tabulator-tableholder::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid var(--bg-surface);
+}
+
+.tabulator-tableholder::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+.tabulator-tableholder::-webkit-scrollbar-corner {
+  background: var(--bg-surface);
 }
 
 .tabulator-row {
@@ -3811,4 +3870,108 @@ body.drawer-open {
 
 .howto-badge-grid strong {
   color: var(--text-primary);
+}
+
+
+/* ===== v1.4.19 Micro-Pills (Upcoming Results / Surveillance / Band), Trending & Tone Badges, Lucide Subheads ===== */
+.insights-subhead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.insights-subhead .ui-icon,
+.benchmark-note .ui-icon,
+.guide-panel > summary .ui-icon {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+.guide-panel > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.benchmark-note {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.insights-submeta {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.micro-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  margin-left: 3px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.35;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.micro-pill.pill-results {
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+.micro-pill.pill-surv {
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+.micro-pill.pill-band {
+  background: rgba(249, 115, 22, 0.16);
+  color: #f97316;
+  border: 1px solid rgba(249, 115, 22, 0.35);
+}
+
+.news-trending-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(249, 115, 22, 0.14);
+  color: #f97316;
+  border: 1px solid rgba(249, 115, 22, 0.3);
+}
+.news-trending-badge .ui-icon {
+  width: 11px;
+  height: 11px;
+}
+
+.news-tone-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.news-tone-icon .ui-icon {
+  width: 12px;
+  height: 12px;
+}
+.news-tone-icon.tone-pos {
+  background: rgba(34, 197, 94, 0.14);
+  color: #22c55e;
+  border: 1px solid rgba(34, 197, 94, 0.3);
+}
+.news-tone-icon.tone-neg {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.3);
 }

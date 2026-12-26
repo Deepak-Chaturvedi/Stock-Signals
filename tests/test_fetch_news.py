@@ -728,3 +728,78 @@ def test_compute_trending_skips_multi_stock_roundups():
     assert len(trending) == 1
     assert trending[0]["sym"] == "BEL"
     assert trending[0]["count"] == 1
+
+
+def test_extract_upcoming_results():
+    now = datetime(2026, 12, 26, 10, 0, tzinfo=IST)
+    items = [
+        {
+            "t": "BASF India Limited: Board Meeting — Financial Results |Meeting Date: 10-Jan-2027",
+            "d": "Financial Results · Meeting Date: 10-Jan-2027",
+            "k": "filing",
+            "syms": ["BASF"],
+            "cat": ["RESULTS"],
+        },
+        {
+            "t": "BASF India Limited: Board Meeting — Financial Results |Meeting Date: 20-Jan-2027",
+            "d": "Financial Results · Meeting Date: 20-Jan-2027",
+            "k": "filing",
+            "syms": ["BASF"],
+            "cat": ["RESULTS"],
+        },
+        {
+            "t": "OLDCO: Board Meeting — Financial Results |Meeting Date: 20-Dec-2026",
+            "d": "Financial Results · Meeting Date: 20-Dec-2026",
+            "k": "filing",
+            "syms": ["OLDCO"],
+            "cat": ["RESULTS"],
+        },
+        {
+            "t": "NONRES: Board Meeting — Fund Raising |Meeting Date: 05-Jan-2027",
+            "d": "Fund Raising · Meeting Date: 05-Jan-2027",
+            "k": "filing",
+            "syms": ["NONRES"],
+            "cat": [],
+        },
+    ]
+    res = fn.extract_upcoming_results(items, now=now, max_days=45)
+    assert res == {"BASF": "2027-01-10"}
+
+
+def test_classify_sentiment_and_multi_outlet_trending():
+    assert fn.classify_sentiment("BEL bags Rs 1,200 crore defence order from Ministry", ["ORDER"]) == 1
+    assert fn.classify_sentiment("ABC Corp net loss widens; SEBI imposes penalty", ["RISK"]) == -1
+    assert fn.classify_sentiment("XYZ Q3 profit surges 40% but SEBI raid weighs on stock") == 0
+    assert fn.classify_sentiment("Bulk deal update", ["SMART_MONEY"], side="BUY") == 1
+    assert fn.classify_sentiment("Bulk deal update", ["SMART_MONEY"], side="SELL") == -1
+
+    now = datetime(2026, 12, 26, 10, 0, tzinfo=IST)
+    a = {
+        "t": "Tata Motors bags Rs 2,500 crore EV bus order",
+        "d": "Big EV order",
+        "u": "https://economictimes.indiatimes.com/a",
+        "s": "Economic Times",
+        "p": (now - timedelta(hours=2)).isoformat(),
+        "k": "news",
+        "syms": ["TATAMOTORS"],
+        "secs": ["Auto"],
+        "cat": ["ORDER"],
+        "also": [],
+    }
+    b = {
+        "t": "Tata Motors bags Rs 2,500 crore EV bus order",
+        "d": "Big EV order from state transport",
+        "u": "https://www.livemint.com/b",
+        "s": "LiveMint",
+        "p": (now - timedelta(hours=1)).isoformat(),
+        "k": "news",
+        "syms": ["TATAMOTORS"],
+        "secs": ["Auto"],
+        "cat": ["ORDER"],
+        "also": [],
+    }
+    merged = fn.merge_and_prune_news([], [a, b], now=now)
+    assert len(merged) == 1
+    assert merged[0].get("sc") == 2
+    assert merged[0].get("tr") == 1
+    assert merged[0].get("sent") == 1

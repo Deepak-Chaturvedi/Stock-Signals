@@ -124,6 +124,7 @@ def get_indian_stocks(data_folder="../data/securities", db_path="../data/stocks.
             "SECTOR", "INDUSTRY", "PULSE_INDEX",
             "MCap", "Capitalization", "PE", "PB", "EPS", "PS",
             "debtToEquity", "CashperShare", "beta", "META_UPDATED_DATE",
+            "PRICE_BAND", "SURVEILLANCE",
         )
         preserve_cols = [c for c in preserve_candidates if c in existing_cols]
         if preserve_cols:
