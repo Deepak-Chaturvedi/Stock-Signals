@@ -36,8 +36,7 @@ function getStockGuardrailBadgesHtml(symbol) {
     const [surv, band] = g;
     if (surv) {
       parts.push(`<span class="micro-pill pill-surv" title="NSE Surveillance: ${surv}${band ? ` · Price Band ±${band}%` : ""}">${surv}</span>`);
-    }
-    if (band != null && Number(band) <= 5) {
+    } else if (band != null && Number(band) <= 5) {
       parts.push(`<span class="micro-pill pill-band" title="NSE Circuit Price Band: ±${band}%">${band}%</span>`);
     }
   }

@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented here.
 
+## [1.4.20] - 2026-12-26
+
+### Changed
+- **Deduplicated Guardrail Micro-Pills (`docs/recommendations.js`):** Hid the redundant `5%` / `2%` circuit price-band pill whenever a stock already displays an NSE surveillance badge (`ASM` / `ESM` / `GSM` / `IRP`, whose tooltip already shows `Price Band ±5%`), reserving standalone `5%` / `2%` pills for non-surveillance tight-band stocks.
+- **Execution Check Lucide Icons (`docs/portfolio.js`, `docs/style.css`):** Replaced raw `⚠️` / `✅` emojis on Sold-Off Performance Execution Check with matching Lucide `alert-triangle` (amber) and `check-circle` (green) SVG icons.
+- **Rebalanced News Semantic Color Palette (`docs/style.css`, `docs/news.js`):** Moved **Deal/Stake** (`.cat-deal`, `.np-deal`) to **Violet (`#A855F7` dark / `#7E22CE` light)** and **Div/Split** (`.cat-dividend`, `.np-dividend`) to **Teal (`#14B8A6` dark / `#0D9488` light)** so **Gold/Amber (`#F59E0B`)** is reserved uniquely for **★ Picks** chips.
+- **Cache Busting (`docs/index.html`, `docs/sw.js`):** Bumped `style.css?v=71`, `portfolio.js?v=49`, `news.js?v=25`, `recommendations.js?v=91`, and `sw.js` → `stock-signals-ui-v94`.
+
 ## [1.4.19] - 2026-12-26
 
 ### Added
