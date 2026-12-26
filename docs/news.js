@@ -1032,7 +1032,7 @@
       return { cls: "np-buy", label: "Order", icon: UI_ICONS.order };
     }
     if (entry.topCat === "DIVIDEND") {
-      return { cls: "np-buy", label: "Div/Split", icon: UI_ICONS.dividend };
+      return { cls: "np-dividend", label: "Div/Split", icon: UI_ICONS.dividend };
     }
     if (entry.topCat === "DEAL") {
       return { cls: "np-deal", label: "Deal", icon: UI_ICONS.deal };

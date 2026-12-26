@@ -2216,6 +2216,11 @@
     if (closedRows.length) {
       forensicsSummaryPart = `${closedRows.length} closed`;
       const ICON_TREND_DOWN = `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg>`;
+      const ICON_WARN = `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
+      const ICON_CHECK_CIRCLE = `<svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`;
+      const execCheckHtml = f.avgLossDays > f.avgWinDays
+        ? `<span class="exec-check-label exec-warn">${ICON_WARN}<span>Holding losers longer than winners</span></span>`
+        : `<span class="exec-check-label exec-ok">${ICON_CHECK_CIRCLE}<span>Cutting losers faster than winners</span></span>`;
       forensicsSectionHtml = `
         <div class="insights-subsection">
           <div class="insights-subhead">${ICON_TREND_DOWN}<span>Sold-Off Performance${tfTag} (${closedRows.length} closed trades)</span></div>
@@ -2223,7 +2228,7 @@
             <div><span class="kpi-label">Avg Winner</span><br><strong class="positive">${fmtPct(f.avgWinPct, true)}</strong> (${f.avgWinDays}d avg hold)</div>
             <div><span class="kpi-label">Avg Loser</span><br><strong class="negative">${fmtPct(f.avgLossPct, true)}</strong> (${f.avgLossDays}d avg hold)</div>
             <div><span class="kpi-label">Profit Factor</span><br><strong>${f.profitFactor}</strong></div>
-            <div><span class="kpi-label">Execution Check</span><br><strong>${f.avgLossDays > f.avgWinDays ? "⚠️ Holding losers longer than winners" : "✅ Cutting losers faster than winners"}</strong></div>
+            <div><span class="kpi-label">Execution Check</span><br><strong>${execCheckHtml}</strong></div>
           </div>
         </div>
       `;
